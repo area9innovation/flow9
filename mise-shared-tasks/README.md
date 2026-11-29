@@ -67,14 +67,16 @@ The `task_config.includes` line loads flow9's shared tasks. A file task is an ex
 script in a task folder; mise names the task after the file. You get:
 
 - `haxelib-setup`, which installs the Haxe libraries;
-- `haxelib-patch`, which mise runs for you, see [haxelib and neko](#haxelib-and-neko).
+- `haxelib-patch`, which mise runs for you, see [haxelib and neko](#haxelib-and-neko);
+- `source-map-setup`, which installs the npm module that `js-source-map=1` needs, see
+  [JS source maps](#js-source-maps).
 
 Use both lines. With the tasks only, nothing sets `HAXELIB_PATH`, and a build does not find
 the libraries that `haxelib-setup` installed. With `mise-shared.toml` only, you have no
 `haxelib-setup` task in your project and must run it in flow9.
 
-You do not get node, or the tasks that flow9's `mise.toml` defines, such as `build-flowc`.
-Those are for work on flow9 itself.
+You do not get the tasks that flow9's `mise.toml` defines, such as `build-flowc`. Those are
+for work on flow9 itself.
 
 ### The include line
 
@@ -158,6 +160,20 @@ flowc passes libraries to haxe with `-lib` for the JavaScript targets (`js=`, `e
    Without mise, nothing sets `HAXELIB_PATH`, and haxe looks for the libraries in your
    personal haxelib folder.
 
+### JS source maps
+
+flowc1 starts `node tools/source_map/assemble_source_map.js` when you compile with
+`js-source-map=1`. `mise-shared.toml` installs node. The script needs the npm module
+`source-map`.
+
+Run `mise run source-map-setup` before the first build with `js-source-map=1`. The task
+installs the module into `tools/source_map/node_modules` of flow9, with the version from
+`tools/source_map/package-lock.json`.
+
+> **WARNING:** Without the module, node prints "Cannot find module 'source-map'" and
+> flowc1 stops with exit code 6. flowc1 writes a `.js.map` file before that, but it is
+> not the finished source map.
+
 ### haxelib and neko
 
 You have nothing to do here: `mise install` does it. This section explains what you see.
@@ -197,7 +213,7 @@ next pull of flow9. The rules below keep those projects working.
 ### Change mise-shared.toml
 
 1. **Put in `mise-shared.toml` only what every project that compiles flow needs.** A tool
-   for work on flow9 itself, such as node, goes in `mise.toml`.
+   for work on flow9 itself goes in `mise.toml`.
 
 2. **Use only the keys that mise accepts in an included file:** `[env]`, `[tools]`,
    `[vars]`, `[hooks]`, `min_version` and the alias, plugin and wrapper tables. This is the
