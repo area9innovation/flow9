@@ -1,5 +1,7 @@
 import formats/html/html2form;
 
+// For the mobile web regression, compile with html=navigation.html, select an
+// iPhone profile in Chrome and reload navigation.html?renderer=html.
 // Inspect the rendered label and activate its accessibility action, if any.
 // The redirect hook captures the original URL; nothing is opened.
 inspectLink(html : string) -> Pair<string, [string]> {
@@ -23,9 +25,22 @@ main() {
 	anchor = \url -> inspectLink("<a href=\"" + xmlEscape(url) + "\"><b>Label</b></a>");
 	iter(["chapter/one", "#note", "?q=x:y", "https://example.org/a?x=1&y=2", "mailto:a@example.org", "tel:123", "sms:123", "geo:0,0", "example-app:item"], \url ->
 		assertEquals(anchor(url).second, [url]));
+	// On the web (including an iPhone browser), the encoded colon belongs to
+	// the filename. Native iOS opens fully encoded URLs after decoding them.
+	filename = "data%3Achapter.html";
+	nativeIos = cpp && hasTargetName("iOS");
+	nativeAndroid = cpp && hasTargetName("android");
+	assertEquals(anchor(filename).second, if (nativeIos) [] else [filename]);
+	// Native Android decodes the hierarchical form as well; browsers keep it relative.
+	encodedPath = "data%3A%2F%2Fchapter";
+	assertEquals(anchor(encodedPath).second, if (nativeIos || nativeAndroid) [] else [encodedPath]);
+	encodedApp = "example-app%3A%2F%2Fchapter";
+	assertEquals(anchor(encodedApp).second, [encodedApp]);
 	iter(["data:,label", "JaVaScRiPt:", "vbscript:"], \url -> assertEquals(anchor(url), Pair("Label", [])));
-	assertEquals(inspectLink("<newa href=\"data:,label\" title=\"A&amp;B\"/>").first, "A&amp;B");
+	// getFormText inserts spaces between layout fragments on some renderers.
+	legacyText = inspectLink("<newa href=\"data:,label\" title=\"A&amp;B\"/>").first;
+	assertEquals(strReplace(legacyText, " ", ""), "A&amp;B");
 	assert(strContains(inspectLink("<newa href=\"#note\" title=\"Label\"/>").first, "href=\"#note\""), "local newa link");
 	println("html2form navigation tests passed");
-	quit(0);
+	if (js) setWindowTitle("html2form navigation tests passed") else quit(0);
 }
