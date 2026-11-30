@@ -489,25 +489,27 @@ cssListStyleContainsNone(term : CssTerm) -> bool {
 }
 
 cssTerm2BorderColor(c : CssTerm, def : [GraphicsStyle]) -> [GraphicsStyle] {
-	extractedColor = cssTerm2BorderColorHepler(c, 0);
+	extractedColor = either(cssBorderTermColor(c, 0), 0);
 	extractedStyles =
 		if (extractedColor == 0) []
 		else [Stroke(extractedColor)];
 	concat(def, extractedStyles)
 }
 
-cssTerm2BorderColorHepler(t1 : CssTerm, colorAcc : int) -> int {
-	switch (t1 : CssTerm) {
-		CssString(__): cssTerm2color(t1, colorAcc);
-		CssName(__): cssTerm2color(t1, colorAcc);
-		CssDouble(__): cssTerm2color(t1, colorAcc);
-		CssInt(__): cssTerm2color(t1, colorAcc);
-		CssHexInt(__): cssTerm2color(t1, colorAcc);
-		CssNegate(__): cssTerm2color(t1, colorAcc);
-
-		CssPercentage(v): cssTerm2color(t1, colorAcc);
-
-		default: colorAcc;
+cssBorderTermColor(term : CssTerm, current : int) -> Maybe<int> {
+	switch (term : CssTerm) {
+		CssString(s): svgName2colorM(s);
+		CssName(s): if (contains(["thin", "medium", "thick"], s)) Some(current) else svgName2colorM(s);
+		CssHexInt(s): {
+			// Hash colors produce RGB or the fallback. Numeric 0x values may legitimately be negative.
+			color = cssTerm2color(term, -1);
+			if (startsWith(s, "#") && color == -1) None() else Some(color);
+		}
+		CssDouble(__): Some(cssTerm2color(term, current));
+		CssInt(__): Some(cssTerm2color(term, current));
+		CssNegate(__): Some(cssTerm2color(term, current));
+		CssPercentage(__): Some(cssTerm2color(term, current));
+		default: Some(current);
 	}
 }
 
@@ -540,21 +542,19 @@ cssTerm2Border(
 				[];
 			}
 		};
-		fold(terms, def, \acc, t -> {
+		color = fold(terms, Some(0), \accColor : Maybe<int>, part -> {
+			maybeBind(accColor, \current -> cssBorderTermColor(part, current))
+		});
+		eitherMap(color, \rgb -> fold(terms, def, \acc, t -> {
 			switch (t : CssTerm) {
-				CssSolid(): {
-					color = fold(terms, 0, \colorAcc, t1 -> {
-						cssTerm2BorderColorHepler(t1, colorAcc)
-					});
-					concat([Stroke(color)], getWidthFromCss());
-				}
+				CssSolid(): concat([Stroke(rgb)], getWidthFromCss());
 				CssLinearGradient(rotation, colors): {
 					gs = CssLinearGradient2GraphicsStyle(CssLinearGradient(rotation, colors), true, []);
 					concat(gs, getWidthFromCss());
 				}
 				default: acc;
 			}
-		});
+		}), def);
 	};
 
 	switch (c : CssTerm) {
