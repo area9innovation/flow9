@@ -1,4 +1,5 @@
 import formats/lsp;
+import tools/flowc_lsp/lsp_protocol;
 
 failures = ref 0;
 
@@ -43,12 +44,21 @@ main() {
 	check("present invalid range is not full replacement", isNone(json2LspTextDocumentContentChangeEvent(bad)));
 	check("reversed range is not decoded", isNone(json2LspTextDocumentContentChangeEvent(lspTextDocumentContentChangeEvent2Json(edit(0, 2, 0, 1, "!")))));
 	valid = lspTextDocumentContentChangeEvent2Json(edit(0, 0, 0, 1, "Y"));
-	notification = \changes -> JsonObject([
-		Pair("textDocument", parseJson("{\"uri\":\"file:///example.flow\",\"version\":2}")), Pair("contentChanges", JsonArray(changes))
-	]);
+	doc = Pair("textDocument", parseJson("{\"uri\":\"file:///example.flow\",\"version\":2}"));
+	notification = \changes -> JsonObject([doc, Pair("contentChanges", JsonArray(changes))]);
+	check("valid empty array", isSome(json2LspDidChangeTextDocumentParams(notification([]))));
+	check("missing contentChanges", isNone(json2LspDidChangeTextDocumentParams(JsonObject([doc]))));
+	iter([JsonNull(), JsonObject([]), JsonString("abc")], \raw ->
+		check("contentChanges must be an array", isNone(json2LspDidChangeTextDocumentParams(JsonObject([doc, Pair("contentChanges", raw)]))))
+	);
 	check("ordered changes", eitherMap(json2LspDidChangeTextDocumentParams(notification([JsonString("abc"), valid])), \p ->
 		fold(p.contentChanges, "old", \src, e -> lspApplyContentChangeEvent(e, src)), "") == "Ybc");
 	check("reject whole batch if one range is invalid", isNone(json2LspDidChangeTextDocumentParams(notification([bad, valid]))));
+	frames = ref 0;
+	lspProcessRequest(pairs2tree([Pair("server-log", "")]), JsonObject([
+		Pair("jsonrpc", JsonString("2.0")), Pair("method", JsonString("textDocument/didChange")), Pair("params", notification([bad]))
+	]), \__ -> frames := ^frames + 1, nop);
+	check("no response to a rejected notification", ^frames == 0);
 	if (^failures == 0) println("LSP content change tests passed");
 	quit(if (^failures == 0) 0 else 1);
 }
