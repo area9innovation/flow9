@@ -219,7 +219,7 @@ class FlowSprite extends Sprite {
 	}
 
 	private function enableSprites() : Void {
-		if (untyped this.destroyed || parent == null || nativeWidget == null || (RenderSupport.printMode && Util.determineCrossOrigin(url) == "anonymous")) {
+		if (untyped this.destroyed || parent == null || nativeWidget == null || (RenderSupport.printMode && Util.determineCrossOrigin(imageSource()) == "anonymous")) {
 			return;
 		}
 		if (nativeWidget.baseTexture == null) {
@@ -368,7 +368,12 @@ class FlowSprite extends Sprite {
 		}
 
 		forceSvg = false;
-		createNativeWidget(tagName);
+		// Keep attributes, styles and access listeners installed during the XHR.
+		if (nativeWidget.tagName.toLowerCase() == tagName) {
+			loadImageSource();
+		} else {
+			createNativeWidget(tagName);
+		}
 	}
 
 	private function createNativeWidget(?tagName : String = "img") : Void {
@@ -380,6 +385,13 @@ class FlowSprite extends Sprite {
 
 		nativeWidget = Browser.document.createElement(tagName);
 		this.updateClipID();
+		nativeWidget.className = 'nativeWidget';
+		if (this.className != null && this.className != '') {
+			nativeWidget.classList.add(this.className);
+		}
+		nativeWidget.style.visibility = 'hidden';
+		nativeWidget.alt = altText;
+		isNativeWidget = true;
 
 		// SVG specific download. Does not use cache strategy
 		if (forceSvg) {
@@ -420,20 +432,26 @@ class FlowSprite extends Sprite {
 			}
 
 			svgXhr.send();
-		} else if (this.headers.length == 0 || svgImageUrl != null) {
-			if (useCrossOrigin) {
-				nativeWidget.crossOrigin = Util.determineCrossOrigin(url);
-			}
+		} else {
+			loadImageSource();
+		}
+	}
 
+	private function imageSource() : String {
+		return svgImageUrl != null ? svgImageUrl : url;
+	}
+
+	private function loadImageSource() : Void {
+		if (useCrossOrigin) {
+			nativeWidget.crossOrigin = Util.determineCrossOrigin(imageSource());
+		}
+
+		if (this.headers.length == 0 || svgImageUrl != null) {
 			// Loads image natively, with browser functions
 			nativeWidget.onload = onLoaded;
 			nativeWidget.onerror = onError;
-			nativeWidget.src = svgImageUrl != null ? svgImageUrl : url;
+			nativeWidget.src = imageSource();
 		} else {
-			if (useCrossOrigin) {
-				nativeWidget.crossOrigin = Util.determineCrossOrigin(url);
-			}
-
 			nativeWidget.onerror = onError;
 
 			var keepInRequestCache = false;
@@ -465,22 +483,13 @@ class FlowSprite extends Sprite {
 				onError();
 			});
 		}
-
-		nativeWidget.className = 'nativeWidget';
-		if (this.className != null && this.className != '') {
-			nativeWidget.classList.add(this.className);
-		}
-		nativeWidget.style.visibility = 'hidden';
-		nativeWidget.alt = altText;
-
-		isNativeWidget = true;
 	}
 
 	public function switchUseCrossOrigin(useCrossOrigin) : Void {
 		if (this.useCrossOrigin != useCrossOrigin) {
 			this.useCrossOrigin = useCrossOrigin;
 
-			if (useCrossOrigin) nativeWidget.crossOrigin = Util.determineCrossOrigin(url)
+			if (useCrossOrigin) nativeWidget.crossOrigin = Util.determineCrossOrigin(imageSource())
 			else nativeWidget.crossOrigin = null;
 		}
 	}
