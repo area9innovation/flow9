@@ -1077,17 +1077,16 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 				styled = HtmlAcc(HTMLStyle(concat(cs, [/*FontFamily("Courier")*/]), ps, hms), acc.story, acc.storyStyle, acc.paragraph, acc.listNumber, acc.paragraphNumber);
 				renderHtmlChildren(children, availableWidth, stylesheet, acc, styled, special);
 			} else if (tag == "table") {
-				initRows = fold(children, [], \ac, tr -> {
-					switch (tr : XmlNode) {
-						XmlElement(trt, at, c): {
-							if (trt == "thead" || trt == "tbody")
-								concat(ac, c)
-							else
-								concat(ac, [tr]);
-						}
-						XmlText(t) : ac;
-					}
+				sourceRows = mapConcat(xmlElements(children), \child -> {
+					tagName = toLowerCase(child.tag);
+					if (tagName == "tr") [child]
+					else if (tagName == "thead" || tagName == "tbody" || tagName == "tfoot") filterElements(child.children, "tr")
+					else []
 				});
+				rowCells = map(sourceRows, \tr -> filter(xmlElements(tr.children), \cell -> {
+					tagName = toLowerCase(cell.tag);
+					tagName == "td" || tagName == "th"
+				}));
 
 				align2double = \align -> {
 					lowerAlign = align |> toLowerCase;
@@ -1101,43 +1100,33 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 					eitherMap(find(pairs, \p -> p.first == lowerAlign), secondOfPair, 0.0)
 				}
 
-				rowsCount = length(initRows);
+				rowsCount = length(rowCells);
 				// Each grid position gets a size behaviour and two references, even if
 				// it has no source cell. Allow 64K extra positions for sparse tables,
-				// in addition to the row contents already present in the document.
-				maxSlots = fold(initRows, 65536, \n, tr -> n + min(intMax - 1 - n, length(getXmlChildren(tr))));
+				// in addition to the source cells already present in the document.
+				maxSlots = fold(rowCells, 65536, \n, cells -> n + min(intMax - 1 - n, length(cells)));
 				maxColumns = maxSlots / max(1, rowsCount);
 				addColumns = \a, b -> if (a > maxColumns - b) maxColumns + 1 else a + b;
 				additionalCells = generate(0, rowsCount, \__ -> ref 0);
-				rows : [HTMLRow] = mapi(initRows, \i, tr -> {
-					switch (tr : XmlNode) {
-						XmlElement(trt, at, c): {
-							fold(c, HTMLRow(false, 0, []), \ac : HTMLRow, td -> {
-								switch (td : XmlNode) {
-									XmlElement(td2, tdatt, tdc): {
-										xAlign = getXmlAttribute(tdatt, "align", "") |> align2double;
-										yAlign = getXmlAttribute(tdatt, "valign", "") |> align2double;
-										rowspan = min(getXmlAttribute(tdatt, "rowspan", "1") |> s2i, rowsCount - i);
-										// HTML limits a single cell to 1000 columns; clamp before narrowing to int.
-										span = s2d(getXmlAttribute(tdatt, "colspan", "1"));
-										colspan = if (span >= 1000.0) 1000 else if (span >= 1.0) floor(span) else 1;
-										if (rowspan > 1) {
-											fori(i + 1, i + rowspan - 1, \curRow -> additionalCells[curRow] := addColumns(^(additionalCells[curRow]), colspan));
-										}
-										tdf = \aw -> renderHtmlXml(td, aw, stylesheet, [TightWidth()], special);
-										res = HTMLCell(xAlign, yAlign, colspan, rowspan, tdf);
-										HTMLRow(
-											ac.spanExists || rowspan > 1 || colspan > 1,
-											addColumns(ac.colspansSum, colspan),
-											arrayPush(ac.cells, res)
-										)
-									}
-									XmlText(t): ac;
-								}
-							});
+				rows : [HTMLRow] = mapi(rowCells, \i, cells -> {
+					fold(cells, HTMLRow(false, 0, []), \ac : HTMLRow, td -> {
+						xAlign = getXmlAttribute(td.attributes, "align", "") |> align2double;
+						yAlign = getXmlAttribute(td.attributes, "valign", "") |> align2double;
+						rowspan = min(getXmlAttribute(td.attributes, "rowspan", "1") |> s2i, rowsCount - i);
+						// HTML limits a single cell to 1000 columns; clamp before narrowing to int.
+						span = s2d(getXmlAttribute(td.attributes, "colspan", "1"));
+						colspan = if (span >= 1000.0) 1000 else if (span >= 1.0) floor(span) else 1;
+						if (rowspan > 1) {
+							fori(i + 1, i + rowspan - 1, \curRow -> additionalCells[curRow] := addColumns(^(additionalCells[curRow]), colspan));
 						}
-						XmlText(t): HTMLRow(false, 0, []);
-					}
+						tdf = \aw -> renderHtmlXml(td, aw, stylesheet, [TightWidth()], special);
+						res = HTMLCell(xAlign, yAlign, colspan, rowspan, tdf);
+						HTMLRow(
+							ac.spanExists || rowspan > 1 || colspan > 1,
+							addColumns(ac.colspansSum, colspan),
+							arrayPush(ac.cells, res)
+						)
+					})
 				});
 				// Distribute the available width to the columns evenly
 				columns = foldi(rows, 0, \i, macc, r : HTMLRow -> max(macc, addColumns(r.colspansSum, ^(additionalCells[i]))));
