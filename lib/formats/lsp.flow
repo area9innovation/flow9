@@ -140,9 +140,14 @@ LspCodeAction : (
 	edit : Maybe<LspWorkspaceEdit>,
 	command : Maybe<LspCommand>
 );
+// In a workspace text edit, version is a decimal integer string, or "" for wire null.
 LspTextDocumentEdit : (textDocument: LspVersionedTextDocumentIdentifier, edits: [LspTextEdit]);
-LspWorkspaceEdit : (changes : LspWorkspaceEditChanges, documentChanges: [LspWorkspaceEditDocumentChange]);
+LspWorkspaceEdit : (changes : LspWorkspaceChangeMap, documentChanges: [LspWorkspaceEditDocumentChange]);
+// Constructed edits normally omit empty members. A decoded edit may need to
+// retain an explicitly empty member: clients prefer even an empty documentChanges.
+LspWorkspaceChangeMap ::= LspWorkspaceEditChanges, LspWorkspaceEditExplicitEmpty;
 LspWorkspaceEditChanges : (changes : [Pair<URI, [LspTextEdit]>]);
+LspWorkspaceEditExplicitEmpty(changes : [Pair<URI, [LspTextEdit]>], emptyChanges : bool, emptyDocumentChanges : bool);
 LspWorkspaceEditDocumentChange ::= LspTextDocumentEdit, LspCreateFile, LspRenameFile, LspDeleteFile;
 
 LspCreateFileOptions : (overwrite : bool, ignoreIfExists: bool);
@@ -233,7 +238,7 @@ lspCodeAction2Json(action : LspCodeAction) -> Json;
 lspTextDocumentEdit2Json(edit : LspTextDocumentEdit) -> Json ;
 lspVersionedTextDocumentIdentifier2Json(id : LspVersionedTextDocumentIdentifier) -> Json;
 lspWorkspaceEdit2Json(edit : LspWorkspaceEdit) -> Json;
-lspWorkspaceEditChanges2Json(changes : LspWorkspaceEditChanges) -> Json;
+lspWorkspaceEditChanges2Json(changes : LspWorkspaceChangeMap) -> Json;
 lspWorkspaceEditDocumentChange2Json(change : LspWorkspaceEditDocumentChange) -> Json;
 lspCreateFileOptions2Json(opts : LspCreateFileOptions) -> Json;
 lspCreateFile2Json(create : LspCreateFile) -> Json;
@@ -793,8 +798,12 @@ lspCodeAction2Json(action : LspCodeAction) -> Json {
 }
 
 lspTextDocumentEdit2Json(edit : LspTextDocumentEdit) -> Json {
+	id = edit.textDocument;
 	JsonObject([
-		Pair("textDocument", lspVersionedTextDocumentIdentifier2Json(edit.textDocument)),
+		Pair("textDocument", JsonObject([
+			Pair("uri", JsonString(uri2string(id.uri))),
+			Pair("version", if (id.version == "") JsonNull() else JsonDouble(s2d(id.version)))
+		])),
 		Pair("edits", JsonArray(map(edit.edits, lspTextEdit2Json)))
 	]);
 }
@@ -807,13 +816,19 @@ lspVersionedTextDocumentIdentifier2Json(id : LspVersionedTextDocumentIdentifier)
 }
 
 lspWorkspaceEdit2Json(edit : LspWorkspaceEdit) -> Json {
-	JsonObject([
-		Pair("changes", lspWorkspaceEditChanges2Json(edit.changes)),
-		Pair("documentChanges", JsonArray(map(edit.documentChanges, lspWorkspaceEditDocumentChange2Json)))
-	]);
+	emptyMembers = switch (edit.changes) {
+		LspWorkspaceEditExplicitEmpty(__, changes, docs): Pair(changes, docs);
+		LspWorkspaceEditChanges(__): Pair(false, false);
+	};
+	JsonObject(filtermap([
+		if (edit.changes.changes == [] && !emptyMembers.first) None() else
+			Some(Pair("changes", lspWorkspaceEditChanges2Json(edit.changes))),
+		if (edit.documentChanges == [] && !emptyMembers.second) None() else
+			Some(Pair("documentChanges", JsonArray(map(edit.documentChanges, lspWorkspaceEditDocumentChange2Json))))
+	], idfn));
 }
 
-lspWorkspaceEditChanges2Json(changes : LspWorkspaceEditChanges) -> Json {
+lspWorkspaceEditChanges2Json(changes : LspWorkspaceChangeMap) -> Json {
 	JsonObject(map(changes.changes, \change ->
 		Pair(uri2string(change.first), JsonArray(map(change.second, lspTextEdit2Json)))
 	));
@@ -1325,19 +1340,51 @@ json2Command(json : Json) -> Maybe<LspCommand> {
 }
 
 json2LspTextDocumentEdit(json : Json) -> Maybe<LspTextDocumentEdit> {
-	maybeMap(json2LspVersionedTextDocumentIdentifier(getJsonObjectField(json, "textDocument")),
-		\textDocument -> LspTextDocumentEdit(textDocument, filtermap(getJsonArrayField(json, "edits"), json2LspTextEdit))
+	doc = getJsonObjectField(json, "textDocument");
+	version = maybeBind(getJsonFieldValueM(doc, "version"), \v -> switch (v) {
+		JsonNull(): Some("");
+		default: maybeMap(lspJsonInteger(v, -2147483648.0), i2s);
+	});
+	id = maybeMap2(\uri, v -> LspVersionedTextDocumentIdentifier(uri, v))(lspResourceUri(doc, "uri"), version);
+	maybeMap2(\target, edits -> LspTextDocumentEdit(target, edits))(
+		id, json2LspTextEditArray(getJsonFieldValue(json, "edits", JsonNull()))
+	);
+}
+
+// LSP integers must be validated before narrowing; getJsonIntField also accepts strings.
+lspJsonInteger(json : Json, minimum : double) -> Maybe<int> {
+	switch (json) {
+		JsonDouble(d): if (d >= minimum && d <= 2147483647.0 && i2d(trunc(d)) == d) Some(trunc(d)) else None();
+		default: None();
+	}
+}
+
+json2LspTextEditPosition(json : Json) -> Maybe<LspPosition> {
+	maybeMap2(\line, char -> LspPosition(line, char))(
+		lspJsonInteger(getJsonFieldValue(json, "line", JsonNull()), 0.0),
+		lspJsonInteger(getJsonFieldValue(json, "character", JsonNull()), 0.0)
 	);
 }
 
 json2LspTextEdit(json : Json) -> Maybe<LspTextEdit> {
-	maybeBind(json2LspRange(getJsonObjectField(json, "range")),
-		\range -> {
-			if (!jsonObjectHasField(json, "newText")) None() else {
-				Some(LspTextEdit(range, getJsonStringField(json, "newText", "")));
-			}
-		}
-	);
+	range = getJsonObjectField(json, "range");
+	switch (getJsonFieldValue(json, "newText", JsonNull())) {
+		JsonString(text): maybeBind2(\start, end ->
+			if (start.line > end.line || (start.line == end.line && start.character > end.character)) None() else
+			Some(LspTextEdit(LspRange(start, end), text))
+		)(
+			json2LspTextEditPosition(getJsonObjectField(range, "start")),
+			json2LspTextEditPosition(getJsonObjectField(range, "end"))
+		);
+		default: None();
+	}
+}
+
+json2LspTextEditArray(json : Json) -> Maybe<[LspTextEdit]> {
+	switch (json) {
+		JsonArray(items): mapM(items, json2LspTextEdit);
+		default: None();
+	}
 }
 
 json2LspInsertReplaceEdit(json : Json) -> Maybe<LspInsertReplaceEdit> {
@@ -1352,11 +1399,15 @@ json2LspInsertReplaceEdit(json : Json) -> Maybe<LspInsertReplaceEdit> {
 json2LspWorkspaceEdit(json : Json) -> Maybe<LspWorkspaceEdit> {
 	switch (json) {
 		JsonObject(__): {
-			changes = if (jsonObjectHasField(json, "changes")) json2LspWorkspaceEditChanges(json) else Some(LspWorkspaceEditChanges([]));
+			hasChanges = jsonObjectHasField(json, "changes");
+			changes = if (hasChanges) json2LspWorkspaceEditChanges(json) else Some(LspWorkspaceEditChanges([]));
 			switch (getJsonFieldValue(json, "documentChanges", JsonArray([]))) {
-				JsonArray(items): maybeMap2(\c, docs -> LspWorkspaceEdit(c, docs))(
-					changes, mapM(items, json2LspWorkspaceEditDocumentChange)
-				);
+				JsonArray(items): maybeMap2(\c, docs -> {
+					emptyChanges = hasChanges && c.changes == [];
+					emptyDocs = docs == [] && jsonObjectHasField(json, "documentChanges");
+					members = if (emptyChanges || emptyDocs) LspWorkspaceEditExplicitEmpty(c.changes, emptyChanges, emptyDocs) else c;
+					LspWorkspaceEdit(members, docs);
+				})(changes, mapM(items, json2LspWorkspaceEditDocumentChange));
 				default: None();
 			}
 		}
@@ -1366,15 +1417,9 @@ json2LspWorkspaceEdit(json : Json) -> Maybe<LspWorkspaceEdit> {
 
 json2LspWorkspaceEditChanges(json : Json) -> Maybe<LspWorkspaceEditChanges> {
 	switch (getJsonFieldValue(json, "changes", JsonNull())) {
-		JsonObject(members): Some(LspWorkspaceEditChanges(filtermap(members, \pair -> {
-			uri = parseURI(pair.first);
-			if (uri2string(uri) != pair.first) None() else {
-				Some(Pair(
-					uri,
-					filtermap(getJsonArrayValue(pair.second, []), json2LspTextEdit)
-				));
-			}
-		})));
+		JsonObject(members): maybeMap(mapM(members, \pair ->
+			maybeMap2(\uri, edits -> Pair(uri, edits))(lspParseResourceUri(pair.first), json2LspTextEditArray(pair.second))
+		), \entries -> LspWorkspaceEditChanges(entries));
 		default: None();
 	}
 }
@@ -1395,65 +1440,73 @@ json2LspWorkspaceEditDocumentChange(json : Json) -> Maybe<LspWorkspaceEditDocume
 // scheme; URI2 also accepts relative references and returns an empty URI on failure.
 lspResourceUri(json : Json, field : string) -> Maybe<URI> {
 	switch (getJsonFieldValue(json, field, JsonNull())) {
-		JsonString(s): {
-			uri = parseURI(s);
-			if (uri.scheme != "" && uri2string(uri) == s) Some(uri) else None();
-		}
+		JsonString(s): lspParseResourceUri(s);
+		default: None();
+	}
+}
+
+lspParseResourceUri(s : string) -> Maybe<URI> {
+	uri = parseURI(s);
+	if (uri.scheme != "" && uri2string(uri) == s) Some(uri) else None();
+}
+
+lspResourceFlag(json : Json, field : string) -> Maybe<bool> {
+	switch (getJsonFieldValue(json, field, JsonBool(false))) {
+		JsonBool(b): Some(b);
+		default: None();
+	}
+}
+
+lspResourceOptions(json : Json, decode : (Json) -> Maybe<?>) -> Maybe<Maybe<?>> {
+	switch (getJsonFieldValueM(json, "options")) {
+		None(): Some(None());
+		Some(raw): maybeMap(decode(raw), \opts -> Some(opts));
+	}
+}
+
+lspResourceFlags(json : Json, first : string, second : string, makeOptions : (bool, bool) -> ?) -> Maybe<?> {
+	switch (json) {
+		JsonObject(__): maybeMap2(makeOptions)(lspResourceFlag(json, first), lspResourceFlag(json, second));
 		default: None();
 	}
 }
 
 json2LspCreateFileOptions(json : Json) -> Maybe<LspCreateFileOptions> {
-	if (!(jsonObjectHasField(json, "overwrite") && jsonObjectHasField(json, "ignoreIfExists"))) None() else {
-		Some(LspCreateFileOptions(
-			getJsonBoolField(json, "overwrite", false),
-			getJsonBoolField(json, "ignoreIfExists", false)
-		));
-	}
+	lspResourceFlags(json, "overwrite", "ignoreIfExists", \overwrite, ignore -> LspCreateFileOptions(overwrite, ignore));
 }
 
 json2LspCreateFile(json : Json) -> Maybe<LspCreateFile> {
 	kind = getJsonStringField(json, "kind", "");
 	if (kind != "create") None() else
-		maybeMap(lspResourceUri(json, "uri"), \uri -> LspCreateFile(
-			uri,
-			json2LspCreateFileOptions(getJsonObjectField(json, "options"))
-		));
+		maybeMap2(\uri, opts -> LspCreateFile(uri, opts))(
+			lspResourceUri(json, "uri"), lspResourceOptions(json, json2LspCreateFileOptions)
+		);
 }
 
 json2LspRenameFileOptions(json : Json) -> Maybe<LspRenameFileOptions> {
-	if (!(jsonObjectHasField(json, "overwrite") && jsonObjectHasField(json, "ignoreIfExists"))) None() else {
-		Some(LspRenameFileOptions(
-			getJsonBoolField(json, "overwrite", false),
-			getJsonBoolField(json, "ignoreIfExists", false)
-		));
-	}
+	lspResourceFlags(json, "overwrite", "ignoreIfExists", \overwrite, ignore -> LspRenameFileOptions(overwrite, ignore));
 }
 
 json2LspRenameFile(json : Json) -> Maybe<LspRenameFile> {
 	kind = getJsonStringField(json, "kind", "");
 	if (kind != "rename") None() else
-		maybeMap2(\oldUri, newUri -> LspRenameFile(oldUri, newUri,
-			json2LspRenameFileOptions(getJsonObjectField(json, "options"))
-		))(lspResourceUri(json, "oldUri"), lspResourceUri(json, "newUri"));
+		maybeBind(lspResourceOptions(json, json2LspRenameFileOptions), \opts ->
+			maybeMap2(\oldUri, newUri -> LspRenameFile(oldUri, newUri, opts))(
+				lspResourceUri(json, "oldUri"), lspResourceUri(json, "newUri")
+			)
+		);
 }
 
 json2LspDeleteFileOptions(json : Json) -> Maybe<LspDeleteFileOptions> {
-	if (!(jsonObjectHasField(json, "recursive") && jsonObjectHasField(json, "ignoreIfNotExists"))) None() else {
-		Some(LspDeleteFileOptions(
-			getJsonBoolField(json, "recursive", false),
-			getJsonBoolField(json, "ignoreIfNotExists", false)
-		));
-	}
+	lspResourceFlags(json, "recursive", "ignoreIfNotExists", \recursive, ignore -> LspDeleteFileOptions(recursive, ignore));
 }
 
 json2LspDeleteFile(json : Json) -> Maybe<LspDeleteFile> {
 	kind = getJsonStringField(json, "kind", "");
 	if (kind != "delete") None() else
-		maybeMap(lspResourceUri(json, "uri"), \uri -> LspDeleteFile(
-			uri,
-			json2LspDeleteFileOptions(getJsonObjectField(json, "options"))
-		));
+		maybeMap2(\uri, opts -> LspDeleteFile(uri, opts))(
+			lspResourceUri(json, "uri"), lspResourceOptions(json, json2LspDeleteFileOptions)
+		);
 }
 
 json2LspCallHierarchyItem(json : Json) -> Maybe<LspCallHierarchyItem> {

@@ -17,6 +17,18 @@ codeAction(edit : Json) -> Json {
 	JsonObject([Pair("title", JsonString("Update resources")), Pair("edit", edit)]);
 }
 
+checkWorkspaceRoundTrip(name : string, wire : Json) -> void {
+	encoded = maybeMap(json2LspWorkspaceEdit(wire), lspWorkspaceEdit2Json);
+	check(name, eitherMap(encoded, \out -> isJsonEqual(out, wire), false));
+	if (getUrlParameter("client-fixtures") == "1") {
+		maybeApply(encoded, \out -> println("workspace-fixture " + json2string(JsonArray([wire, out]))));
+	}
+}
+
+checkInvalidWorkspace(name : string, wire : Json) -> void {
+	check(name, isNone(json2LspWorkspaceEdit(wire)) && isNone(json2LspCodeAction(codeAction(wire))));
+}
+
 main() {
 	create = parseJson("{\"kind\":\"create\",\"uri\":\"file:///sample.flow\"}");
 	rename = parseJson("{\"kind\":\"rename\",\"oldUri\":\"file:///sample.flow\",\"newUri\":\"virtual://editor/sample%20two.flow\"}");
@@ -44,6 +56,56 @@ main() {
 	check("invalid edit is not treated as absent", isNone(json2LspCodeAction(codeAction(workspace([bad])))));
 	check("a tagged operation cannot fall back to a text edit", isNone(json2LspWorkspaceEditDocumentChange(
 		parseJson("{\"kind\":\"create\",\"textDocument\":{\"uri\":\"file:///a\",\"version\":1},\"edits\":[]}"))));
+
+	insert = parseJson("{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},\"newText\":\"hello\"}");
+	mapEdit = \entries -> JsonObject([Pair("changes", JsonObject(entries))]);
+	entry = Pair("file:///sample.flow", JsonArray([insert]));
+	checkWorkspaceRoundTrip("plain insertion must not gain documentChanges", mapEdit([entry]));
+	checkWorkspaceRoundTrip("documentChanges only", raw);
+	checkWorkspaceRoundTrip("neither member", JsonObject([]));
+	checkWorkspaceRoundTrip("empty changes", mapEdit([]));
+	checkWorkspaceRoundTrip("empty documentChanges", workspace([]));
+	checkWorkspaceRoundTrip("explicit empty documentChanges takes precedence", setJsonField(mapEdit([entry]), "documentChanges", JsonArray([])));
+	checkWorkspaceRoundTrip("both empty members", setJsonField(mapEdit([]), "documentChanges", JsonArray([])));
+	checkWorkspaceRoundTrip("both populated members", setJsonField(mapEdit([entry]), "documentChanges", JsonArray([create])));
+
+	document = parseJson("{\"uri\":\"file:///sample.flow\"}");
+	docEdit = \id, edits -> JsonObject([Pair("textDocument", id), Pair("edits", edits)]);
+	versioned = \v -> setJsonField(document, "version", v);
+	iter([JsonNull(), JsonDouble(1.0), JsonDouble(-2147483648.0), JsonDouble(2147483647.0)], \v ->
+		checkWorkspaceRoundTrip("create then insert at nullable/numeric version", workspace([create, docEdit(versioned(v), JsonArray([insert]))]))
+	);
+	iter([JsonString("1"), JsonDouble(1.5), JsonDouble(2147483648.0), JsonDouble(-2147483649.0), JsonBool(false)], \v ->
+		checkInvalidWorkspace("invalid workspace version", workspace([docEdit(versioned(v), JsonArray([]))]))
+	);
+	checkInvalidWorkspace("missing version is not null", workspace([docEdit(document, JsonArray([]))]));
+	check("didChange still requires non-null version", isNone(json2LspVersionedTextDocumentIdentifier(versioned(JsonNull()))));
+	id = versioned(JsonDouble(1.0));
+	iter([JsonNull(), JsonObject([]), JsonArray([insert, JsonObject([])]), JsonArray([setJsonField(insert, "newText", JsonBool(false))]),
+		JsonArray([setJsonNestedField(insert, ["range", "start", "line"], JsonString("0"))]),
+		JsonArray([setJsonNestedField(insert, ["range", "start", "character"], JsonDouble(1.0))])], \invalidEdits -> {
+		checkInvalidWorkspace("invalid text edit rejects ordered operations", workspace([create, docEdit(id, invalidEdits), delete]));
+		checkInvalidWorkspace("invalid text edit rejects whole map", mapEdit([entry, Pair("file:///b.flow", invalidEdits)]));
+	});
+	checkInvalidWorkspace("missing edits array", workspace([JsonObject([Pair("textDocument", id)])]));
+	iter(["untitled:Scratch", "/relative.flow", ""], \s -> {
+		checkInvalidWorkspace("unrepresentable key rejects whole map", mapEdit([entry, Pair(s, JsonArray([insert]))]));
+		checkInvalidWorkspace("invalid nested target", workspace([create, docEdit(setJsonField(id, "uri", JsonString(s)), JsonArray([insert]))]));
+	});
+
+	iter([Pair(create, ["overwrite", "ignoreIfExists"]), Pair(rename, ["overwrite", "ignoreIfExists"]), Pair(delete, ["recursive", "ignoreIfNotExists"])], \op -> {
+		iter(op.second, \flag -> {
+			iter([true, false], \value -> {
+				withFlag = setJsonField(op.first, "options", JsonObject([Pair(flag, JsonBool(value))]));
+				check("single option survives: " + flag, eitherMap(json2LspWorkspaceEditDocumentChange(withFlag), \change -> {
+					opts = getJsonObjectField(lspWorkspaceEditDocumentChange2Json(change), "options");
+					getJsonFieldValueM(opts, flag) == Some(JsonBool(value));
+				}, false));
+			});
+			checkInvalidWorkspace("wrong option type", workspace([setJsonField(op.first, "options", JsonObject([Pair(flag, JsonString("true"))]))]));
+		});
+		checkInvalidWorkspace("null options", workspace([setJsonField(op.first, "options", JsonNull())]));
+	});
 	if (^failures == 0) println("LSP workspace edit tests passed");
 	quit(if (^failures == 0) 0 else 1);
 }
