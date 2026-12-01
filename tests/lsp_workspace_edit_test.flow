@@ -20,6 +20,8 @@ codeAction(edit : Json) -> Json {
 checkWorkspaceRoundTrip(name : string, wire : Json) -> void {
 	encoded = maybeMap(json2LspWorkspaceEdit(wire), lspWorkspaceEdit2Json);
 	check(name, eitherMap(encoded, \out -> isJsonEqual(out, wire), false));
+	check(name + " in a code action", eitherMap(json2LspCodeAction(codeAction(wire)), \action ->
+		isJsonEqual(getJsonFieldValue(lspCodeAction2Json(action), "edit", JsonNull()), wire), false));
 	if (getUrlParameter("client-fixtures") == "1") {
 		maybeApply(encoded, \out -> println("workspace-fixture " + json2string(JsonArray([wire, out]))));
 	}
@@ -66,6 +68,8 @@ main() {
 	checkWorkspaceRoundTrip("empty changes", mapEdit([]));
 	checkWorkspaceRoundTrip("empty documentChanges", workspace([]));
 	checkWorkspaceRoundTrip("explicit empty documentChanges takes precedence", setJsonField(mapEdit([entry]), "documentChanges", JsonArray([])));
+	check("read map entries without narrowing the change-map type", eitherMap(json2LspWorkspaceEdit(setJsonField(mapEdit([entry]), "documentChanges", JsonArray([]))),
+		\e -> length(e.changes.changes) == 1, false));
 	checkWorkspaceRoundTrip("both empty members", setJsonField(mapEdit([]), "documentChanges", JsonArray([])));
 	checkWorkspaceRoundTrip("both populated members", setJsonField(mapEdit([entry]), "documentChanges", JsonArray([create])));
 
@@ -81,6 +85,24 @@ main() {
 	checkInvalidWorkspace("missing version is not null", workspace([docEdit(document, JsonArray([]))]));
 	check("didChange still requires non-null version", isNone(json2LspVersionedTextDocumentIdentifier(versioned(JsonNull()))));
 	id = versioned(JsonDouble(1.0));
+	annotate = \item, key -> setJsonField(item, "annotationId", JsonString(key));
+	annotations = parseJson("{\"ask\":{\"label\":\"Review notes\",\"needsConfirmation\":true,\"description\":\"Check the changes\"},\"auto\":{\"label\":\"Update index\",\"needsConfirmation\":false},\"unused\":{\"label\":\"Unused\"}}");
+	annotated = \docs -> setJsonField(workspace(docs), "changeAnnotations", annotations);
+	checkWorkspaceRoundTrip("annotations and operation IDs", annotated([annotate(create, "ask"),
+		docEdit(versioned(JsonNull()), JsonArray([annotate(insert, "ask"), insert, annotate(insert, "auto")])),
+		annotate(rename, "auto"), annotate(delete, "ask")]));
+	checkWorkspaceRoundTrip("explicit empty annotation table", setJsonField(workspace([]), "changeAnnotations", JsonObject([])));
+	checkWorkspaceRoundTrip("annotations retain explicit empty map and documentChanges", setJsonField(annotated([]), "changes", JsonObject([])));
+	checkInvalidWorkspace("unknown annotation on last operation", annotated([create, annotate(rename, "missing")]));
+	checkInvalidWorkspace("unknown annotation on last text edit", annotated([create, docEdit(id, JsonArray([insert, annotate(insert, "missing")]))]));
+	checkInvalidWorkspace("no table for annotated resource", workspace([annotate(create, "ask")]));
+	checkInvalidWorkspace("malformed resource annotation ID", annotated([create, setJsonField(delete, "annotationId", JsonBool(true))]));
+	checkInvalidWorkspace("malformed text annotation ID", annotated([create, docEdit(id, JsonArray([setJsonField(insert, "annotationId", JsonNull())]))]));
+	checkInvalidWorkspace("annotation belongs on an individual text edit", annotated([annotate(docEdit(id, JsonArray([insert])), "ask")]));
+	checkInvalidWorkspace("annotated text edits require documentChanges", setJsonField(mapEdit([Pair("file:///a.flow", JsonArray([annotate(insert, "ask")]))]), "changeAnnotations", annotations));
+	iter([JsonNull(), JsonArray([]), parseJson("{\"bad\":{}}"), parseJson("{\"bad\":{\"label\":2}}"),
+		parseJson("{\"bad\":{\"label\":\"A\",\"needsConfirmation\":\"true\"}}"), parseJson("{\"bad\":{\"label\":\"A\",\"description\":null}}")], \badTable ->
+		checkInvalidWorkspace("malformed annotation table", setJsonField(workspace([create]), "changeAnnotations", badTable)));
 	iter([JsonNull(), JsonObject([]), JsonArray([insert, JsonObject([])]), JsonArray([setJsonField(insert, "newText", JsonBool(false))]),
 		JsonArray([setJsonNestedField(insert, ["range", "start", "line"], JsonString("0"))]),
 		JsonArray([setJsonNestedField(insert, ["range", "start", "character"], JsonDouble(1.0))])], \invalidEdits -> {
@@ -94,18 +116,24 @@ main() {
 	});
 
 	iter([Pair(create, ["overwrite", "ignoreIfExists"]), Pair(rename, ["overwrite", "ignoreIfExists"]), Pair(delete, ["recursive", "ignoreIfNotExists"])], \op -> {
+		checkWorkspaceRoundTrip("empty options", workspace([setJsonField(op.first, "options", JsonObject([]))]));
+		checkWorkspaceRoundTrip("explicit false with ignore flag", workspace([setJsonField(op.first, "options", JsonObject([
+			Pair(op.second[0], JsonBool(false)), Pair(op.second[1], JsonBool(true))]))]));
 		iter(op.second, \flag -> {
 			iter([true, false], \value -> {
 				withFlag = setJsonField(op.first, "options", JsonObject([Pair(flag, JsonBool(value))]));
-				check("single option survives: " + flag, eitherMap(json2LspWorkspaceEditDocumentChange(withFlag), \change -> {
-					opts = getJsonObjectField(lspWorkspaceEditDocumentChange2Json(change), "options");
-					getJsonFieldValueM(opts, flag) == Some(JsonBool(value));
-				}, false));
+				checkWorkspaceRoundTrip("only the supplied option survives: " + flag, workspace([withFlag]));
 			});
 			checkInvalidWorkspace("wrong option type", workspace([setJsonField(op.first, "options", JsonObject([Pair(flag, JsonString("true"))]))]));
 		});
 		checkInvalidWorkspace("null options", workspace([setJsonField(op.first, "options", JsonNull())]));
 	});
+	check("existing native option constructors explicitly supply both booleans", isJsonEqual(lspWorkspaceEdit2Json(LspWorkspaceEdit(LspWorkspaceEditChanges([]), [
+		LspCreateFile(file, Some(LspCreateFileOptions(false, true))), LspRenameFile(file, virtual, Some(LspRenameFileOptions(false, true))),
+		LspDeleteFile(virtual, Some(LspDeleteFileOptions(false, true)))
+	])), workspace([setJsonField(create, "options", parseJson("{\"overwrite\":false,\"ignoreIfExists\":true}")),
+		setJsonField(rename, "options", parseJson("{\"overwrite\":false,\"ignoreIfExists\":true}")),
+		setJsonField(delete, "options", parseJson("{\"recursive\":false,\"ignoreIfNotExists\":true}"))])));
 	if (^failures == 0) println("LSP workspace edit tests passed");
 	quit(if (^failures == 0) 0 else 1);
 }
