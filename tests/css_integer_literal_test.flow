@@ -41,8 +41,34 @@ checkCustomLiteralAction() -> void {
 			checkLiteralWithActions("2147483648", CssDouble(2147483648.0), 37, migrated);
 			checkLiteralWithActions("12.5", CssDouble(12.5), 13, migrated);
 			checkLiteralWithActions("0xff", CssHexInt("ff"), 255, migrated);
+			checkCustomDigitAction(parseLiteral);
 		}
 	}
+}
+
+checkCustomDigitAction(parseLiteral : ([flow]) -> flow) -> void {
+	// This reader uses the number of digits, so "00021" and "21" must remain distinguishable.
+	digitCount = \args : [flow] -> flow(strlen(flow2s(args[0])));
+	legacy = pegActions([Pair("s2i", digitCount)]);
+	checkLiteralWithActions("-00021pt", CssNegate(CssPt(CssInt(21))), -21, legacy);
+
+	migrated = pegActions([Pair("integerLiteral", \args : [flow] -> {
+		term : CssTerm = parseLiteral(args);
+		switch (term) {
+			CssInt(__): {
+				n : int = digitCount([args[0]]);
+				flow(CssInt(n));
+			}
+			default: flow(term);
+		}
+	})]);
+	checkLiteralWithActions("-00021pt", CssNegate(CssPt(CssInt(5))), -5, migrated);
+	checkLiteralWithActions("21em", CssEm(CssInt(2)), 32, migrated);
+	checkLiteralWithActions("0002147483648", CssDouble(2147483648.0), 37, migrated);
+	checkLiteralWithActions("-2147483648px", CssNegate(CssPx(CssDouble(2147483648.0))), intMin, migrated);
+	checkLiteralWithActions("-2147483649px", CssNegate(CssPx(CssDouble(2147483649.0))), 37, migrated);
+	checkLiteralWithActions("00021.5", CssDouble(21.5), 22, migrated);
+	checkLiteralWithActions("0x000a", CssHexInt("000a"), 10, migrated);
 }
 
 main() {
