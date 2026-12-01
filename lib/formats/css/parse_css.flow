@@ -489,48 +489,77 @@ cssListStyleContainsNone(term : CssTerm) -> bool {
 }
 
 cssTerm2BorderColor(c : CssTerm, def : [GraphicsStyle]) -> [GraphicsStyle] {
-	extractedColor = either(cssBorderTermColor(c, 0), 0);
-	extractedStyles =
-		if (extractedColor == 0) []
-		else [Stroke(extractedColor)];
-	concat(def, extractedStyles)
+	eitherMap(cssBorderTermColor(c, None()), \rgb -> arrayPush(def, Stroke(rgb)), def);
 }
 
-cssBorderTermColor(term : CssTerm, current : int) -> Maybe<int> {
+cssBorderTermColor(term : CssTerm, current : Maybe<int>) -> Maybe<int> {
 	switch (term : CssTerm) {
-		CssString(s): svgName2colorM(s);
-		CssName(s): if (isCssBorderWidthKeyword(s)) Some(current) else svgName2colorM(s);
+		CssString(s): if (startsWith(s, "#") && !isHexDigits(strRight(s, 1))) None() else svgName2colorM(s);
+		CssName(s): if (contains(["thin", "medium", "thick"], toLowerCaseAscii(s))) current else svgName2colorM(s);
 		CssHexInt(s): {
 			// Hash colors produce RGB or the fallback. Numeric 0x values may legitimately be negative.
 			color = cssTerm2color(term, -1);
 			if (startsWith(s, "#") && color == -1) None() else Some(color);
 		}
-		CssDouble(__): Some(cssTerm2color(term, current));
-		CssInt(__): Some(cssTerm2color(term, current));
-		CssNegate(__): Some(cssTerm2color(term, current));
-		CssPercentage(__): Some(cssTerm2color(term, current));
-		default: Some(current);
+		CssDouble(__): cssBorderNumericColor(term);
+		CssInt(v): Some(v);
+		// A quoted operand from the PEG action can be a raw string rather than a numeric term.
+		CssNegate(v): if (isSameStructType(v, v)) cssBorderNumericColor(term) else None();
+		CssPercentage(__): maybeMap(current, \rgb -> cssTerm2color(term, rgb));
+		default: current;
 	}
 }
 
-isCssBorderWidthKeyword(name : string) -> bool {
-	// CSS keywords match ASCII letters regardless of the system locale.
-	exists(["thin", "medium", "thick"], \keyword -> {
-		n = strlen(keyword);
-		strlen(name) == n && countUntil(0, n, \i -> {
-			c = getCharCodeAt(name, i);
-			lower = getCharCodeAt(keyword, i);
-			c != lower && c != lower - 32
-		}) == n
-	});
+cssBorderNumericColor(term : CssTerm) -> Maybe<int> {
+	// The numeric extension accepts every signed int. If the conversion returns its
+	// fallback, retry with a different one to distinguish an explicit black from failure.
+	color = cssTerm2color(term, 0);
+	if (color != 0 || cssTerm2color(term, 1) == 0) Some(color) else None();
 }
+
+// The grammar emits other lengths (e.g. 1rem) as two terms. Consume both so neither
+// the magnitude nor the unit overwrites the color. Only px, pt and em have a width here.
+cssNormalizeBorderWidths(terms : [CssTerm]) -> [CssTerm] {
+	list2array(foldi(terms, makeList(), \i, acc, part -> {
+		switch (part : CssTerm) {
+			CssName(name): if (i > 0 && isCssBorderNumber(terms[i - 1])) {
+				unit = toLowerCaseAscii(name);
+				number = terms[i - 1];
+				rest = tailList(acc);
+				if (unit == "px") Cons(CssPx(number), rest)
+				else if (unit == "pt") Cons(CssPt(number), rest)
+				else if (unit == "em") Cons(CssEm(number), rest)
+				else if (contains(cssUnscaledBorderUnits, unit)) rest
+				else Cons(part, acc);
+			} else Cons(part, acc);
+			default: Cons(part, acc);
+		}
+	}));
+}
+
+isCssBorderNumber(term : CssTerm) -> bool {
+	switch (term : CssTerm) {
+		CssInt(__): true;
+		CssDouble(__): true;
+		CssHexInt(s): !startsWith(s, "#");
+		default: false;
+	}
+}
+
+cssUnscaledBorderUnits = [
+	"cm", "mm", "q", "in", "pc", "ch", "ex", "cap", "ic", "lh", "rem", "rch", "rex", "rcap", "ric", "rlh",
+	"vw", "vh", "vi", "vb", "vmin", "vmax", "svw", "svh", "svi", "svb", "svmin", "svmax",
+	"lvw", "lvh", "lvi", "lvb", "lvmin", "lvmax", "dvw", "dvh", "dvi", "dvb", "dvmin", "dvmax",
+	"cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax"
+];
 
 cssTerm2Border(
 	c : CssTerm,
 	def : [GraphicsStyle],
 	addWarning : (string) -> void
 ) -> [GraphicsStyle] {
-	getGraphicsStyleFromCssTerms = \terms -> {
+	getGraphicsStyleFromCssTerms = \parts -> {
+		terms = cssNormalizeBorderWidths(parts);
 		getWidthFromCss = \-> {
 			width = fold(terms, 0.0, \acc, t -> {
 				switch (t : CssTerm) {
@@ -555,7 +584,7 @@ cssTerm2Border(
 			}
 		};
 		color = fold(terms, Some(0), \accColor : Maybe<int>, part -> {
-			maybeBind(accColor, \current -> cssBorderTermColor(part, current))
+			if (isNone(accColor)) accColor else cssBorderTermColor(part, accColor)
 		});
 		eitherMap(color, \rgb -> fold(terms, def, \acc, t -> {
 			switch (t : CssTerm) {
