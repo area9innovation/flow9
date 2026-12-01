@@ -10,6 +10,8 @@ import sys/vscode;
 main() {
 	manager = makeMaterialManager([]);
 	text = make("");
+	crlf = "\u000d\n";
+	useCrlf = ref false;
 
 	/*
 	Uncommenting this subscription makes an editor non-responsive and 
@@ -26,7 +28,14 @@ main() {
 		json = parseJson(msg);
 		if (getJsonFieldValue(json, "type", JsonNull()) == JsonString("update")) {
 			switch (getJsonFieldValue(json, "text", JsonNull())) {
-				JsonString(value): next(text, value);
+				JsonString(value): {
+					normalized = strReplace(value, crlf, "\n");
+					// The JS text field clips a final LF during layout. The native textarea
+					// normalizes CRLF updates to LF and retains the editable last line.
+					widgetText = strReplace(normalized, "\n", crlf);
+					useCrlf := value != normalized && value == widgetText;
+					next(text, widgetText);
+				}
 				default: {}
 			}
 		}
@@ -38,15 +47,16 @@ main() {
 	
 	mrender(manager, false,
 		MLines([
-			MTextInput(text, [Multiline(true), MMaxLines(-1), MTextInputAllowEmojis(true)], []),
+			MTextInput(text, [Multiline(true), MFullHeight(), MDynamicSize(), MTextInputAllowEmojis(true)], []),
 			MCols([
-				MTextButton("Apply", \ -> 
+				MTextButton("Apply", \ -> {
+					edited = strReplace(getValue(text), crlf, "\n");
+					value = if (^useCrlf) strReplace(edited, "\n", crlf) else edited;
 					vscodeSendMessage(json2string(JsonObject([
 						Pair("type", JsonString("apply")),
-						Pair("text", JsonString(getValue(text)))
-					]))), 
-					[], []
-				)
+						Pair("text", JsonString(value))
+					])))
+				}, [], [])
 			])
 		])
 	);
