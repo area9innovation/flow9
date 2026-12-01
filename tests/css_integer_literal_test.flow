@@ -1,8 +1,13 @@
 import formats/css/parse_css;
 
 checkLiteral(text : string, expectedTerm : CssTerm, expectedValue : int) -> void {
-	css : CssStylesheet = parsic2(pegOps4Css, "p{x:" + text + "}", defaultPegActions);
-	switch (css.rules[0]) {
+	checkLiteralWithActions(text, expectedTerm, expectedValue, defaultPegActions);
+}
+
+checkLiteralWithActions(text : string, expectedTerm : CssTerm, expectedValue : int, actions : SemanticActions) -> void {
+	result = parsic3(pegOps4Css, "p{x:" + text + "}", actions, CssStylesheet([]));
+	if (result.third != "") fail(text + ": " + result.third);
+	switch (result.first.rules[0]) {
 		CssRulesetSimple(__, declarations): {
 			term = declarations[0].expr;
 			value = cssTerm2int(term, 37);
@@ -11,6 +16,32 @@ checkLiteral(text : string, expectedTerm : CssTerm, expectedValue : int) -> void
 			}
 		}
 		default: fail("No declaration for " + text);
+	}
+}
+
+checkCustomLiteralAction() -> void {
+	// An existing reader caps in-range integers; registering only the old constructor hook no longer caps 12.
+	capInt = \args : [flow] -> flow(CssInt(min(10, flow2i(args[0]))));
+	legacy = pegActions([Pair("CssInt", capInt)]);
+	checkLiteralWithActions("00012px", CssPx(CssInt(12)), 12, legacy);
+
+	// Wrap the default literal action so the reader doesn't duplicate the grammar's range check.
+	switch (lookupTree(defaultPegActions.t, "integerLiteral")) {
+		None(): fail("Missing default integerLiteral action");
+		Some(parseLiteral): {
+			migrated = pegActions([Pair("integerLiteral", \args : [flow] -> {
+				term : CssTerm = parseLiteral(args);
+				switch (term) {
+					CssInt(n): capInt([flow(n)]);
+					default: flow(term);
+				}
+			})]);
+			checkLiteralWithActions("00012px", CssPx(CssInt(10)), 10, migrated);
+			checkLiteralWithActions("-2147483648px", CssNegate(CssPx(CssDouble(2147483648.0))), intMin, migrated);
+			checkLiteralWithActions("2147483648", CssDouble(2147483648.0), 37, migrated);
+			checkLiteralWithActions("12.5", CssDouble(12.5), 13, migrated);
+			checkLiteralWithActions("0xff", CssHexInt("ff"), 255, migrated);
+		}
 	}
 }
 
@@ -24,6 +55,7 @@ main() {
 	checkLiteral("0002147483647", CssInt(intMax), intMax);
 	checkLiteral("-134217728em", CssNegate(CssEm(CssInt(134217728))), intMin);
 	checkLiteral("0xffffffff", CssHexInt("ffffffff"), -1);
+	checkCustomLiteralAction();
 	println("CSS integer literal tests passed");
 	quit(0);
 }
