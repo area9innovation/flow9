@@ -311,9 +311,12 @@ addCssDeclaration2style(
 			style;
 		}
 	} else if (prop == "border") {
-		CssStyle(style with border=cssTerm2Border(d.expr, style.border, addWarning))
+		eitherMap(cssTerm2Border(d.expr, addWarning), \border -> CssStyle(style with border=border, borderColorOnly=false), style);
 	} else if (prop == "border-color") {
-		CssStyle(style with border=cssTerm2BorderColor(d.expr, style.border))
+		eitherMap(cssBorderTermColor(d.expr, None()), \rgb -> {
+			colorOnly = style.border == [] || style.borderColorOnly;
+			CssStyle(style with border=if (colorOnly) [Stroke(rgb)] else arrayPush(style.border, Stroke(rgb)), borderColorOnly=colorOnly);
+		}, style);
 	} else if (prop == "border-radius") {
 		br = cssTerm2BorderRadius(d.expr, emptyBorderRadius, addWarning);
 		if (br != emptyBorderRadius) {
@@ -488,14 +491,11 @@ cssListStyleContainsNone(term : CssTerm) -> bool {
 	}
 }
 
-cssTerm2BorderColor(c : CssTerm, def : [GraphicsStyle]) -> [GraphicsStyle] {
-	eitherMap(cssBorderTermColor(c, None()), \rgb -> arrayPush(def, Stroke(rgb)), def);
-}
-
 cssBorderTermColor(term : CssTerm, current : Maybe<int>) -> Maybe<int> {
 	switch (term : CssTerm) {
-		CssString(s): if (startsWith(s, "#") && !isHexDigits(strRight(s, 1))) None() else svgName2colorM(s);
+		CssString(s): if (startsWith(s, "#")) cssBorderTermColor(CssHexInt(s), current) else svgName2colorM(s);
 		CssName(s): if (contains(["thin", "medium", "thick"], toLowerCaseAscii(s))) current else svgName2colorM(s);
+		CssDimension(__, unit): if (contains(cssUnscaledBorderUnits, toLowerCaseAscii(unit))) current else None();
 		CssHexInt(s): {
 			// Hash colors produce RGB or the fallback. Numeric 0x values may legitimately be negative.
 			color = cssTerm2color(term, -1);
@@ -504,7 +504,7 @@ cssBorderTermColor(term : CssTerm, current : Maybe<int>) -> Maybe<int> {
 		CssDouble(__): cssBorderNumericColor(term);
 		CssInt(v): Some(v);
 		// A quoted operand from the PEG action can be a raw string rather than a numeric term.
-		CssNegate(v): if (isSameStructType(v, v)) cssBorderNumericColor(term) else None();
+		CssNegate(v): if (isSameStructType(v, v) && isCssBorderNumber(v)) cssBorderNumericColor(term) else None();
 		CssPercentage(__): maybeMap(current, \rgb -> cssTerm2color(term, rgb));
 		default: current;
 	}
@@ -515,26 +515,6 @@ cssBorderNumericColor(term : CssTerm) -> Maybe<int> {
 	// fallback, retry with a different one to distinguish an explicit black from failure.
 	color = cssTerm2color(term, 0);
 	if (color != 0 || cssTerm2color(term, 1) == 0) Some(color) else None();
-}
-
-// The grammar emits other lengths (e.g. 1rem) as two terms. Consume both so neither
-// the magnitude nor the unit overwrites the color. Only px, pt and em have a width here.
-cssNormalizeBorderWidths(terms : [CssTerm]) -> [CssTerm] {
-	list2array(foldi(terms, makeList(), \i, acc, part -> {
-		switch (part : CssTerm) {
-			CssName(name): if (i > 0 && isCssBorderNumber(terms[i - 1])) {
-				unit = toLowerCaseAscii(name);
-				number = terms[i - 1];
-				rest = tailList(acc);
-				if (unit == "px") Cons(CssPx(number), rest)
-				else if (unit == "pt") Cons(CssPt(number), rest)
-				else if (unit == "em") Cons(CssEm(number), rest)
-				else if (contains(cssUnscaledBorderUnits, unit)) rest
-				else Cons(part, acc);
-			} else Cons(part, acc);
-			default: Cons(part, acc);
-		}
-	}));
 }
 
 isCssBorderNumber(term : CssTerm) -> bool {
@@ -555,11 +535,9 @@ cssUnscaledBorderUnits = [
 
 cssTerm2Border(
 	c : CssTerm,
-	def : [GraphicsStyle],
 	addWarning : (string) -> void
-) -> [GraphicsStyle] {
-	getGraphicsStyleFromCssTerms = \parts -> {
-		terms = cssNormalizeBorderWidths(parts);
+) -> Maybe<[GraphicsStyle]> {
+	getGraphicsStyleFromCssTerms = \terms -> {
 		getWidthFromCss = \-> {
 			width = fold(terms, 0.0, \acc, t -> {
 				switch (t : CssTerm) {
@@ -586,21 +564,21 @@ cssTerm2Border(
 		color = fold(terms, Some(0), \accColor : Maybe<int>, part -> {
 			if (isNone(accColor)) accColor else cssBorderTermColor(part, accColor)
 		});
-		eitherMap(color, \rgb -> fold(terms, def, \acc, t -> {
+		maybeBind(color, \rgb -> fold(terms, None(), \acc, t -> {
 			switch (t : CssTerm) {
-				CssSolid(): concat([Stroke(rgb)], getWidthFromCss());
+				CssSolid(): Some(concat([Stroke(rgb)], getWidthFromCss()));
 				CssLinearGradient(rotation, colors): {
 					gs = CssLinearGradient2GraphicsStyle(CssLinearGradient(rotation, colors), true, []);
-					concat(gs, getWidthFromCss());
+					Some(concat(gs, getWidthFromCss()));
 				}
 				default: acc;
 			}
-		}), def);
+		}));
 	};
 
 	switch (c : CssTerm) {
 		CssSolid(): {
-			[Stroke(svgName2color("black", 0))];
+			Some([Stroke(0)]);
 		}
 		CssList(terms): {
 			getGraphicsStyleFromCssTerms(terms);
@@ -609,12 +587,12 @@ cssTerm2Border(
 			getGraphicsStyleFromCssTerms(terms);
 		}
 		CssInherit(): {
-			defCssStyle.border;
+			Some(defCssStyle.border);
 		}
 
 		default: {
 			addWarning("Expected CssSolid or CssLinearGradient or CssList in CSS term: " + toString(c));
-			def
+			None()
 		}
 	}
 }
@@ -856,6 +834,11 @@ parseCssBackground(cssTerms : [CssTerm], cssStyle : CssStyle) -> CssStyle {
 }
 
 mergeCssStyle(orig : CssStyle, new : CssStyle) -> CssStyle {
+	// A color-only style carries the last longhand until it meets a complete border.
+	border = if (new.border == []) orig.border
+		else if (new.borderColorOnly && !orig.borderColorOnly) concat(orig.border, new.border)
+		else new.border;
+	borderColorOnly = if (new.border == []) orig.borderColorOnly else new.borderColorOnly && (orig.border == [] || orig.borderColorOnly);
 	CssStyle(
 		concat(new.family, orig.family),
 		if (new.fontSize == defCssStyle.fontSize) orig.fontSize else new.fontSize,
@@ -873,7 +856,7 @@ mergeCssStyle(orig : CssStyle, new : CssStyle) -> CssStyle {
 		mergeCssStyleTransform(orig.transform, new.transform),
 		if (new.transformOrigin == defCssStyle.transformOrigin) orig.transformOrigin else new.transformOrigin,
 		if (new.position == defCssStyle.position) orig.position else new.position,
-		if (length(new.border) == 0) orig.border else new.border,
+		border,
 		if (new.borderRadius == defCssStyle.borderRadius) orig.borderRadius else new.borderRadius,
 		if (length(new.background) == 0) orig.background else new.background,
 		if (length(new.backgroundImage) == 0) orig.backgroundImage else new.backgroundImage,
@@ -894,7 +877,8 @@ mergeCssStyle(orig : CssStyle, new : CssStyle) -> CssStyle {
 			if (new.paddings.paddingBottom == defCssStyle.paddings.paddingBottom) orig.paddings.paddingBottom else new.paddings.paddingBottom,
 			if (new.paddings.paddingLeft == defCssStyle.paddings.paddingLeft) orig.paddings.paddingLeft else new.paddings.paddingLeft,
 		),
-		if (new.isDirectionRTL == defCssStyle.isDirectionRTL) orig.isDirectionRTL else new.isDirectionRTL
+		if (new.isDirectionRTL == defCssStyle.isDirectionRTL) orig.isDirectionRTL else new.isDirectionRTL,
+		borderColorOnly
 	)
 }
 

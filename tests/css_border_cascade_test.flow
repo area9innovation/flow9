@@ -1,0 +1,69 @@
+import formats/css/parse_css;
+import form/graphics2html;
+
+failures : ref int = ref 0;
+
+selectorStyle(css : string, selector : string) -> CssStyle {
+	lookupTreeDef(parseCss(css).styles, selector, StyleWithSelectors(defCssStyle, makeTree())).style
+}
+
+checkBorderSvg(css : string, selector : string, color : int, width : double) -> void {
+	checkRenderedBorder(css + " (" + selector + ")", selectorStyle(css, selector), color, width);
+}
+
+checkRenderedBorder(label : string, style : CssStyle, color : int, width : double) -> void {
+	path = [MoveTo(0.0, 0.0), LineTo(8.0, 8.0)];
+	actual = graphics2svg(path, style.border);
+	expected = graphics2svg(path, [Stroke(color), StrokeWidth(width)]);
+	if (actual != expected) {
+		println(label + ": expected " + expected + ", got " + actual);
+		failures := ^failures + 1;
+	}
+}
+
+main() {
+	purple = 0x800080;
+	blue = 0x0000ff;
+	base = "p{border:5px solid purple}";
+	iter(["#000f", "#000000ff", "BLACK", "-0", "0.0", "\"#000f\""], \value -> {
+		checkBorderSvg(base + "p{border-color:" + value + "}", "p", 0, 5.0);
+	});
+	checkBorderSvg(base + "p{border-color:\"#A2f0\"}", "p", 0xaa22ff, 5.0);
+	checkBorderSvg(base + "p{border-color:255}", "p", blue, 5.0);
+	checkBorderSvg(base + "p{border:solid #000f}", "p", 0, 1.0);
+	checkBorderSvg(base + "p{border-color:black;border:solid black}", "p", 0, 1.0);
+	checkBorderSvg(base + "p{border:solid black;border-color:blue}", "p", blue, 1.0);
+	checkBorderSvg(base + "p{border-color:blue;border:solid #ggg}", "p", blue, 5.0);
+	checkBorderSvg(base + "p{border:solid #ggg;border-color:blue}", "p", blue, 5.0);
+	checkBorderSvg(base + "p{border-color:blue}p{color:red}p{border-color:#abz}", "p", blue, 5.0);
+
+	shared = base + "q{border:7px solid red}p,q{border-color:OLIVE}q{border-color:blue}";
+	checkBorderSvg(shared, "p", 0x808000, 5.0);
+	checkBorderSvg(shared, "q", blue, 7.0);
+	checkBorderSvg(shared + "p,q{border:solid black}", "q", 0, 1.0);
+	// Callers may combine styles that have already been cascaded independently.
+	prior = selectorStyle(base, "p");
+	colors = selectorStyle("p{border-color:black}p{border-color:blue}", "p");
+	full = selectorStyle("p{border:solid black}p{border-color:blue}", "p");
+	checkRenderedBorder("merge color-only style", mergeCssStyle(prior, colors), blue, 5.0);
+	checkRenderedBorder("merge full border", mergeCssStyle(prior, full), blue, 1.0);
+
+	iter(["1BLUE solid", "solid 1BLUE", "solid 3pxBLUE", "2emred solid", "1 rem solid blue",
+		"blue solid 1/**/rem", "solid blue 1\tPX", "rem solid blue", "1wrong solid blue"], \value -> {
+		checkBorderSvg(base + "p{border:" + value + "}", "p", purple, 5.0);
+	});
+	iter(["solid/**/1rem/**/blue", "blue .5ReM solid", "1vh solid blue", "solid 255", "1/**/BLUE solid"], \value -> {
+		checkBorderSvg(base + "p{border:" + value + "}", "p", blue, 1.0);
+	});
+	checkBorderSvg(base + "p{border:blue/**/solid/**/2Px}", "p", blue, 2.0);
+	checkBorderSvg(base + "p{border:blue 2PT solid}", "p", blue, 2.0);
+	checkBorderSvg(base + "p{border:1.5eM solid blue}", "p", blue, 24.0);
+	checkBorderSvg(base + "p{border:0x10px solid #00f8}", "p", blue, 16.0);
+
+	iter(["-0px", "-0%", "0px", "0%", "-2em", "#00", "\"#00\"", "\"#12345\"", "\"#123z\""], \value -> {
+		checkBorderSvg(base + "p{border-color:" + value + "}", "p", purple, 5.0);
+	});
+	if (^failures != 0) fail(i2s(^failures) + " stylesheet-to-SVG checks failed");
+	println("CSS border cascade: all checks passed");
+	quit(0);
+}
