@@ -894,6 +894,30 @@ extractChildrenTextIgnoringTags(nodes : [XmlNode]) -> string {
 // TODO: Add margins as well to the style here
 HtmlAcc : (htmlStyle : HTMLStyle, story : List<[ParagraphElement]>, storyStyle : List<[ParagraphStyle]>, paragraph : List<ParagraphElement>, listNumber : int, paragraphNumber : int);
 
+// Direct tr elements form an implicit group; each explicit section starts a new one.
+htmlTableRowGroups(elements : [XmlElement]) -> [[XmlElement]] {
+	groups = ref makeList();
+	directRows = ref makeList();
+	finishDirectRows = \ -> {
+		if (!isEmptyList(^directRows)) {
+			rlistPush(groups, list2array(^directRows));
+			directRows := makeList();
+		}
+	};
+	iter(elements, \child -> {
+		tag = toLowerCase(child.tag);
+		if (tag == "tr") rlistPush(directRows, child)
+		else if (tag == "thead" || tag == "tbody" || tag == "tfoot") {
+			finishDirectRows();
+			rlistPush(groups, filterElements(child.children, "tr"));
+		} else if (tag == "caption" || tag == "colgroup") finishDirectRows();
+	});
+	finishDirectRows();
+	list2array(^groups)
+}
+
+HTMLSourceRow(cells : [XmlElement], rowsLeftInGroup : int);
+
 renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : Tree<string, HTMLStyle>, acc : HtmlAcc, special : [HTMLSpecial]) -> HtmlAcc {
 	result = switch(node : XmlNode) {
 		XmlElement(tagcs, attrs, children): {
@@ -932,7 +956,7 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 			}
 
 			cs = htmls.characterStyle;
-			if (tag == "html" || tag == "body" || tag == "td"
+			if (tag == "html" || tag == "body" || tag == "td" || tag == "caption"
 				|| tag == "p" || tag == "h1" || tag == "h2" || tag == "h3"
 				|| tag == "h4" || tag == "h5" || tag == "h6"
 				|| tag == "div" || tag == "pre" || tag == "blockquote") {
@@ -1077,15 +1101,13 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 				styled = HtmlAcc(HTMLStyle(concat(cs, [/*FontFamily("Courier")*/]), ps, hms), acc.story, acc.storyStyle, acc.paragraph, acc.listNumber, acc.paragraphNumber);
 				renderHtmlChildren(children, availableWidth, stylesheet, acc, styled, special);
 			} else if (tag == "table") {
-				sourceRows = mapConcat(xmlElements(children), \child -> {
-					tagName = toLowerCase(child.tag);
-					if (tagName == "tr") [child]
-					else if (tagName == "thead" || tagName == "tbody" || tagName == "tfoot") filterElements(child.children, "tr")
-					else []
-				});
-				rowCells = map(sourceRows, \tr -> filter(xmlElements(tr.children), \cell -> {
-					tagName = toLowerCase(cell.tag);
-					tagName == "td" || tagName == "th"
+				tableElements = xmlElements(children);
+				sourceRows = mapConcat(htmlTableRowGroups(tableElements), \group -> mapi(group, \i, tr -> {
+					cells = filter(xmlElements(tr.children), \cell -> {
+						tagName = toLowerCase(cell.tag);
+						tagName == "td" || tagName == "th"
+					});
+					HTMLSourceRow(cells, length(group) - i)
 				}));
 
 				align2double = \align -> {
@@ -1100,19 +1122,19 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 					eitherMap(find(pairs, \p -> p.first == lowerAlign), secondOfPair, 0.0)
 				}
 
-				rowsCount = length(rowCells);
+				rowsCount = length(sourceRows);
 				// Each grid position gets a size behaviour and two references, even if
 				// it has no source cell. Allow 64K extra positions for sparse tables,
 				// in addition to the source cells already present in the document.
-				maxSlots = fold(rowCells, 65536, \n, cells -> n + min(intMax - 1 - n, length(cells)));
+				maxSlots = fold(sourceRows, 65536, \n, row -> n + min(intMax - 1 - n, length(row.cells)));
 				maxColumns = maxSlots / max(1, rowsCount);
 				addColumns = \a, b -> if (a > maxColumns - b) maxColumns + 1 else a + b;
 				additionalCells = generate(0, rowsCount, \__ -> ref 0);
-				rows : [HTMLRow] = mapi(rowCells, \i, cells -> {
-					fold(cells, HTMLRow(false, 0, []), \ac : HTMLRow, td -> {
+				rows : [HTMLRow] = mapi(sourceRows, \i, row -> {
+					fold(row.cells, HTMLRow(false, 0, []), \ac : HTMLRow, td -> {
 						xAlign = getXmlAttribute(td.attributes, "align", "") |> align2double;
 						yAlign = getXmlAttribute(td.attributes, "valign", "") |> align2double;
-						rowspan = min(getXmlAttribute(td.attributes, "rowspan", "1") |> s2i, rowsCount - i);
+						rowspan = min(getXmlAttribute(td.attributes, "rowspan", "1") |> s2i, row.rowsLeftInGroup);
 						// HTML limits a single cell to 1000 columns; clamp before narrowing to int.
 						span = s2d(getXmlAttribute(td.attributes, "colspan", "1"));
 						colspan = if (span >= 1000.0) 1000 else if (span >= 1.0) floor(span) else 1;
@@ -1135,6 +1157,8 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 				newAWSrc = getXmlAttribute(attrs, "width", "");
 				hasBorder = getXmlAttribute(attrs, "border", "") != "";
 				newAW = if (newAWSrc != "") const(newAWSrc |> s2d) else availableWidth;
+				caption = maybeMap(find(tableElements, \e -> toLowerCase(e.tag) == "caption"),
+					\e -> renderHtmlXml(e, newAW, stylesheet, [TightWidth()], special));
 
 				cellSizes = generate(0, rowsCount * colsCount, \__ -> makeWH());
 
@@ -1322,7 +1346,8 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 					Text("Array out of bounds error during processing of 'table' tag", [Fill(red)])
 				}
 
-				HtmlAcc(HTMLStyle(cs, ps, hms), acc.story, acc.storyStyle, Cons(table, acc.paragraph), acc.listNumber, acc.paragraphNumber);
+				captionedTable = eitherMap(caption, \c -> Lines([c, table]), table);
+				HtmlAcc(HTMLStyle(cs, ps, hms), acc.story, acc.storyStyle, Cons(captionedTable, acc.paragraph), acc.listNumber, acc.paragraphNumber);
 			} else if (tag == "link" || tag == "head" || tag == "title" || tag == "meta" || tag == "script") {
 				// Tags we ignore
 				renderHtmlChildren(children, availableWidth, stylesheet, acc, acc, special);

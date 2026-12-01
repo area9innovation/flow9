@@ -1,21 +1,55 @@
 import formats/html/html2form;
 
 // Recognize the table's Grid by the size inspector installed on each cell.
-tableColumns(rows : string) -> int {
+inspectTable(rows : string, inspect : (Form, [[Form]]) -> ?) -> ? {
 	f = html2form("<table>" + rows + "</table>", makeTree(), []);
 	r = renderForm(f, const(WidthHeight(400.0, 100.0)), [], []);
-	columns = ref 0;
+	grid = ref [];
 	FindForm(f, \form -> switch (form) {
 		Grid(cells): if (length(cells) > 0 && length(cells[0]) > 0) switch (cells[0][0]) {
 			Inspect(inspectors, __): if (containsStruct(inspectors, ISize(makeWH()))) {
-				columns := length(cells[0]); true
+				grid := cells; true
 			} else false;
 			default: false;
 		} else false;
 		default: false;
 	});
+	result = inspect(f, ^grid);
 	applyall(r.disposers);
-	^columns
+	result
+}
+
+tableColumns(rows : string) -> int {
+	inspectTable(rows, \__, grid -> length(firstElement(grid, [])))
+}
+
+cellLabels(grid : [[Form]]) -> [[string]] {
+	map(grid, \row -> map(row, \cell -> trim(getFormText(cell))))
+}
+
+checkTableCaption(space : string) -> void {
+	markup = "<CAPTION>Monthly <strong>Temperature</strong> report</CAPTION>"
+		+ "<tbody><tr><th>City</th><th>Mean</th></tr><tr><td>Rome</td><td>19</td></tr></tbody>";
+	inspectTable(strReplace(markup, "><", ">" + space + "<"), \form, grid -> {
+		assertEquals(cellLabels(grid), [["City", "Mean"], ["Rome", "19"]]);
+		words = filter(strSplit(getFormText(form), " "), \s -> s != "");
+		assertEquals(words, ["Monthly", "Temperature", "report", "City", "Mean", "Rome", "19"]);
+		boldTitle = FindForm(form, \f -> switch (f) {
+			Text(s, style): trim(s) == "Temperature" && contains(style, FontFamily("RobotoMedium"));
+			default: false;
+		});
+		assert(isSome(boldTitle), "Expected strong caption text");
+	})
+}
+
+checkTableRowGroups(space : string) -> void {
+	header = "<thead><tr><th colspan='2' rowspan='2'>Head</th></tr></thead>";
+	pair = "<tr><td rowspan='4'>A</td><td>B</td></tr><tr><td>C</td></tr>";
+	footer = "<tfoot><tr><td>F</td><td>G</td></tr></tfoot>";
+	labels = \s -> inspectTable(strReplace(s, "><", ">" + space + "<"), \__, grid -> cellLabels(grid));
+	assertEquals(labels(header + pair + footer), [["Head", ""], ["A", "B"], ["", "C"], ["F", "G"]]);
+	assertEquals(labels(header + "<tbody>" + pair + "</tbody><tbody><tr><td>D</td><td>E</td></tr></tbody>" + footer),
+		[["Head", ""], ["A", "B"], ["", "C"], ["D", "E"], ["F", "G"]]);
 }
 
 // Count constructed cell contents without mounting the whole 34,000-slot grid.
@@ -38,6 +72,8 @@ main() {
 	first = "<tr><th colspan=\"1000\"><testcell>A</testcell></th></tr>";
 	row = "<tr><td><testcell>B</testcell></td></tr>";
 	iter(["", "\n  "], \space -> {
+		checkTableCaption(space);
+		checkTableRowGroups(space);
 		assertEquals(constructedCells("<tbody>" + space + first + space + strRepeat(row + space, 33) + "</tbody>"), 34);
 	});
 	// Whitespace between rows must not use up a rowspan within a group.
