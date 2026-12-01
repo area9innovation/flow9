@@ -100,15 +100,15 @@ compileAstFunctions(g : Grammar, mnemonicsFile : string) -> string {
 	hiddenSlots = foldArrayTree(rulemap, makeTree(), \__, u, acc ->
 		if (u.hidden) treePushToArrayValue(acc, Pair(u.from, u.choice), u.position) else acc);
 	choices = values2treeEx(g.productions, \p -> p.name, \p -> p.choices);
-	accessCase = \u : RuleUse, many : bool -> {
+	accessCase = \uses : [RuleUse], many : bool -> {
+		u = uses[0];
 		rulename = syntaxRuleName(u.from);
 		parent = "st_" + rulename;
 		autoGroup = strContains(rulename, "__");
 		viaGroup = autoGroup && exists(getTreeArrayValue(rulemap, u.from), \use -> use.single && !use.hidden);
 		group = "get_" + gname + "_" + rulename + "(st)";
 		branch = \condition, result -> "if (" + condition + ") {\n\t" + result + ";\n} else ";
-		if (u.hidden || (!many && !u.single)) ""
-		else if (u.omitted && autoGroup) {
+		if (u.omitted && autoGroup) {
 			// No slot: the choice returned the named rule's result directly.
 			if (!viaGroup) "" else {
 				rules = map(uniqueAstChoiceResults(choices, u), \r -> "st_" + syntaxRuleName(r));
@@ -120,12 +120,19 @@ compileAstFunctions(g : Grammar, mnemonicsFile : string) -> string {
 			}
 		} else {
 			hidden = getTreeArrayValue(hiddenSlots, Pair(u.from, u.choice));
-			slot = u.position - length(filter(hidden, \p -> p < u.position));
-			child = ".children[" + i2s(slot) + "]" + (if (many) "" else "[0]");
+			slots = map(uses, \use -> {
+				slot = use.position - length(filter(hidden, \p -> p < use.position));
+				"[" + i2s(slot) + "]";
+			});
+			readChildren = \node -> if (length(slots) == 1) {
+				node + ".children" + slots[0] + (if (many) "" else "[0]");
+			} else {
+				"children = " + node + ".children;\n\tconcatA([" + strGlue(map(slots, \s -> "children" + s), ", ") + "])";
+			};
 			matches = \node -> node + ".choice == " + i2s(u.choice) + " && " + node + ".rule == " + parent;
 			// A caller may already hold the group, or reach it via a singular getter.
-			branch(matches("st"), "st" + child) + (if (viaGroup)
-				branch("{ p = " + group + "; " + matches("p") + " }", group + child) else "");
+			branch(matches("st"), readChildren("st")) + (if (viaGroup)
+				branch("{ p = " + group + "; " + matches("p") + " }", readChildren(group)) else "");
 		}
 	};
 
@@ -170,7 +177,7 @@ compileAstFunctions(g : Grammar, mnemonicsFile : string) -> string {
 				[
 				"gname", gname,
 				"pname", pname,
-				"cases", concatStrings(map(uses, \u -> accessCase(u, false)))
+				"cases", concatStrings(map(filter(uses, \u -> u.single && !u.hidden), \u -> accessCase([u], false)))
 			])
 		} else "";
 	});
@@ -180,6 +187,9 @@ compileAstFunctions(g : Grammar, mnemonicsFile : string) -> string {
 		pname = syntaxRuleName(p.name);
 		multi = exists(uses, \u -> !u.single);
 		acc + if (multi) {
+			// Uses are collected in production, choice and slot order. Emit a
+			// single branch for all occurrences with the same parent and choice.
+			byChoice = arrayGroupBy(filter(uses, \u -> !u.hidden), \a, b -> a.from == b.from && a.choice == b.choice);
 			blueprint("
 				get_%gname%_%pname%_s(st : SyntaxTree) -> [SyntaxTree] {
 					%cases%[]
@@ -188,7 +198,7 @@ compileAstFunctions(g : Grammar, mnemonicsFile : string) -> string {
 				[
 				"gname", gname,
 				"pname", pname,
-				"cases", concatStrings(map(uses, \u -> accessCase(u, true)))
+				"cases", concatStrings(map(byChoice, \group -> accessCase(group, true)))
 			])
 		} else "";
 	});

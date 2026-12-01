@@ -14,3 +14,5 @@ bin/flowc1 server=0 bytecode="$tmp/generator.bytecode" lib/lingo/pegcode/pegcomp
 )
 bin/flowc1 server=0 I="$tmp" bytecode="$tmp/check.bytecode" tests/lingo_ast_groups/check.flow
 "$runner" --batch "$tmp/check.bytecode"
+bin/flowc1 server=0 bytecode="$tmp/conditional.bytecode" tests/java_ast_conditional_test.flow
+"$runner" --batch "$tmp/conditional.bytecode"
