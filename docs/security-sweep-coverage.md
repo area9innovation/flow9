@@ -134,6 +134,9 @@ tables and the string emitters that a document or a network peer reaches.
 - `lib/formats/json/flow2json.flow`
 - `lib/formats/json/json_pegop.flow`
 - `lib/formats/json/ppjson.flow`
+- `lib/formats/latex/latex.flow`
+- `lib/formats/latex/latex_compiled_parser.flow`
+- `lib/formats/latex/latex_types.flow`
 - `lib/formats/lsp.flow`
 - `lib/formats/php/php_ast.flow`
 - `lib/formats/unicode/unidecode.flow`
@@ -144,12 +147,6 @@ tables and the string emitters that a document or a network peer reaches.
 - `lib/formats/webvtt/webvtt_pegop.flow`
 - `lib/formats/webvtt/webvtt_types.flow`
 
-Also covered in this slice, then removed in [#1793](https://github.com/area9innovation/flow9/pull/1793):
-
-- `lib/formats/latex/latex.flow`
-- `lib/formats/latex/latex_compiled_parser.flow`
-- `lib/formats/latex/latex_types.flow`
-
 Read in part, only where the files above led into them, and so **not**
 counted as covered — a later slice takes them whole:
 `lib/lingo/compiler/syntaxtree_types.flow`, `lib/text/blueprint.flow`,
@@ -159,8 +156,8 @@ again here and it stays covered).
 
 ## Next
 
-Of the 91 files covered, 88 remain in the listed surface of roughly 350 files.
-Area 2 is done, and area 1 is done for `lib/formats/**`.
+91 of roughly 350 files in the listed surface are covered. Area 2 is done, and
+area 1 is done for `lib/formats/**`.
 
 Remaining in area 1: `lib/formats/dom/**` beyond the three conversion files
 read here, `lib/formats/html/parser/html_parse_typed.flow` and the typed-HTML
