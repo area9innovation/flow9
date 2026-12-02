@@ -919,6 +919,26 @@ htmlTableRowGroups(elements : [XmlElement]) -> [[XmlElement]] {
 
 HTMLSourceRow(cells : [XmlElement], rowsLeftInGroup : int);
 
+// Links in a document may navigate to pages or native app handlers. Don't
+// turn an inline document or script into a navigation action. Only inspect
+// the scheme: the host's redirect hook still receives the original href.
+htmlIsNavigationLink(href : string) -> bool {
+	// Match the native runners' doOpenUrl / onFlowBrowseUrl decoding. Mobile
+	// browsers open href directly: an encoded colon can belong to a filename.
+	decode = cpp && (
+		(hasTargetName("iOS") && !strContains(href, ":") && strContains(href, "%3A")) ||
+		(hasTargetName("android") && !strContains(href, "://") && strContains(href, "%3A%2F%2F"))
+	);
+	url = if (decode) urlDecode(href) else href;
+	prefix = takeBefore(url, ":", "");
+	if (prefix == "") true else {
+		// Browsers trim leading C0/space and remove tabs and newlines in URLs.
+		start = countUntil(0, strlen(prefix), \i -> getCharCodeAt(prefix, i) > 0x20);
+		scheme = toLowerCase(strReplaces(strRight(prefix, start), ["\t", "", "\n", "", "\r", ""]));
+		!contains(["javascript", "vbscript", "data"], scheme)
+	}
+}
+
 renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : Tree<string, HTMLStyle>, acc : HtmlAcc, special : [HTMLSpecial]) -> HtmlAcc {
 	result = switch(node : XmlNode) {
 		XmlElement(tagcs, attrs, children): {
@@ -1032,7 +1052,7 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 				styled := HtmlAcc(^styled.htmlStyle, ^styled.story, ^styled.storyStyle, Cons(TextFragment("\n", ^styled.htmlStyle.characterStyle), ^styled.paragraph), ^styled.listNumber, acc.paragraphNumber);
 
 				^styled;
-			} else if (tag == "a") {
+			} else if (tag == "a" && htmlIsNavigationLink(getXmlAttribute(attrs, "href", ""))) {
 				styled = HtmlAcc(HTMLStyle(concat([Fill(0x0000ff)], cs), ps, hms), acc.story, acc.storyStyle, makeList(), acc.listNumber, acc.paragraphNumber);
 				link = renderHtmlChildren(children, availableWidth, stylesheet, acc, styled, special);
 
@@ -1353,7 +1373,7 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 				// Tags we ignore
 				renderHtmlChildren(children, availableWidth, stylesheet, acc, acc, special);
 				acc;
-			} else if (tag == "span") {
+			} else if (tag == "span" || tag == "a") {
 				ac2 = HtmlAcc(HTMLStyle(cs, ps, hms), acc.story, acc.storyStyle, acc.paragraph, acc.listNumber, acc.paragraphNumber);
 				renderHtmlChildren(children, availableWidth, stylesheet, acc, ac2, special);
 			} else if (tag == "img") {
@@ -1684,9 +1704,11 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 				pubmedid = getXmlAttribute(attrs, "pubmedid", "");
 				doi = getXmlAttribute(attrs, "doi", "");
 
-				outerLink = if (strlen(pubmedid) > 0) "http://www.ncbi.nlm.nih.gov/pubmed/?term=" + pubmedid else
-								if (strlen(doi) > 0) "http://dx.doi.org/" + doi else
-									"";
+				outerLink = if (pubmedid != "") {
+					"https://pubmed.ncbi.nlm.nih.gov/?term=" + encodeCitationComponent(pubmedid)
+				} else if (doi != "") {
+					"https://doi.org/" + encodeDoiPath(doi)
+				} else "";
 
 				outerForm = if (strlen(outerLink) > 0)
 					Cursor(FingerCursor(),
@@ -1705,7 +1727,7 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 				hb = getXmlAttribute(attrs, "href", "");
 				tb = getXmlAttribute(attrs, "title", "");
 				// don't forget to add blue color for text!
-				linkForm = TextFragment(makeHtmlLink(hb, tb), acc.htmlStyle.characterStyle);
+				linkForm = TextFragment(if (htmlIsNavigationLink(hb)) makeHtmlLink(hb, tb) else escapeHtml2(tb), acc.htmlStyle.characterStyle);
 				HtmlAcc(acc.htmlStyle, acc.story, acc.storyStyle, Cons(linkForm, acc.paragraph), acc.listNumber, acc.paragraphNumber);
 			} else {
 				inline = ref true;
@@ -1820,6 +1842,25 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 	result;
 }
 
+encodeCitationComponent(value : string) -> string {
+	// URL parsers strip raw TAB and CR; urlEncode2 already encodes LF.
+	strReplaces(urlEncode2(value), ["\t", "%09", "\x0d", "%0D"])
+}
+
+encodeDoiPath(doi : string) -> string {
+	parts = strSplit(doi, "/");
+	last = length(parts) - 1;
+	isDot = \s -> s == "." || s == "..";
+	concatStrings(mapi(parts, \i, part -> {
+		// A URL parser removes standalone dot segments, even percent-encoded dots.
+		// Join each to its neighbour with an encoded slash (the previous slash if last).
+		separator = if (i == last) ""
+			else if (isDot(part) || (i + 1 == last && isDot(parts[last]))) "%2F"
+			else "/";
+		encodeCitationComponent(part) + separator
+	}))
+}
+
 unescapeHtmlEntities(s : string) -> string {
 	if (strIndexOf(s, "&") != -1) {
 		s1 = strReplace(s, "&nbsp;", "\u00a0");
@@ -1841,8 +1882,8 @@ unescapeHtmlEntities(s : string) -> string {
 		s17 = strReplace(s16, "&sup3;", "&#x00B3;");
 		s18 = strReplace(s17, "&bull;", "&#x2022;");
 		s19 = strReplace(s18, "&approx;", "&#x2248;");
-		s20 = strReplace(s19, "&shy;", "&#000AD;");
-		s21 = strReplace(s20, "&neq;", "&#2260;");
+		s20 = strReplace(s19, "&shy;", "&#x00AD;");
+		s21 = strReplace(s20, "&neq;", "&#x2260;");
 
 		sr = s21;
 
