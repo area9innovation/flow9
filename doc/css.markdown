@@ -42,6 +42,40 @@ Here is an example:
 
 	sheet = parseCss(cssString);
 
+### Constructing and merging styles
+
+`CssStyle.border` is still a `[GraphicsStyle]` ready to render. When combining styles,
+`mergeCssStyle(earlier, later)` also uses `later.borderMode`:
+
+| `borderMode` | Effect on the earlier border |
+| --- | --- |
+| `CssBorderFromValue()` (the `defCssStyle` default) | Keep it if `.border` is empty; otherwise replace it. |
+| `CssBorderReplace()` | Replace it, even with `[]`. The parser uses this for full `border` declarations, including `border:inherit`, which resets the border in this model. |
+| `CssBorderColorOnly()` | Apply the `border-color` stroke and keep the earlier width. |
+
+Positional `CssStyle` constructors now take **34 arguments**: the original 33 in the
+same order, followed by `borderMode : CssBorderMode` after `isDirectionRTL`. Append
+`CssBorderFromValue()` to preserve the previous behavior for manually constructed styles.
+Named updates to `defCssStyle` need no extra argument. Updating an unrelated field on
+a parsed style preserves its mode. To **replace** the whole border on a parsed style
+(including one produced by `border-color` alone), set both fields:
+
+	replacement = CssStyle(parsed with border=[Stroke(255)], borderMode=CssBorderReplace());
+
+Merging `replacement` over a 5px border gives a blue stroke at the default width of 1px.
+Use `border=[]` with the same mode to clear it.
+
+### Reading raw CSS terms
+
+Clients of the CSS PEG (`pegOps4Css`) that switch exhaustively over `CssTerm` must
+add `CssDimension(value, unit)`, where `value : CssTerm` is the number and `unit : string`
+is the attached suffix with its original spelling. For example, the `1rem` in
+`border:1rem solid blue` is now `CssDimension(CssInt(1), "rem")` rather than two
+terms, `CssInt(1)` and `CssName("rem")`. Attached `px`, `pt` and `em` still use
+`CssPx`, `CssPt` and `CssEm`; the numeric grammar for other properties is unchanged.
+`CssHexInt(s : string)` keeps its constructor, but hash tokens retain their `#`:
+`#0aBC` gives `CssHexInt("#0aBC")`, while `0x0aBC` gives `CssHexInt("0aBC")`.
+
 <h2 id=list_of_supported_properties>List of currently supported css properties</h2>
 
 * [font-family](#font_family)

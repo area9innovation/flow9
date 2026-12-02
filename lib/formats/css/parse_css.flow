@@ -311,12 +311,9 @@ addCssDeclaration2style(
 			style;
 		}
 	} else if (prop == "border") {
-		eitherMap(cssTerm2Border(d.expr, addWarning), \border -> CssStyle(style with border=border, borderColorOnly=false), style);
+		eitherMap(cssTerm2Border(d.expr, addWarning), \border -> CssStyle(style with border=border, borderMode=CssBorderReplace()), style);
 	} else if (prop == "border-color") {
-		eitherMap(cssBorderTermColor(d.expr, None()), \rgb -> {
-			colorOnly = style.border == [] || style.borderColorOnly;
-			CssStyle(style with border=if (colorOnly) [Stroke(rgb)] else arrayPush(style.border, Stroke(rgb)), borderColorOnly=colorOnly);
-		}, style);
+		eitherMap(cssBorderTermColor(d.expr, None()), \rgb -> overlayCssBorderColor(style, [Stroke(rgb)]), style);
 	} else if (prop == "border-radius") {
 		br = cssTerm2BorderRadius(d.expr, emptyBorderRadius, addWarning);
 		if (br != emptyBorderRadius) {
@@ -833,12 +830,22 @@ parseCssBackground(cssTerms : [CssTerm], cssStyle : CssStyle) -> CssStyle {
 	});
 }
 
+isUnspecifiedCssBorder(style : CssStyle) -> bool {
+	style.border == [] && style.borderMode != CssBorderReplace();
+}
+
+overlayCssBorderColor(style : CssStyle, color : [GraphicsStyle]) -> CssStyle {
+	if (isUnspecifiedCssBorder(style) || style.borderMode == CssBorderColorOnly()) {
+		CssStyle(style with border=color, borderMode=CssBorderColorOnly());
+	} else {
+		CssStyle(style with border=concat(style.border, color));
+	}
+}
+
 mergeCssStyle(orig : CssStyle, new : CssStyle) -> CssStyle {
-	// A color-only style carries the last longhand until it meets a complete border.
-	border = if (new.border == []) orig.border
-		else if (new.borderColorOnly && !orig.borderColorOnly) concat(orig.border, new.border)
-		else new.border;
-	borderColorOnly = if (new.border == []) orig.borderColorOnly else new.borderColorOnly && (orig.border == [] || orig.borderColorOnly);
+	borderStyle = if (isUnspecifiedCssBorder(new)) orig
+		else if (new.borderMode == CssBorderColorOnly()) overlayCssBorderColor(orig, new.border)
+		else new;
 	CssStyle(
 		concat(new.family, orig.family),
 		if (new.fontSize == defCssStyle.fontSize) orig.fontSize else new.fontSize,
@@ -856,7 +863,7 @@ mergeCssStyle(orig : CssStyle, new : CssStyle) -> CssStyle {
 		mergeCssStyleTransform(orig.transform, new.transform),
 		if (new.transformOrigin == defCssStyle.transformOrigin) orig.transformOrigin else new.transformOrigin,
 		if (new.position == defCssStyle.position) orig.position else new.position,
-		border,
+		borderStyle.border,
 		if (new.borderRadius == defCssStyle.borderRadius) orig.borderRadius else new.borderRadius,
 		if (length(new.background) == 0) orig.background else new.background,
 		if (length(new.backgroundImage) == 0) orig.backgroundImage else new.backgroundImage,
@@ -878,7 +885,7 @@ mergeCssStyle(orig : CssStyle, new : CssStyle) -> CssStyle {
 			if (new.paddings.paddingLeft == defCssStyle.paddings.paddingLeft) orig.paddings.paddingLeft else new.paddings.paddingLeft,
 		),
 		if (new.isDirectionRTL == defCssStyle.isDirectionRTL) orig.isDirectionRTL else new.isDirectionRTL,
-		borderColorOnly
+		borderStyle.borderMode
 	)
 }
 

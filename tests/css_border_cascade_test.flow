@@ -12,11 +12,22 @@ checkBorderSvg(css : string, selector : string, color : int, width : double) -> 
 }
 
 checkRenderedBorder(label : string, style : CssStyle, color : int, width : double) -> void {
+	checkBorderGraphics(label, style, [Stroke(color), StrokeWidth(width)]);
+}
+
+checkBorderGraphics(label : string, style : CssStyle, expectedBorder : [GraphicsStyle]) -> void {
 	path = [MoveTo(0.0, 0.0), LineTo(8.0, 8.0)];
 	actual = graphics2svg(path, style.border);
-	expected = graphics2svg(path, [Stroke(color), StrokeWidth(width)]);
+	expected = graphics2svg(path, expectedBorder);
 	if (actual != expected) {
 		println(label + ": expected " + expected + ", got " + actual);
+		failures := ^failures + 1;
+	}
+}
+
+checkDirectBorder(label : string, style : CssStyle, expected : [GraphicsStyle]) -> void {
+	if (style.border != expected) {
+		println(label + ": expected " + toString(expected) + ", got " + toString(style.border));
 		failures := ^failures + 1;
 	}
 }
@@ -48,6 +59,27 @@ main() {
 	checkRenderedBorder("merge color-only style", mergeCssStyle(prior, colors), blue, 5.0);
 	checkRenderedBorder("merge full border", mergeCssStyle(prior, full), blue, 1.0);
 
+	iter(["p{border:5px solid purple;border:inherit;border-color:blue}",
+		base + "p{border:inherit;border-color:blue}",
+		base + "p{border:inherit}p{color:red}p{border-color:blue}"], \css -> {
+		checkBorderSvg(css, "p", blue, 1.0);
+	});
+	iter(["p{border:5px solid purple;border:inherit}", base + "p{border:inherit}",
+		base + "p{border-color:blue;border:inherit}p{color:red}"], \css -> {
+		checkBorderGraphics(css, selectorStyle(css, "p"), []);
+	});
+	checkBorderSvg(base + "p{border:inherit}p{border:7px solid red}p{border-color:blue}", "p", blue, 7.0);
+
+	reset = selectorStyle("p{border:inherit}", "p");
+	unrelated = selectorStyle("p{font-size:12px}", "p");
+	checkDirectBorder("unspecified leaves full border", mergeCssStyle(prior, unrelated), prior.border);
+	checkDirectBorder("removed color override leaves full border", mergeCssStyle(prior, CssStyle(colors with border=[])), prior.border);
+	checkDirectBorder("reset clears full border", mergeCssStyle(prior, reset), []);
+	checkDirectBorder("later unrelated layer preserves reset", mergeCssStyle(prior, mergeCssStyle(reset, unrelated)), []);
+	checkDirectBorder("reset after color", mergeCssStyle(prior, mergeCssStyle(colors, reset)), []);
+	checkDirectBorder("color after reset (left grouped)", mergeCssStyle(mergeCssStyle(prior, reset), colors), [Stroke(blue)]);
+	checkDirectBorder("color after reset (right grouped)", mergeCssStyle(prior, mergeCssStyle(reset, colors)), [Stroke(blue)]);
+
 	iter(["1BLUE solid", "solid 1BLUE", "solid 3pxBLUE", "2emred solid", "1 rem solid blue",
 		"blue solid 1/**/rem", "solid blue 1\tPX", "rem solid blue", "1wrong solid blue"], \value -> {
 		checkBorderSvg(base + "p{border:" + value + "}", "p", purple, 5.0);
@@ -63,7 +95,7 @@ main() {
 	iter(["-0px", "-0%", "0px", "0%", "-2em", "#00", "\"#00\"", "\"#12345\"", "\"#123z\""], \value -> {
 		checkBorderSvg(base + "p{border-color:" + value + "}", "p", purple, 5.0);
 	});
-	if (^failures != 0) fail(i2s(^failures) + " stylesheet-to-SVG checks failed");
+	if (^failures != 0) fail(i2s(^failures) + " border cascade checks failed");
 	println("CSS border cascade: all checks passed");
 	quit(0);
 }
