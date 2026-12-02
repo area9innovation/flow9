@@ -4,6 +4,7 @@ import formats/css/cssterm;
 import formats/css/stylesheet;
 import lingo/pegaction;
 import lingo/pegcode/parsic;
+import loop;
 
 export {
 	// Parses a CSS snippet to a stylesheet
@@ -561,16 +562,20 @@ cssTerm2Border(
 		color = fold(terms, Some(0), \accColor : Maybe<int>, part -> {
 			if (isNone(accColor)) accColor else cssBorderTermColor(part, accColor)
 		});
-		maybeBind(color, \rgb -> fold(terms, None(), \acc, t -> {
-			switch (t : CssTerm) {
-				CssSolid(): Some(concat([Stroke(rgb)], getWidthFromCss()));
-				CssLinearGradient(rotation, colors): {
-					gs = CssLinearGradient2GraphicsStyle(CssLinearGradient(rotation, colors), true, []);
-					Some(concat(gs, getWidthFromCss()));
+		maybeBind(color, \rgb -> {
+			stroke = foldUntil2(terms, [], \acc : [GraphicsStyle], t -> {
+				switch (t : CssTerm) {
+					CssSolid(): Pair(false, [Stroke(rgb)]);
+					CssLinearGradient(rotation, colors): {
+						gradient = CssLinearGradient2GraphicsStyle(CssLinearGradient(rotation, colors), true, []);
+						// A failed gradient invalidates the shorthand, even if a solid term follows.
+						Pair(gradient == [], gradient);
+					}
+					default: Pair(false, acc);
 				}
-				default: acc;
-			}
-		}));
+			});
+			if (stroke == []) None() else Some(concat(stroke, getWidthFromCss()));
+		});
 	};
 
 	switch (c : CssTerm) {
