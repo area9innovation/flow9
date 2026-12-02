@@ -2,7 +2,11 @@ import formats/html/html2form;
 
 // Recognize the table's Grid by the size inspector installed on each cell.
 inspectTable(rows : string, inspect : (Form, [[Form]]) -> ?) -> ? {
-	f = html2form("<table>" + rows + "</table>", makeTree(), []);
+	inspectTableWithSpecial(rows, [], inspect)
+}
+
+inspectTableWithSpecial(rows : string, special : [HTMLSpecial], inspect : (Form, [[Form]]) -> ?) -> ? {
+	f = html2form("<table>" + rows + "</table>", makeTree(), special);
 	r = renderForm(f, const(WidthHeight(400.0, 100.0)), [], []);
 	grid = ref [];
 	FindForm(f, \form -> switch (form) {
@@ -24,7 +28,54 @@ tableColumns(rows : string) -> int {
 }
 
 cellLabels(grid : [[Form]]) -> [[string]] {
-	map(grid, \row -> map(row, \cell -> trim(getFormText(cell))))
+	map(grid, \row -> map(row, \cell -> strGlue(tableWords(cell), " ")))
+}
+
+tableWords(form : Form) -> [string] {
+	filter(strSplit(getFormText(form), " "), \s -> s != "")
+}
+
+checkOptionalTableTags() -> void {
+	labels = \rows -> inspectTable(rows, \__, grid -> cellLabels(grid));
+	assertEquals(labels("<tr><td>Spring</td><tr><td>Summer</td></tr>"), [["Spring"], ["Summer"]]);
+	rows = "<colgroup><col><col><THEAD><TR><TH>City<TH>Mean"
+		+ "<tbody><tr><td>Rome<td>Warm<tbody><tr><td>Oslo<td>Cold"
+		+ "<tfoot><tr><td>All<td>Done";
+	assertEquals(labels(rows), [["City", "Mean"], ["Rome", "Warm"], ["Oslo", "Cold"], ["All", "Done"]]);
+	assertEquals(html2formGetWordCount("<table>" + rows + "</table>"), 8);
+	assertEquals(labels("<tbody><td>North<th>South<tr><td>West<td>East"), [["North", "South"], ["West", "East"]]);
+	assertEquals(labels("<thead><th><span>City</span></th><th>Mean</th></thead><tbody><tr><td>Rome</td><td>Warm</td></tr></tbody>"),
+		[["City", "Mean"], ["Rome", "Warm"]]);
+	iter(["div", "span"], \wrapper -> {
+		open = "<" + wrapper + ">";
+		close = "</" + wrapper + ">";
+		wrapped = "<tr><th>Day</th><th>Weather</th></tr>" + open + "<tr><td>One</td>" + close
+			+ open + "<td>Rain</td></tr><tr>" + close + open + "<td>Two</td><td>Sun</td></tr>" + close;
+		assertEquals(labels(wrapped), [["Day", "Weather"], ["One", "Rain"], ["Two", "Sun"]])
+	});
+	inner = "<table><tr><td>North<tr><td>South</table>";
+	assertEquals(labels("<tr><td>City<td>" + inner + "<tr><td>Year<td>End"), [["City", "North South"], ["Year", "End"]]);
+	// A wrapper wholly inside a cell keeps its style even if it encloses another table.
+	inspectTable("<tr><td><span style='font-weight:bold'>Legend" + inner + "</span></td><td>End</td></tr>", \f, grid -> {
+		assertEquals(cellLabels(grid), [["Legend North South", "End"]]);
+		styled = FindForm(f, \form -> switch (form) {
+			Text(s, style): trim(s) == "Legend" && contains(style, FontFamily("RobotoMedium"));
+			default: false;
+		});
+		assert(isSome(styled), "Expected the cell's span style")
+	});
+}
+
+checkTableReadingOrder() -> void {
+	labelTag = HTMLTagHandler("label", \__, __, __ -> Text("Handled", []));
+	rows = "<caption><b>Heading</b></caption><tbody><tr><td>Amount</td><span>Tax</span><label/><td>Total</td></tr></tbody>"
+		+ "<caption style='caption-side:bottom'><b>Footnote</b></caption><caption>Details</caption>";
+	inspectTableWithSpecial(rows, [labelTag], \f, grid -> {
+		assertEquals(cellLabels(grid), [["Amount", "Total"]]);
+		assertEquals(tableWords(f), ["Heading", "Tax", "Handled", "Amount", "Total", "Footnote", "Details"])
+	});
+	inspectTable("<caption style='caption-side: bottom'>Below</caption><tr><td>A</td><td>B</td></tr>",
+		\f, __ -> assertEquals(tableWords(f), ["A", "B", "Below"]));
 }
 
 checkTableCaption(space : string) -> void {
@@ -67,18 +118,24 @@ checkNestedTableWordCount() -> void {
 	});
 }
 
-// Count constructed cell contents without mounting the whole 34,000-slot grid.
-constructedCells(rows : string) -> int {
+// Check content and whether a rectangular grid was built, without mounting its slots.
+constructedCells(rows : string) -> Pair<int, bool> {
 	count = ref 0;
 	mark = HTMLTagHandler("testcell", \__, __, renderChildren -> {
 		count := ^count + 1;
 		renderChildren(true)
 	});
-	html2form("<table>" + rows + "</table>", makeTree(), [mark]);
-	^count
+	form = html2form("<table>" + rows + "</table>", makeTree(), [mark]);
+	grid = FindForm(form, \f -> switch (f) {
+		Grid(cells): length(cells) > 1 && length(cells[0]) > 1;
+		default: false;
+	});
+	Pair(^count, isSome(grid))
 }
 
 main() {
+	checkOptionalTableTags();
+	checkTableReadingOrder();
 	countWithCaption = \caption -> html2formGetWordCount("<table>" + caption + "<tr><td>London</td></tr></table>");
 	assertEquals(countWithCaption("<caption>January rainfall</caption>"), 3);
 	assertEquals(countWithCaption("<caption></caption>"), 1);
@@ -94,14 +151,19 @@ main() {
 	iter(["", "\n  "], \space -> {
 		checkTableCaption(space);
 		checkTableRowGroups(space);
-		assertEquals(constructedCells("<tbody>" + space + first + space + strRepeat(row + space, 33) + "</tbody>"), 34);
+		assertEquals(constructedCells("<tbody>" + space + first + space + strRepeat(row + space, 33) + "</tbody>"), Pair(34, true));
 	});
 	// Whitespace between rows must not use up a rowspan within a group.
 	assertEquals(tableColumns("<thead>\n<tr><th colspan=\"2\" rowspan=\"2\">A</th></tr>\n<tr><th>B</th></tr>\n</thead>"), 3);
-	assertEquals(constructedCells("<TFOOT>\n<TR><TD><testcell>F</testcell></TD></TR>\n</TFOOT>"), 1);
+	assertEquals(constructedCells("<TFOOT>\n<TR><TD><testcell>F</testcell></TD></TR>\n</TFOOT>").first, 1);
 	// 66 x 994 slots exceeds the allowance for 66 source cells by two.
 	// Whitespace inside the first row must not buy two extra slots.
-	assertEquals(constructedCells("<tr>\n<td colspan=\"994\"><testcell>A</testcell></td>\n</tr>" + strRepeat(row, 65)), 0);
+	overBudget = "<tr>\n<td colspan=\"994\"><testcell>A</testcell></td>\n</tr>" + strRepeat(row, 65);
+	assertEquals(constructedCells(overBudget), Pair(66, false));
+	inspectTable(overBudget, \f, grid -> {
+		assertEquals(length(grid), 0);
+		assertEquals(tableWords(f), concat(["A"], generate(0, 65, \__ -> "B")))
+	});
 	println("html2form table span tests passed");
 	quit(0);
 }

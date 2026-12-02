@@ -1,6 +1,7 @@
 // © Copyright 2011 Area9 Technologies.
 import form/arrows;
 import formats/xml;
+import formats/html/html_table_markup;
 import form/gui;
 import form/mathdrawing;
 import form/paragraph;
@@ -39,6 +40,10 @@ export {
 		HtmlWidth(width : double);
 	HTMLStyle(characterStyle : [CharacterStyle], paragraphStyle : [ParagraphStyle], htmlMetricsStyle : [HtmlMetricsStyle]);
 		emptyHTMLStyle = HTMLStyle([], [], []);
+	// Tables recover optional end tags and implied rows. Non-cell text/handlers are
+	// rendered before the grid; trailing and bottom captions follow it. If a grid
+	// needs more than 65,536 slots beyond its source cells, cells are stacked in
+	// row order without grid borders or span geometry. This is not an HTML5 parser.
 	html2form(s : string, stylesheet : Tree<string, HTMLStyle>, special : [HTMLSpecial]) -> Form;
 	html2formGetWordCount(s : string) -> int;
 	getHtmlPictureMagnify(fullForm : Form, scaledForm : Form, p_caption : string, stylesheet : Tree<string, HTMLStyle>, maxw : Maybe<double>, scale : Maybe<double>, extraZoom : bool, backgroundColor : Maybe<int>) -> Form;
@@ -95,7 +100,7 @@ export {
 HTMLRightNumberingText : [CharacterStyle] = [FontFamily("Roboto"), FontSize(16.0), Fill(0x797979)];
 
 html2formGetWordCount(s : string) -> int {
-	fold(parseXml3(s), 0, \i, elem -> {
+	fold(parseHtml2FormNodes(s, []), 0, \i, elem -> {
 		i + html2formParseXmlNode(elem);
 	});
 }
@@ -162,7 +167,7 @@ html2form(s : string, stylesheet : Tree<string, HTMLStyle>, special : [HTMLSpeci
 		idfn
 	);
 
-	nodes = parseXml3WithStrategy(s, [XmlParseLeadingSpaces(true, true)]) |> stripXmlComments |> preprocessHtml;
+	nodes = parseHtml2FormNodes(s, [XmlParseLeadingSpaces(true, true)]) |> preprocessHtml;
 
 	// Checks if top node contains attribute xml:lang=zh
 	specialLanguage = if (length(nodes) > 0) {
@@ -895,30 +900,6 @@ extractChildrenTextIgnoringTags(nodes : [XmlNode]) -> string {
 // TODO: Add margins as well to the style here
 HtmlAcc : (htmlStyle : HTMLStyle, story : List<[ParagraphElement]>, storyStyle : List<[ParagraphStyle]>, paragraph : List<ParagraphElement>, listNumber : int, paragraphNumber : int);
 
-// Direct tr elements form an implicit group; each explicit section starts a new one.
-htmlTableRowGroups(elements : [XmlElement]) -> [[XmlElement]] {
-	groups = ref makeList();
-	directRows = ref makeList();
-	finishDirectRows = \ -> {
-		if (!isEmptyList(^directRows)) {
-			rlistPush(groups, list2array(^directRows));
-			directRows := makeList();
-		}
-	};
-	iter(elements, \child -> {
-		tag = toLowerCase(child.tag);
-		if (tag == "tr") rlistPush(directRows, child)
-		else if (tag == "thead" || tag == "tbody" || tag == "tfoot") {
-			finishDirectRows();
-			rlistPush(groups, filterElements(child.children, "tr"));
-		} else if (tag == "caption" || tag == "colgroup") finishDirectRows();
-	});
-	finishDirectRows();
-	list2array(^groups)
-}
-
-HTMLSourceRow(cells : [XmlElement], rowsLeftInGroup : int);
-
 // Links in a document may navigate to pages or native app handlers. Don't
 // turn an inline document or script into a navigation action. Only inspect
 // the scheme: the host's redirect hook still receives the original href.
@@ -1122,14 +1103,8 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 				styled = HtmlAcc(HTMLStyle(concat(cs, [/*FontFamily("Courier")*/]), ps, hms), acc.story, acc.storyStyle, acc.paragraph, acc.listNumber, acc.paragraphNumber);
 				renderHtmlChildren(children, availableWidth, stylesheet, acc, styled, special);
 			} else if (tag == "table") {
-				tableElements = xmlElements(children);
-				sourceRows = mapConcat(htmlTableRowGroups(tableElements), \group -> mapi(group, \i, tr -> {
-					cells = filter(xmlElements(tr.children), \cell -> {
-						tagName = toLowerCase(cell.tag);
-						tagName == "td" || tagName == "th"
-					});
-					HTMLSourceRow(cells, length(group) - i)
-				}));
+				contents = htmlTableContents(children);
+				sourceRows = contents.rows;
 
 				align2double = \align -> {
 					lowerAlign = align |> toLowerCase;
@@ -1178,8 +1153,8 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 				newAWSrc = getXmlAttribute(attrs, "width", "");
 				hasBorder = getXmlAttribute(attrs, "border", "") != "";
 				newAW = if (newAWSrc != "") const(newAWSrc |> s2d) else availableWidth;
-				caption = maybeMap(find(tableElements, \e -> toLowerCase(e.tag) == "caption"),
-					\e -> renderHtmlXml(e, newAW, stylesheet, [TightWidth()], special));
+				renderExtra = \e -> renderHtmlXml(e, newAW, stylesheet, [TightWidth()], special);
+				before = map(contents.before, renderExtra);
 
 				cellSizes = generate(0, rowsCount * colsCount, \__ -> makeWH());
 
@@ -1300,7 +1275,12 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 				gridSizes : DynamicBehaviour<Pair<[double], [double]>> = make(Pair([],[]));
 
 				table = if (!fitsGrid) {
-					Text("Table is too large to display", [Fill(red)])
+					// Above budget, stack the source cells in reading order. Rows stay
+					// separated; column alignment, grid borders and span geometry are omitted.
+					Lines(map(rows, \r -> {
+						cells = map(r.cells, \c -> c.makeContent(newAW));
+						Border(0.0, 0.0, 0.0, 4.0, Lines(cells))
+					}))
 				} else if (^allOK) {
 					cells = mapi(cellsSrc, \row, r ->
 						mapi(r, \col, cell -> Inspect([ISize(cellSizes[pair2index(row, col)])], ^cell))
@@ -1367,7 +1347,8 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 					Text("Array out of bounds error during processing of 'table' tag", [Fill(red)])
 				}
 
-				captionedTable = eitherMap(caption, \c -> Lines([c, table]), table);
+				captionedTable = if (before == [] && contents.after == []) table
+					else Lines(concatA([before, [table], map(contents.after, renderExtra)]));
 				HtmlAcc(HTMLStyle(cs, ps, hms), acc.story, acc.storyStyle, Cons(captionedTable, acc.paragraph), acc.listNumber, acc.paragraphNumber);
 			} else if (tag == "link" || tag == "head" || tag == "title" || tag == "meta" || tag == "script") {
 				// Tags we ignore
