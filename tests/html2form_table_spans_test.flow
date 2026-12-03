@@ -12,6 +12,12 @@ inspectTableWithSpecial(rows : string, special : [HTMLSpecial], inspect : (Form,
 inspectTableDocument(html : string, special : [HTMLSpecial], inspect : (Form, [[Form]]) -> ?) -> ? {
 	f = html2form(html, makeTree(), special);
 	r = renderForm(f, const(WidthHeight(400.0, 100.0)), [], []);
+	result = inspect(f, tableGrid(f));
+	applyall(r.disposers);
+	result
+}
+
+tableGrid(f : Form) -> [[Form]] {
 	grid = ref [];
 	FindForm(f, \form -> switch (form) {
 		Grid(cells): if (length(cells) > 0 && length(cells[0]) > 0) switch (cells[0][0]) {
@@ -22,9 +28,7 @@ inspectTableDocument(html : string, special : [HTMLSpecial], inspect : (Form, [[
 		} else false;
 		default: false;
 	});
-	result = inspect(f, ^grid);
-	applyall(r.disposers);
-	result
+	^grid
 }
 
 tableColumns(rows : string) -> int {
@@ -122,6 +126,44 @@ checkEmbeddedTableScopes() -> void {
 	assertEquals(parseHtml2FormNodes("<plaintext>A</plaintext>B", []), [XmlElement("plaintext", [], [XmlText("A"), XmlText("B")])])
 }
 
+rowsWithExample(example : string) -> string {
+	"<tr><td><span style='font-weight:bold'>A" + example + "</span></td><td>B</td></tr><tr><td>C</td><td>D</td></tr>"
+}
+
+checkScriptTableBoundaries() -> void {
+	row = "<tr><td>Sample</td></tr>";
+	open = "<script type='text/plain'>";
+	close = "</script>";
+	htmlScript = open + "<!--<ScRiPt >Example</sCrIpT>" + row + "-->" + close;
+	svgScript = "<svg>" + open + "<![CDATA[Example " + close + row + "]]>" + close + "</svg>";
+	iter([htmlScript, svgScript, "<svg>" + open + row + close + "</svg>",
+		"<svg><foreignObject>" + htmlScript + "</foreignObject></svg>",
+		open + "<!--Note" + close, open + "<!--<scripted>Example" + close,
+		open + "<!--<script> -->Example" + close, open + "<!--><script>Example" + close,
+		open + "<![CDATA[Example" + close], \example -> {
+		inspectTable(rowsWithExample(example), \form, grid -> {
+			assertEquals(tableWords(form), ["A", "B", "C", "D"]);
+			assertEquals(cellLabels(grid), [["A", "B"], ["C", "D"]]);
+		})
+	});
+}
+
+checkNestedFallbackTables() -> void {
+	iter(["iframe", "noembed", "noframes", "xmp"], \tag -> {
+		// The fallback is rendered by Flow. Normalize its table as its own input,
+		// including script isolation, without making any of its cells outer cells.
+		script = "<script type='text/plain'><!--<script>X</script><tr><td>Sample</td></tr>--></script>";
+		iter(["", script], \example -> {
+			inner = "<table><tr><td>N" + example + "</td><td>E</td><tr><td>S</td><td>W</td></tr></table>";
+			inspectTable(rowsWithExample("<" + tag + ">" + inner + "</" + tag + ">"), \form, outer -> {
+				assertEquals(tableWords(form), ["A", "N", "E", "S", "W", "B", "C", "D"]);
+				assertEquals(cellLabels(outer), [["A N E S W", "B"], ["C", "D"]]);
+				assertEquals(cellLabels(tableGrid(outer[0][0])), [["N", "E"], ["S", "W"]]);
+			})
+		})
+	});
+}
+
 checkRawTextBeforeTable(space : string) -> void {
 	// The '<' in CSS is text. Starting an XML tag scan there would consume </style>.
 	// A longer end-tag name in the body and a quoted end tag in an attribute are not closers.
@@ -194,6 +236,8 @@ main() {
 	checkOptionalTableTags();
 	checkTableReadingOrder();
 	checkEmbeddedTableScopes();
+	checkScriptTableBoundaries();
+	checkNestedFallbackTables();
 	countWithCaption = \caption -> html2formGetWordCount("<table>" + caption + "<tr><td>London</td></tr></table>");
 	assertEquals(countWithCaption("<caption>January rainfall</caption>"), 3);
 	assertEquals(countWithCaption("<caption></caption>"), 1);

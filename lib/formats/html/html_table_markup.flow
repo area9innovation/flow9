@@ -80,17 +80,18 @@ htmlTableImpliedEnds(emit : (XmlTreeToken) -> void) -> (XmlTreeToken) -> void {
 // Inline wrappers (also those containing a nested table) keep their attributes.
 TableWrapperScope(boundaries : ref int, divs : ref List<Pair<int, int>>, spans : ref List<Pair<int, int>>);
 
-// A template can contain a table of its own; its rows and cells cannot close the surrounding ones.
+// Templates and inline SVG can contain their own markup (including HTML in a foreignObject).
+// Their rows and cells cannot close those of the surrounding table.
 visitHtmlTableTokens(tokens : [XmlTreeToken], newScope : () -> (int, XmlTreeToken) -> void) -> void {
 	visit = ref newScope();
 	parents = ref makeList();
 	iteri(tokens, \i, event -> {
 		switch (event) {
-			XmlElementStart(name, __): if (toLowerCase(name) == "template") {
+			XmlElementStart(name, __): if (contains(["template", "svg"], toLowerCase(name))) {
 				rlistPush(parents, ^visit);
 				visit := newScope()
 			}
-			XmlElementEnd(name): if (toLowerCase(name) == "template") switch (^parents) {
+			XmlElementEnd(name): if (contains(["template", "svg"], toLowerCase(name))) switch (^parents) {
 				Cons(parent, rest): { visit := parent; parents := rest }
 				EmptyList(): {};
 			}
@@ -153,28 +154,77 @@ htmlNormalizeTableTokens(tokens : [XmlTreeToken]) -> [XmlTreeToken] {
 	}
 }
 
-// Raw text and RCDATA end only at a matching HTML end tag, not at a '<' in
-// a comparison, a row snippet, or a longer name such as </stylesheet>.
+// Raw text needs an exact, delimited tag name (e.g. </stylesheet> does not end <style>).
+htmlRawNameAt(source : string, start : int, tag : string) -> bool {
+	end = start + strlen(tag);
+	end < strlen(source) && toLowerCase(substring(source, start, strlen(tag))) == tag
+		&& contains([">", "/", " ", "\t", "\n", "\x0c", "\x0d"], getCharAt(source, end))
+}
+
 htmlRawEnd(source : string, from : int, tag : string) -> int {
 	l = strlen(source);
 	start = strRangeIndexOf(source, "</", from, l);
-	if (start == -1) l else {
-		end = start + 2 + strlen(tag);
-		if (end < l && toLowerCase(substring(source, start + 2, strlen(tag))) == tag
-			&& contains([">", "/", " ", "\t", "\n", "\x0c", "\x0d"], getCharAt(source, end))) start
-		else htmlRawEnd(source, start + 2, tag)
-	}
+	if (start == -1) l
+	else if (htmlRawNameAt(source, start + 2, tag)) start
+	else htmlRawEnd(source, start + 2, tag)
+}
+
+HtmlScriptState ::= ScriptData, ScriptEscaped, ScriptDoubleEscaped;
+	ScriptData(); ScriptEscaped(); ScriptDoubleEscaped();
+
+// Only the transitions that affect where an HTML script ends. Within <!-- ... -->,
+// a <script> enters double-escaped text; its </script> returns to escaped text.
+htmlScriptEnd(source : string, from : int, state : HtmlScriptState) -> int {
+	l = strlen(source);
+	i = if (state == ScriptData()) strRangeIndexOf(source, "<", from, l) else from;
+	if (i < 0 || i >= l) l
+	else if (getCharAt(source, i) == "<") {
+		if (strContainsAt(source, i, "</") && htmlRawNameAt(source, i + 2, "script")) {
+			if (state == ScriptDoubleEscaped()) htmlScriptEnd(source, i + strlen("</script"), ScriptEscaped()) else i
+		} else if (state == ScriptEscaped() && htmlRawNameAt(source, i + 1, "script"))
+			htmlScriptEnd(source, i + strlen("<script"), ScriptDoubleEscaped())
+		else if (state == ScriptData() && strContainsAt(source, i, "<!--"))
+			htmlScriptEnd(source, i + 2, ScriptEscaped()) // the opening dashes also count for <!-->
+		else htmlScriptEnd(source, i + 1, state)
+	} else if (strContainsAt(source, i, "-->")) htmlScriptEnd(source, i + 3, ScriptData())
+	else htmlScriptEnd(source, i + 1, state)
+}
+
+htmlTableTokens(source : string, strategy : [XmlParsingOption], fallbackTags : [string]) -> [XmlTreeToken] {
+	// SVG script/style are XML elements: let the XML scanner consume comments and CDATA.
+	// foreignObject, desc and title are integration points whose children can be HTML again.
+	svgScopes : ref List<string> = ref makeList();
+	tokens = collectXmlMarkupTokens(source, strategy, \event, from -> switch (event) {
+		XmlElementStart(name, __): {
+			tag = toLowerCase(name);
+			inSvg = headList(^svgScopes, "") == "svg";
+			if (tag == "svg" || (inSvg && contains(["foreignobject", "desc", "title"], tag))) {
+				rlistPush(svgScopes, tag);
+				None()
+			} else if (inSvg) None()
+			else if (tag == "script") Some(XmlMarkupBody(htmlScriptEnd(source, from, ScriptData()), None()))
+			else if (tag == "plaintext") Some(XmlMarkupBody(strlen(source), None()))
+			else if (contains(["style", "textarea", "title"], tag)) Some(XmlMarkupBody(htmlRawEnd(source, from, tag), None()))
+			else if (contains(["iframe", "xmp", "noembed", "noframes"], tag)) {
+				end = htmlRawEnd(source, from, tag);
+				// Flow renders parsed fallback. Its tables get a fresh scope; a repeated enclosing
+				// tag cannot have its own end within this slice (the first end bounds its ancestor).
+				children = if (contains(fallbackTags, tag)) None() else
+					Some(htmlTableTokens(substring(source, from, end - from), strategy, arrayPush(fallbackTags, tag)));
+				Some(XmlMarkupBody(end, children))
+			} else None()
+		}
+		XmlElementEnd(name): {
+			if (!isEmptyList(^svgScopes) && headList(^svgScopes, "") == toLowerCase(name)) svgScopes := tailList(^svgScopes);
+			None()
+		}
+		default: None();
+	});
+	htmlNormalizeTableTokens(tokens)
 }
 
 parseHtml2FormNodes(source : string, strategy : [XmlParsingOption]) -> [XmlNode] {
-	bodyEnd = \name, from -> {
-		tag = toLowerCase(name);
-		if (tag == "plaintext") Some(strlen(source))
-		else if (contains(["script", "style", "iframe", "xmp", "noembed", "noframes", "textarea", "title"], tag))
-			Some(htmlRawEnd(source, from, tag))
-		else None() // noscript fallback and template contents contain actual markup.
-	};
-	stripXmlComments(parseXml3WithMarkup(source, strategy, bodyEnd, htmlNormalizeTableTokens))
+	stripXmlComments(buildXmlGroups(htmlTableTokens(source, strategy, []), strategy))
 }
 
 htmlCaptionBelow(attrs : [XmlAttribute]) -> bool {

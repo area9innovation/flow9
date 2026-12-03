@@ -96,6 +96,11 @@ export {
 	XmlTreeToken ::= XmlEvent, XmlElement2;
 	parseXml3WithMarkup(xml : string, strategy : [XmlParsingOption], bodyEnd : (string, int) -> Maybe<int>,
 		filterTokens : ([XmlTreeToken]) -> [XmlTreeToken]) -> [XmlNode2];
+	// A dialect can observe tag events and provide independently scanned tokens for an isolated body.
+	// With no child tokens supplied, the bounded substring is scanned as ordinary XML.
+	XmlMarkupBody(end : int, childTokens : Maybe<[XmlTreeToken]>);
+	collectXmlMarkupTokens(xml : string, strategy : [XmlParsingOption], readBody : (XmlTagEvent, int) -> Maybe<XmlMarkupBody>) -> [XmlTreeToken];
+	buildXmlGroups(tokens : [XmlTreeToken], strategy : [XmlParsingOption]) -> [XmlNode2];
 
 	stripXmlComments(xml : [XmlNode2]) -> [XmlNode];
 
@@ -765,25 +770,39 @@ parseXml3WithStrategy(xml : string, strategy : [XmlParsingOption]) -> [XmlNode2]
 }
 
 parseXml3WithEventFilter(xml, strategy, filterEvents) {
-	parseNextXmlGroup(0, filterEvents(collectXmlEvents(xml, strategy)), contains(strategy, XmlKeepComments()), makeList())
+	buildXmlGroups(filterEvents(collectXmlEvents(xml, strategy)), strategy)
 }
 
 parseXml3WithMarkup(xml, strategy, bodyEnd, filterTokens) {
+	tokens = collectXmlMarkupTokens(xml, strategy, \event, after -> switch (event) {
+		XmlElementStart(tag, __): maybeMap(bodyEnd(tag, after), \end -> XmlMarkupBody(end, None()));
+		default: None();
+	});
+	buildXmlGroups(filterTokens(tokens), strategy)
+}
+
+buildXmlGroups(tokens, strategy) {
+	parseNextXmlGroup(0, tokens, contains(strategy, XmlKeepComments()), makeList())
+}
+
+collectXmlMarkupTokens(xml, strategy, readBody) {
 	keepComments = contains(strategy, XmlKeepComments());
 	events : DynamicBehaviour<XmlEvent> = make(XmlEndEvent());
 	list : ref List<XmlTreeToken> = ref makeList();
 	us = subscribe2(events, \e -> if (e != XmlEndEvent()) rlistPush(list, e));
 	emitTag = \e : XmlTagEvent, after -> {
+		bounded = readBody(e, after);
 		switch (e) {
-			XmlElementStart(tag, attrs): switch (bodyEnd(tag, after)) {
+			XmlElementStart(tag, attrs): switch (bounded) {
 				None(): { rlistPush(list, e); after }
-				Some(end): {
-					// Keep the existing child representation for handlers and fallback rendering.
-					// The closing tag cannot be absorbed by markup inside this bounded body.
-					body = collectXmlEvents(substring(xml, after, end - after), strategy);
+				Some(b): {
+					body = switch (b.childTokens) {
+						Some(children): children;
+						None(): collectXmlEvents(substring(xml, after, b.end - after), strategy);
+					};
 					node = buildXmlTree(body, 0, keepComments, XmlBuildFrame(tag, attrs, makeList()), makeList(), true);
 					rlistPush(list, node.first);
-					close = findTagEnd(xml, end + 2, "");
+					close = findTagEnd(xml, b.end + 2, "");
 					if (close == -1) strlen(xml) else close + 1
 				}
 			}
@@ -792,7 +811,7 @@ parseXml3WithMarkup(xml, strategy, bodyEnd, filterTokens) {
 	};
 	doParseXmlFrom(xml, 0, events, makeTextParser(strategy), contains(strategy, XmlValidateNames()), XmlRecovery(false, None(), makeTree()), emitTag);
 	us();
-	parseNextXmlGroup(0, filterTokens(list2array(^list)), keepComments, makeList());
+	list2array(^list)
 }
 
 parseXml3(xml : string) -> [XmlNode] {
