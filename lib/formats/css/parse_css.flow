@@ -1,3 +1,4 @@
+import colorspace;
 import formats/css/css_pegop;
 import formats/css/css;
 import formats/css/cssterm;
@@ -643,6 +644,28 @@ cssTerm2BorderRadius(
 	}
 }
 
+cssGradientRgbChannel(t : CssTerm) -> Maybe<int> {
+	byte = \value -> Some(round(max(0.0, min(255.0, value))));
+	switch (t : CssTerm) {
+		CssPercentage(n): byte(cssTerm2double(n, 0.0) * 255.0 / 100.0);
+		CssNegate(n): if (isSameStructType(n, n)) maybeMap(cssGradientRgbChannel(n), \__ -> 0) else None();
+		default: if (isCssBorderNumber(t)) byte(cssTerm2double(t, 0.0)) else None();
+	}
+}
+
+cssBorderGradientStop(t : CssTerm) -> Maybe<int> {
+	switch (t : CssTerm) {
+		CssStruct(name, args): {
+			if (name != "rgb" || length(args) != 1) None() else switch (args[0] : CssTerm) {
+				CssList(channels): if (length(channels) != 3) None() else
+					maybeMap(mapM(channels, cssGradientRgbChannel), \rgb -> rgb2int(RGB(rgb[0], rgb[1], rgb[2])));
+				default: None();
+			}
+		}
+		default: cssBorderTermColor(t, None());
+	}
+}
+
 CssLinearGradient2GraphicsStyle(c : CssLinearGradient, isStroke : bool, def : [GraphicsStyle]) -> [GraphicsStyle] {
 	// Add 270.0deg, because browsers and renderform have different opinions about angle 0deg.
 	rotation = 270.0 + switch (c.rotation : CssTerm) {
@@ -659,14 +682,9 @@ CssLinearGradient2GraphicsStyle(c : CssLinearGradient, isStroke : bool, def : [G
 	}
 	switch (c.colors : CssTerm) {
 		CssList(terms): {
-			rawColors = fold(terms, [], \acc, t -> {
-				col = cssTerm2color(t, -1);
-				if (col != -1) {
-					arrayPush(acc, col);
-				} else {
-					acc;
-				}
-			});
+			// Border shorthands are atomic. Background gradients historically skip unknown stops.
+			rawColors = if (isStroke) either(mapM(terms, cssBorderGradientStop), [])
+				else filter(map(terms, \t -> cssTerm2color(t, -1)), \rgb -> rgb != -1);
 			if (length(rawColors) > 1) {
 				eachColorPercent = 1.0 / i2d(length(rawColors) - 1);
 				points = foldi(rawColors, [], \idx, acc, color -> {
@@ -843,7 +861,9 @@ overlayCssBorderColor(style : CssStyle, color : [GraphicsStyle]) -> CssStyle {
 	if (isUnspecifiedCssBorder(style) || style.borderMode == CssBorderColorOnly()) {
 		CssStyle(style with border=color, borderMode=CssBorderColorOnly());
 	} else {
-		CssStyle(style with border=concat(style.border, color));
+		// The native renderer applies any line gradient after the solid stroke.
+		border = if (containsStruct(color, Stroke(0))) removeAllStructs(style.border, StrokeLineGradient(0.0, [])) else style.border;
+		CssStyle(style with border=concat(border, color));
 	}
 }
 

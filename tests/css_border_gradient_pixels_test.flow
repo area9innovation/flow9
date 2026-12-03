@@ -1,0 +1,60 @@
+import formats/css/parse_css;
+import render;
+
+// Run with the Qt GUI runner (without --batch). Compare the same rectangle in
+// the same framebuffer so antialiasing and gradient interpolation need no golden image.
+paragraph(css : string) -> CssStyle {
+	lookupTreeDef(parseCss(css).styles, "p", StyleWithSelectors(defCssStyle, makeTree())).style
+}
+
+main() {
+	if (!qt || cgi) {
+		println("This test requires the Qt GUI runner (without --batch)");
+		quit(1);
+	}
+	clip = makeClip();
+	addChild(getStage(), clip);
+	timer(100, \-> {
+		pixels = \border -> {
+			renderGraphics(clip, [GRect(10.0, 10.0, 80.0, 15.0)], border);
+			getSnapshotBox(0, 0, 110, 40);
+		};
+		clear = pixels([]);
+		lime7 = pixels([Stroke(0x00ff00), StrokeWidth(7.0)]);
+		purple5 = pixels([Stroke(0x800080), StrokeWidth(5.0)]);
+		lime1 = pixels([Stroke(0x00ff00)]);
+		points = [GradientPoint(0xff0000, 1.0, 0.0), GradientPoint(0x0000ff, 1.0, 1.0)];
+		gradient7 = pixels([StrokeLineGradient(360.0, points), StrokeWidth(7.0)]);
+		if (lime7 == clear || lime7 == lime1 || purple5 == lime7 || gradient7 == clear || gradient7 == lime7) {
+			println("Qt border pixel controls are indistinguishable");
+			quit(1);
+		}
+
+		gradient = "border:7px linear-gradient(90deg,red,blue)";
+		base = "p{border:5px solid purple}";
+		original = paragraph("p{" + gradient + "}");
+		green = paragraph("p{border-color:lime}");
+		failures = ref 0;
+		check = \label, style : CssStyle, expected -> {
+			if (pixels(style.border) != expected) {
+				println("Wrong Qt pixels: " + label);
+				failures := ^failures + 1;
+			}
+		};
+		check("valid gradient", original, gradient7);
+		check("same rule", paragraph("p{" + gradient + ";border-color:lime}"), lime7);
+		check("separate rules", paragraph("p{" + gradient + "}p{border-color:lime}"), lime7);
+		check("direct merge", mergeCssStyle(original, green), lime7);
+		threePoints = [points[0], GradientPoint(0x00ff00, 1.0, 0.5), points[1]];
+		check("three valid stops", paragraph("p{border:9px linear-gradient(90deg,red,lime,blue)}"),
+			pixels([StrokeLineGradient(360.0, threePoints), StrokeWidth(9.0)]));
+		iter(["red,bluue", "red,bluue,blue"], \stops -> {
+			check(stops, paragraph(base + "p{border:9px linear-gradient(90deg," + stops + ")}"), purple5);
+		});
+		check("inherit", paragraph("p{" + gradient + "}p{border:inherit}"), clear);
+		check("full shorthand", paragraph("p{" + gradient + "}p{border:solid lime}"), lime1);
+		if (^failures == 0) println("CSS border gradient pixels: all checks passed")
+		else println(i2s(^failures) + " Qt border pixel checks failed");
+		quit(if (^failures == 0) 0 else 1);
+	});
+}
