@@ -13,6 +13,10 @@ export {
 	parseCssTrace(css : string, addWarning : (string) -> void) -> Stylesheet;
 
 	mergeCssStyle(orig : CssStyle, new : CssStyle) -> CssStyle;
+	// Resolve the border portion of ordered graphics layers, keeping width and
+	// paint at their source positions so interleaved graphics keep their order.
+	// independentStroke indicates that the shape has another stroke paint.
+	cssGraphicsBorderLayers(styles : [CssStyle], independentStroke : bool) -> [[GraphicsStyle]];
 	cssMarginWidth2double(margin : CssMarginWidth) -> double;
 	getCssStyleParaLineAlignmentFromString(cssVal : string) -> CssStyleParaLineAlignment;
 }
@@ -1039,6 +1043,48 @@ storeHiddenBorderWidth(style : CssStyle) -> CssStyle {
 		CssStyle(style with border=removeAllStructs(style.border, StrokeWidth(0.0)), borderMode=CssBorderFromValue(),
 			svgExtra=setTree(style.svgExtra, "border-width", CssDouble(width)));
 	}
+}
+
+CssBorderSources(widthLayer : int, paintLayer : int, foreground : int);
+
+cssGraphicsBorderLayers(styles : [CssStyle], independentStroke : bool) -> [[GraphicsStyle]] {
+	// Keep ordinary, self-contained graphics layers verbatim. Only a dependent
+	// paint, a reset, or a zero width competing with another stroke needs resolution.
+	dependent = exists(styles, \s -> switch (s.borderMode) {
+		CssBorderColorOnly(): true;
+		CssBorderCurrentColor(__, __): true;
+		default: hasTransparentBorder(s) || (s.borderMode == CssBorderReplace() && s.border == [])
+			|| (independentStroke && extractStruct(s.border, StrokeWidth(1.0)).width == 0.0 && hasCssStrokePaint(s.border));
+	});
+	if (dependent) projectCssBorderLayers(styles, independentStroke) else map(styles, \s -> s.border);
+}
+
+projectCssBorderLayers(styles : [CssStyle], independentStroke : bool) -> [[GraphicsStyle]] {
+	layers = map(styles, expandHiddenBorder);
+	// A full shorthand claims both positions, even while hidden. A color-only
+	// declaration changes the paint position without moving the earlier width.
+	sources = foldi(layers, CssBorderSources(-1, -1, defCssStyle.color), \i, acc, layer -> {
+		full = !isUnspecifiedCssBorder(layer) && cssBorderBehavior(layer.borderMode) != CssBorderColorOnly();
+		CssBorderSources(
+			if (full || containsStruct(layer.border, StrokeWidth(0.0))) i else acc.widthLayer,
+			if (full || hasCssStrokePaint(layer.border) || isTransparentOverride(layer)) i else acc.paintLayer,
+			if (layer.color != defCssStyle.color) layer.color else acc.foreground
+		);
+	});
+	width = extractStruct(elementAt(layers, sources.widthLayer, defCssStyle).border, StrokeWidth(1.0)).width;
+	paintLayer = elementAt(layers, sources.paintLayer, defCssStyle);
+	// Neither a transparent CSS border nor a zero-width one can supply the
+	// paint or width of an independent SVG/graphics stroke.
+	hidden = hasTransparentBorder(paintLayer) || (width == 0.0 && independentStroke && hasCssStrokePaint(paintLayer.border));
+	mapi(layers, \i, layer -> {
+		border = if (i == sources.paintLayer && !hidden) resolveCssBorder(layer, sources.foreground) else layer.border;
+		if (!hidden && i == sources.paintLayer && i == sources.widthLayer) border else filter(border, \item -> switch (item : GraphicsStyle) {
+			StrokeWidth(__): !hidden && i == sources.widthLayer;
+			Stroke(__): !hidden && i == sources.paintLayer;
+			StrokeLineGradient(__, __): !hidden && i == sources.paintLayer;
+			default: true;
+		});
+	});
 }
 
 mergeCssStyle(earlier : CssStyle, later : CssStyle) -> CssStyle {

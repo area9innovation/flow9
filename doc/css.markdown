@@ -60,7 +60,15 @@ The parser keeps its width in `.svgExtra` with the transparent color and uses
 keeps other graphics (such as an independent SVG stroke) at their own width.
 An explicit unitless zero alongside a color is a zero width, in any order;
 `border:5px solid 0` and `border-color:0` still specify numeric black.
-Two explicit colors invalidate the shorthand.
+Two explicit colors invalidate the shorthand. A signed border number must
+have one attached sign: `-0e1` is valid, while `-+0e1` and `- 0` are not.
+
+When named `TStyle` layers are used on graphics, the border width stays at the
+layer that supplied it and its paint comes from the last applicable border
+declaration. For example, `.item{border:5px solid transparent}` followed by
+`.selected{border-color:blue}` draws blue at 5px. Explicit graphics between
+the layers keep their order. A zero-width border does not supply paint or
+width to a separate SVG stroke.
 `border-color:transparent` removes the existing solid or gradient paint while
 retaining the width and any independent stroke opacity. A later color can then
 paint at that width. An independently parsed transparent longhand records its

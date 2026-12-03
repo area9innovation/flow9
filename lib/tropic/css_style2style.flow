@@ -1,4 +1,4 @@
-import formats/css/stylesheet;
+import formats/css/parse_css;
 import tropic/tropic_gui;
 import tropic/tropic;
 import form/textstyles2;
@@ -12,6 +12,7 @@ export {
 
     getCharacterStyleFromCss(style : CssStyle) -> [CharacterStyle];
     getGraphicStyleFromCss(style : CssStyle) -> [GraphicsStyle];
+    resolveTGraphicsStyles(styles : [TGraphicsStyle], sheet : Stylesheet) -> [TGraphicsStyle];
 
     getSizeFromCss(sheet : Stylesheet, style : [TGraphicsStyle], defSize : Tropic) -> Tropic;
     getTropicsFromStyle(gs : [TGraphicsStyle], style : CssStyle) -> [Tropic];
@@ -89,6 +90,19 @@ getCharacterStyleFromCss(style : CssStyle) -> [CharacterStyle] {
 }
 
 getGraphicStyleFromCss(style : CssStyle) -> [GraphicsStyle] {
+    // A single style already has its renderable border. Only a zero width
+    // competing with an independent stroke needs the layer projection here.
+    border = if (independentCssStroke(style) && extractStruct(style.border, StrokeWidth(1.0)).width == 0.0)
+        cssGraphicsBorderLayers([style], true)[0] else style.border;
+    graphicStyleWithBorder(style, border);
+}
+
+independentCssStroke(style : CssStyle) -> bool {
+    style.stroke != defCssStyle.stroke || containsStruct(style.background, Stroke(0))
+        || containsStruct(style.background, StrokeLineGradient(0.0, []));
+}
+
+graphicStyleWithBorder(style : CssStyle, border : [GraphicsStyle]) -> [GraphicsStyle] {
     addBackgroundFill = \cs -> 
         if (style.backgroundFill != defCssStyle.backgroundFill) arrayPush(cs, Fill(style.backgroundFill))
         else cs;
@@ -108,10 +122,27 @@ getGraphicStyleFromCss(style : CssStyle) -> [GraphicsStyle] {
     // SVG CSS fill
     addFill = \cs -> eitherMap(cssStyleFill(style), \rgb -> arrayPush(cs, Fill(rgb)), cs);
 
-    concat(style.border, style.background) |> addOpacity
+    concat(border, style.background) |> addOpacity
     |> addBackgroundFill |> addStroke |> addStrokeWidth 
     |> addFill
     ; 
+}
+
+resolveTGraphicsStyles(styles : [TGraphicsStyle], sheet : Stylesheet) -> [TGraphicsStyle] {
+    if (!exists(styles, \s -> switch (s : TGraphicsStyle) { TCssStyle(): true; default: false; })) styles else {
+        css = map(styles, \s -> switch (s : TGraphicsStyle) {
+            GraphicsStyle(): defCssStyle;
+            TStyle(__): convertTStyle(sheet, s, \css -> css, defCssStyle);
+            TStyleWithSelector(__, __): convertTStyleWithSelector(sheet, s, \css -> css, defCssStyle);
+        });
+        independentStroke = exists(css, independentCssStroke) || containsStruct(styles, Stroke(0))
+            || containsStruct(styles, StrokeLineGradient(0.0, []));
+        borders = cssGraphicsBorderLayers(css, independentStroke);
+        mapiConcat(styles, \i, s -> switch (s : TGraphicsStyle) {
+            TCssStyle(): graphicStyleWithBorder(css[i], borders[i]);
+            GraphicsStyle(): [s];
+        });
+    }
 }
 
 getSizeFromCss(sheet : Stylesheet, style : [TGraphicsStyle], defSize : Tropic) -> Tropic {

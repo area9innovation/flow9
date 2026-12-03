@@ -1,0 +1,85 @@
+import tropic/tropic2form;
+import form/renderform;
+import form/graphics2html;
+import formats/css/parse_css;
+
+// Run in Qt GUI mode to compare the complete tropic2form / renderForm path.
+// Batch, Node and Java runs compare the resolver's actual serialized SVG.
+runGraphicsLayers(samePixels : (Tropic, Stylesheet, Tropic) -> bool) -> void {
+	css = parseCss(".item{border:5px solid transparent}.selected{border-color:blue}.fill{fill:gold}"
+		+ ".line{stroke:red}.line3{stroke:red;stroke-width:3px}.zero{border:0 solid transparent}"
+		+ ".combined{stroke:red;border:0 solid transparent;border-color:blue}.hide{border-color:transparent}"
+		+ ".combined3{stroke-width:3px;border:0px solid blue;stroke:red}"
+		+ ".purple{border:3px solid purple}.solid{border:solid blue}.fg{color:teal}.follow{border-color:currentColor}");
+	selected = TStyle(".selected");
+	item = TStyle(".item");
+	selectedStyle = lookupTreeDef(css.styles, ".selected", StyleWithSelectors(defCssStyle,makeTree())).style;
+	sheet = Stylesheet(setTree(css.styles, ".button", StyleWithSelectors(defCssStyle, makeTree1("chosen", selectedStyle))));
+	path = [GRect(10.0,10.0,36.0,24.0)];
+	failures = ref 0;
+	check = \label, layers : [TGraphicsStyle], expected : [GraphicsStyle] -> {
+		iter([TGraphics(path, layers), TDynamicGraphics(const(path), const(layers)), TRounded(0.0,0.0,0.0,0.0, layers, TFixed(52.0,42.0))], \shape -> {
+			actual = switch (resolveTropicCss(shape, sheet) : Tropic) {
+				TGraphics(__, gs): tgraphicsStyle2graphicsStyle(gs);
+				TDynamicGraphics(__, gs): tgraphicsStyle2graphicsStyle(fgetValue(gs));
+				TRounded(__, __, __, __, gs, __): tgraphicsStyle2graphicsStyle(gs);
+				default: [];
+			};
+			refShape = switch (shape : Tropic) {
+				TDynamicGraphics(__, __): TDynamicGraphics(const(path), const(expected));
+				TRounded(nw, ne, sw, se, __, sz): TRounded(nw, ne, sw, se, expected, sz);
+				default: TGraphics(path, expected);
+			};
+			pixels = samePixels(shape, sheet, refShape);
+			if (graphics2svg(path, actual) != graphics2svg(path, expected) || !pixels) {
+				println("Wrong graphics layers: " + label + ": " + toString(actual) + ", expected " + toString(expected));
+				failures := ^failures + 1;
+			}
+		});
+	};
+	blue5 = [Stroke(255), StrokeWidth(5.0)];
+	red = Stroke(0xff0000);
+	gold = Fill(0xffd700);
+	check("hidden", [item], []);
+	check("ordinary graphics layers retain order", [TStyle(".purple"),TStyle(".solid")], [Stroke(255),StrokeWidth(3.0)]);
+	check("revealed", [item, selected], blue5);
+	check("selector lookup", [item,TStyleWithSelector(".button","chosen")], blue5);
+	check("missing name", [item,TStyle(".missing"),selected], blue5);
+	check("unrelated named paint", [item,TStyle(".fill"),selected], concat(blue5,[gold]));
+	check("explicit fill wins", [item,TStyle(".fill"),Fill(0),selected], concat(blue5,[Fill(0)]));
+	check("explicit width before shorthand", [StrokeWidth(2.0),item,selected], blue5);
+	check("explicit width between names", [item,StrokeWidth(2.0),selected], [Stroke(255),StrokeWidth(2.0)]);
+	check("explicit paint between names", [item,red,selected], blue5);
+	check("explicit paint after names", [item,selected,red,TStyle(".fill")], [red,StrokeWidth(5.0),gold]);
+	check("explicit paint while hidden", [item,red], [red]);
+	check("named foreground", [item,TStyle(".follow"),TStyle(".fg")], [Stroke(0x008080),StrokeWidth(5.0)]);
+	check("hide earlier named paint", [TStyle(".purple"),TStyle(".hide")], []);
+	check("reveal earlier named paint", [TStyle(".purple"),TStyle(".hide"),selected], [Stroke(255),StrokeWidth(3.0)]);
+	check("independent stroke in one rule", [TStyle(".combined")], [red]);
+	combined = lookupTreeDef(css.styles, ".combined", StyleWithSelectors(defCssStyle,makeTree())).style;
+	combined3 = lookupTreeDef(css.styles, ".combined3", StyleWithSelectors(defCssStyle,makeTree())).style;
+	check("direct CSS to graphics converter", getGraphicStyleFromCss(combined), [red]);
+	check("direct converter with stroke-width", getGraphicStyleFromCss(combined3), [red,StrokeWidth(3.0)]);
+	check("independent stroke before zero border", [TStyle(".line"),TStyle(".zero"),selected], [red]);
+	check("explicit independent width", [TStyle(".zero"),TStyle(".line3"),selected], [red,StrokeWidth(3.0)]);
+	check("zero border alone", [TStyle(".zero"),selected], [Stroke(255),StrokeWidth(0.0)]);
+	if (^failures == 0) println("CSS graphics layers: all checks passed") else println(i2s(^failures) + " graphics layer checks failed");
+	quit(if (^failures == 0) 0 else 1);
+}
+
+main() {
+	if (!qt || cgi) runGraphicsLayers(\__,__,__ -> true) else timer(100, \-> {
+		pixels = \shape, sheet -> {
+			result = renderForm(tropic2form(shape, sheet), const(WidthHeight(64.0,64.0)), [], []);
+			iter(result.clips, \c -> addChild(getStage(), c));
+			image = getSnapshotBox(0,0,64,64);
+			iter(result.clips, \c -> removeChild(getStage(), c)); applyall(result.disposers);
+			image;
+		};
+		path=[GRect(10.0,10.0,36.0,24.0)];
+		if (pixels(TGraphics(path, [Stroke(255),StrokeWidth(1.0)]),emptyStylesheet) == pixels(TGraphics(path,[Stroke(255),StrokeWidth(5.0)]),emptyStylesheet)) {
+			println("Indistinguishable Qt border width controls"); quit(1);
+		};
+		runGraphicsLayers(\a,s,b -> pixels(a,s) == pixels(b,emptyStylesheet));
+	});
+}
