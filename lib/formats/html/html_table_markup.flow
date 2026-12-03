@@ -158,7 +158,7 @@ htmlNormalizeTableTokens(tokens : [XmlTreeToken]) -> [XmlTreeToken] {
 htmlRawNameAt(source : string, start : int, tag : string) -> bool {
 	end = start + strlen(tag);
 	end < strlen(source) && toLowerCase(substring(source, start, strlen(tag))) == tag
-		&& contains([">", "/", " ", "\t", "\n", "\x0c", "\x0d"], getCharAt(source, end))
+		&& (isHtmlTagSpace(getCharCodeAt(source, end)) || contains([">", "/"], getCharAt(source, end)))
 }
 
 htmlRawEnd(source : string, from : int, tag : string) -> int {
@@ -190,35 +190,92 @@ htmlScriptEnd(source : string, from : int, state : HtmlScriptState) -> int {
 	else htmlScriptEnd(source, i + 1, state)
 }
 
+htmlIsSvgIntegrationPoint(tag : string) -> bool {
+	contains(["foreignobject", "desc", "title"], tag)
+}
+
+// HTML's "parsing tokens in foreign content" rules. These start tags exit SVG even
+// without a </svg>; a font tag does so only if it carries one of the three HTML attributes.
+htmlExitsSvg(tag : string, attrs : [XmlAttribute]) -> bool {
+	contains(["b", "big", "blockquote", "body", "br", "center", "code", "dd", "div", "dl", "dt", "em", "embed",
+		"h1", "h2", "h3", "h4", "h5", "h6", "head", "hr", "i", "img", "li", "listing", "menu", "meta", "nobr", "ol",
+		"p", "pre", "ruby", "s", "small", "span", "strong", "strike", "sub", "sup", "table", "tt", "u", "ul", "var"], tag)
+		|| (tag == "font" && exists(attrs, \a -> contains(["color", "face", "size"], toLowerCase(a.key))))
+}
+
+// Keep the original spelling for the XML tree builder. The set avoids rescanning the
+// whole open path for each stray end tag. An HTML integration point separates two paths.
+HtmlSvgFrame(name : string, tag : string, openTags : Set<string>);
+
+// An explicit end includes the matching element. A breakout (no end tag) stops
+// before the nearest HTML integration point, so it does not close the outer SVG.
+htmlCloseSvg(path : List<HtmlSvgFrame>, endTag : string, close : (string) -> void) -> List<HtmlSvgFrame> {
+	switch (path) {
+		EmptyList(): path;
+		Cons(frame, rest): if (endTag == "" && htmlIsSvgIntegrationPoint(frame.tag)) path else {
+			close(frame.name);
+			if (frame.tag == endTag) rest else htmlCloseSvg(rest, endTag, close)
+		};
+	}
+}
+
+htmlTableBody(source : string, from : int, tag : string, strategy : [XmlParsingOption], fallbackTags : [string]) -> Maybe<XmlMarkupBody> {
+	if (tag == "script") Some(XmlMarkupBody(htmlScriptEnd(source, from, ScriptData()), None()))
+	else if (tag == "plaintext") Some(XmlMarkupBody(strlen(source), None()))
+	else if (contains(["style", "textarea", "title"], tag)) Some(XmlMarkupBody(htmlRawEnd(source, from, tag), None()))
+	else if (contains(["iframe", "xmp", "noembed", "noframes"], tag)) {
+		end = htmlRawEnd(source, from, tag);
+		// Flow renders parsed fallback. A repeated enclosing tag cannot have its own end
+		// within this slice (the first end bounds its ancestor).
+		children = if (contains(fallbackTags, tag)) None() else
+			Some(htmlTableTokens(substring(source, from, end - from), strategy, arrayPush(fallbackTags, tag)));
+		Some(XmlMarkupBody(end, children))
+	} else None()
+}
+
 htmlTableTokens(source : string, strategy : [XmlParsingOption], fallbackTags : [string]) -> [XmlTreeToken] {
-	// SVG script/style are XML elements: let the XML scanner consume comments and CDATA.
-	// foreignObject, desc and title are integration points whose children can be HTML again.
-	svgScopes : ref List<string> = ref makeList();
-	tokens = collectXmlMarkupTokens(source, strategy, \event, from -> switch (event) {
-		XmlElementStart(name, __): {
+	svg : ref List<HtmlSvgFrame> = ref makeList();
+	tokens = collectHtmlMarkupTokens(source, strategy, \event, from, emit -> {
+		inSvg = switch (^svg) {
+			Cons(frame, __): !htmlIsSvgIntegrationPoint(frame.tag);
+			EmptyList(): false;
+		};
+		close = \name -> emit(XmlElementEnd(name), None());
+		open = \name, attrs, empty -> {
 			tag = toLowerCase(name);
-			inSvg = headList(^svgScopes, "") == "svg";
-			if (tag == "svg" || (inSvg && contains(["foreignobject", "desc", "title"], tag))) {
-				rlistPush(svgScopes, tag);
-				None()
-			} else if (inSvg) None()
-			else if (tag == "script") Some(XmlMarkupBody(htmlScriptEnd(source, from, ScriptData()), None()))
-			else if (tag == "plaintext") Some(XmlMarkupBody(strlen(source), None()))
-			else if (contains(["style", "textarea", "title"], tag)) Some(XmlMarkupBody(htmlRawEnd(source, from, tag), None()))
-			else if (contains(["iframe", "xmp", "noembed", "noframes"], tag)) {
-				end = htmlRawEnd(source, from, tag);
-				// Flow renders parsed fallback. Its tables get a fresh scope; a repeated enclosing
-				// tag cannot have its own end within this slice (the first end bounds its ancestor).
-				children = if (contains(fallbackTags, tag)) None() else
-					Some(htmlTableTokens(substring(source, from, end - from), strategy, arrayPush(fallbackTags, tag)));
-				Some(XmlMarkupBody(end, children))
-			} else None()
+			breakout = inSvg && htmlExitsSvg(tag, attrs);
+			if (breakout) svg := htmlCloseSvg(^svg, "", close);
+			if (tag == "svg" || (inSvg && !breakout)) {
+				if (!empty) {
+					ancestors = switch (^svg) {
+						Cons(frame, __): if (inSvg) frame.openTags else makeSet();
+						EmptyList(): makeSet();
+					};
+					rlistPush(svg, HtmlSvgFrame(name, tag, insertSet(ancestors, tag)))
+				};
+				// SVG script/style contain markup, including comments and CDATA, not HTML raw text.
+				emit(event, None())
+			} else emit(event, if (empty) None() else htmlTableBody(source, from, tag, strategy, fallbackTags))
+		};
+		switch (event) {
+			XmlElementStart(name, attrs): open(name, attrs, false);
+			XmlEmptyElement(name, attrs): open(name, attrs, true);
+			XmlElementEnd(name): {
+				tag = toLowerCase(name);
+				matched = switch (^svg) {
+					Cons(frame, __): frame.tag == tag || (inSvg && containsSet(frame.openTags, tag));
+					EmptyList(): false;
+				};
+				if (matched) {
+					svg := htmlCloseSvg(^svg, tag, close)
+				} else {
+					if (inSvg && (tag == "br" || tag == "p")) svg := htmlCloseSvg(^svg, "", close);
+					// A stray </svg> after a breakout cannot close another table scope.
+					if (tag != "svg") emit(event, None())
+				}
+			}
+			default: emit(event, None());
 		}
-		XmlElementEnd(name): {
-			if (!isEmptyList(^svgScopes) && headList(^svgScopes, "") == toLowerCase(name)) svgScopes := tailList(^svgScopes);
-			None()
-		}
-		default: None();
 	});
 	htmlNormalizeTableTokens(tokens)
 }

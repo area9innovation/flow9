@@ -148,6 +148,45 @@ checkScriptTableBoundaries() -> void {
 	});
 }
 
+checkSvgTableBoundaries() -> void {
+	script = "<script type='text/plain'><tr><td>Sample</td></tr></script>";
+	table = "<table>" + rowsWithExample(script) + "</table>";
+	check = \html, words -> inspectTableDocument(html, [], \f, grid -> {
+		assertEquals(tableWords(f), words);
+		assertEquals(cellLabels(grid), [["A", "B"], ["C", "D"]]);
+	});
+	iter([" ", "\t", "\n", "\x0d", "\x0c"], \space -> {
+		check("<svg" + space + "role='img'><circle/></SvG" + space + ">" + table, ["A", "B", "C", "D"]);
+	});
+	check("<svg><g><circle/><p>Legend</p>" + table, ["Legend", "A", "B", "C", "D"]);
+	check("<svg><g><circle/>" + table, ["A", "B", "C", "D"]);
+	check("<svg><g></p>" + table, ["A", "B", "C", "D"]);
+	check("<svg><g><font color='navy'>Legend</font>" + table, ["Legend", "A", "B", "C", "D"]);
+	check("<svg><foreignObject><svg><g><p>Legend</p>" + table + "</foreignObject></svg>", ["Legend", "A", "B", "C", "D"]);
+	// The paragraph is already outside SVG before the table arrives. A plain SVG font
+	// stays inside, and the end left after a breakout does not close another scope.
+	assertEquals(parseHtml2FormNodes("<svg><g><font/><p>Legend</p></svg>", []),
+		parseXml3("<svg><g><font/></g></svg><p>Legend</p>"));
+	// The HTML scanner splits attributes on tag whitespace without altering quoted text.
+	assertEquals(parseHtml2FormNodes("<svg><g\x0cid=x\x0cy='a\x0cb'/></svg>", []),
+		[XmlElement("svg", [], [XmlElement("g", [XmlAttribute("id", "x"), XmlAttribute("y", "a\x0cb")], [])])]);
+	assertEquals(parseXml3("<item\x0c/>"), [XmlElement("item\x0c", [], [])]);
+}
+
+checkSvgScriptSiblings() -> void {
+	open = "<script type='text/plain'>";
+	label = "<text x='0' y='16'>North</text>";
+	iter(["Note</SCRIPT>", "Width < 40</script>", "Width &lt; 40</script>",
+		"<![CDATA[Width < 40 and </script>]]></script>", "<!-- </script> --></script>",
+		"<g data-note='</script>'/></sCrIpT\x0c>"], \body -> {
+		svg = "<svg>" + open + body + label + open + "Note</script></svg>";
+		inspectTable("<tr><td>" + svg + "</td><td>B</td></tr><tr><td>C</td><td>D</td></tr>", \f, grid -> {
+			assertEquals(tableWords(f), ["North", "B", "C", "D"]);
+			assertEquals(cellLabels(grid), [["North", "B"], ["C", "D"]]);
+		});
+	});
+}
+
 checkNestedFallbackTables() -> void {
 	iter(["iframe", "noembed", "noframes", "xmp"], \tag -> {
 		// The fallback is rendered by Flow. Normalize its table as its own input,
@@ -237,6 +276,8 @@ main() {
 	checkTableReadingOrder();
 	checkEmbeddedTableScopes();
 	checkScriptTableBoundaries();
+	checkSvgTableBoundaries();
+	checkSvgScriptSiblings();
 	checkNestedFallbackTables();
 	countWithCaption = \caption -> html2formGetWordCount("<table>" + caption + "<tr><td>London</td></tr></table>");
 	assertEquals(countWithCaption("<caption>January rainfall</caption>"), 3);
