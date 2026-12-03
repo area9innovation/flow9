@@ -833,6 +833,30 @@ getDefaultFontStyle(special : [HTMLSpecial]) {
 	});
 }
 
+htmlTableBorderGrid(cellSizes : [Behaviour<WidthHeight>], rows : int, cols : int, draw : ([double], [double]) -> Form) -> Form {
+	columnWidth = \col -> either(maxA(generate(0, rows, \row -> getValue(cellSizes[row * cols + col]).width)), 0.0);
+	rowHeight = \row -> either(maxA(generate(0, cols, \col -> getValue(cellSizes[row * cols + col]).height)), 0.0);
+	updateMaximum = \sizes : [double], index, before, after, measure -> {
+		if (after > sizes[index]) replace(sizes, index, after)
+		else if (before == sizes[index] && after < before) replace(sizes, index, measure(index))
+		else sizes
+	};
+	bounds : DynamicBehaviour<Pair<[double], [double]>> = make(Pair([], []));
+	Constructor(Select(bounds, \b -> draw(b.first, b.second)), \ -> {
+		// This layer mounts after the content grid. Read its measured sizes once;
+		// later a shrinking maximum needs only its own row or column rescanned.
+		unsubscribe = arraySubscribe2(cellSizes, \i, old, size -> {
+			b = getValue(bounds);
+			nextDistinct(bounds, Pair(
+				updateMaximum(b.first, i / cols, old.height, size.height, rowHeight),
+				updateMaximum(b.second, i % cols, old.width, size.width, columnWidth)
+			))
+		});
+		nextDistinct(bounds, Pair(generate(0, rows, rowHeight), generate(0, cols, columnWidth)));
+		unsubscribe
+	})
+}
+
 htmlAcc2Form(_acc : HtmlAcc, availableWidth : Behaviour<double>, paragraphStyle : [ParagraphStyle]) -> Form {
 	acc = flushHtmlStory(_acc);
 
@@ -1272,7 +1296,6 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 
 				tableWidth = make(0.0);
 				fitted : ref bool = ref true;
-				gridSizes : DynamicBehaviour<Pair<[double], [double]>> = make(Pair([],[]));
 
 				table = if (!fitsGrid) {
 					// Above budget, stack the source cells in reading order. Rows stay
@@ -1290,12 +1313,10 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 							[Width(tableWidth)],
 							Group([
 								Grid(cells),
-								Iff(hasBorder, \ -> Select(gridSizes, \gs -> getGridBorders(gs.second, gs.first)))
+								Iff(hasBorder, \ -> htmlTableBorderGrid(cellSizes, rowsCount, colsCount, getGridBorders))
 							])
 						),
 						\ -> {
-							cellSizesB = mergeu(cellSizes);
-
 							/*[-Rewise-]
 							this throttle fixes render of table borders grid.
 							*/
@@ -1305,41 +1326,16 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 									stallu(tableWidth, s2i(getUrlParameterDef("case44771", "100")));
 
 							fitted := true;
-							subscriptions = [
-								\ -> connectSelect2Distinctu(newAW, tableWidthFixed.first, colWidth2, \aw, cws -> {
-									if (!^fitted) {
-										aw / i2d(colsCount)
-									} else if (cws > aw && aw > 0.0) {
-										fitted := false;
-										aw / i2d(colsCount)
-									} else
-										aw;
-								}),
-								\ -> subscribe(cellSizesB.first, \cSizes -> {
-									nextDistinct(gridSizes,
-										Pair(
-											generate(0, colsCount, \j -> {
-												either(
-													maxA(generate(0, rowsCount, \i -> cSizes[pair2index(i, j)].width)),
-													0.0
-												)
-											}),
-											generate(0, rowsCount, \i -> {
-												either(
-													maxA(map(subrange(cSizes, pair2index(i, 0), colsCount), \v -> v.height)),
-													0.0
-												)
-											})
-										)
-									);
-								}),
-							];
-
-							uns = map(subscriptions, apply0);
+							unsubscribeWidth = connectSelect2Distinctu(newAW, tableWidthFixed.first, colWidth2, \aw, cws -> {
+								if (!^fitted) aw / i2d(colsCount)
+								else if (cws > aw && aw > 0.0) {
+									fitted := false;
+									aw / i2d(colsCount)
+								} else aw
+							});
 							\ -> {
-								cellSizesB.second();
 								tableWidthFixed.second();
-								applyall(uns);
+								unsubscribeWidth();
 							}
 						}
 					);

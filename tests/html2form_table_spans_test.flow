@@ -279,6 +279,43 @@ checkTableRowGroups(space : string) -> void {
 		[["Head", ""], ["A", "B"], ["", "C"], ["D", "E"], ["F", "G"]]);
 }
 
+// Feed deterministic measurements through the actual cell inspectors. The
+// border layer must follow both axes, including when a former maximum shrinks.
+checkTableBorderMeasurements() -> void {
+	measured = inspectTableDocument("<table border='1'><tr><td>A</td><td>B</td></tr><tr><td>C</td><td>D</td></tr></table>", [], \f, grid -> {
+		measure = \row, col, width, height -> switch (grid[row][col]) {
+			Inspect(inspectors, __): next(extractStruct(inspectors, ISize(makeWH())).widthHeight, WidthHeight(width, height));
+			default: assert(false, "Expected cell size inspector");
+		};
+		check = \widths, heights -> {
+			expected = map(heights, \height -> map(widths, \width -> Fixed(width, height)));
+			matched = FindForm(f, \form -> switch (form) {
+				Grid(cells): map(cells, \line -> map(line, \cell -> switch (cell) {
+					Group(fs): firstElement(fs, Empty());
+					default: Empty();
+				})) == expected;
+				default: false;
+			});
+			assert(isSome(matched), "Border dimensions must equal the maximum measured width of each column and height of each row")
+		};
+		measure(0, 0, 11.0, 7.0); measure(0, 1, 6.0, 17.0);
+		measure(1, 0, 21.0, 13.0); measure(1, 1, 3.0, 23.0);
+		check([21.0, 6.0], [17.0, 23.0]);
+		measure(0, 0, 31.0, 27.0);
+		check([31.0, 6.0], [27.0, 23.0]);
+		measure(1, 0, 31.0, 5.0); // Tie in the first column.
+		measure(0, 0, 1.0, 1.0);
+		check([31.0, 6.0], [17.0, 23.0]);
+		measure(1, 0, 2.0, 33.0);
+		check([2.0, 6.0], [17.0, 33.0]);
+		switch (grid[0][0]) {
+			Inspect(inspectors, __): extractStruct(inspectors, ISize(makeWH())).widthHeight;
+			default: makeWH();
+		}
+	});
+	assertEquals(lengthDList(measured.subscribers), 0)
+}
+
 checkNestedTableWordCount() -> void {
 	body = "<tbody><tr><td>Harbor</td></tr></tbody>";
 	nestedRow = "<tr><td><table><caption>Port totals</caption><tr><td>Dover</td></tr></table></td></tr>";
@@ -321,6 +358,7 @@ main() {
 	assertEquals(countWithCaption("<caption></caption>"), 1);
 	assertEquals(countWithCaption(""), 1);
 	checkNestedTableWordCount();
+	checkTableBorderMeasurements();
 	assertEquals(tableColumns("<tr><td colspan=\"2\" rowspan=\"2\">A</td></tr><tr><td>B</td></tr>"), 3);
 	assertEquals(tableColumns("<tr><td colspan=\"0\">A</td><td colspan=\"-2\">B</td></tr>"), 2);
 	assertEquals(tableColumns("<tr><td colspan=\"1001\">A</td><td>B</td></tr>"), 1001);
