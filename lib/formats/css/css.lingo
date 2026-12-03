@@ -9,7 +9,7 @@ ruleset = ruleset_media
 	ruleset_simple = selector:h (',' ws selector)*:t declarations:d { CssRulesetSimple(consArray(:h, :t), :d) };
 	ruleset_media = "@media" ws
 		media_type_comparison? ws media_type ws
-		(media_feature_comparison ws "(" declaration ")" ws)+
+		(media_feature_comparison ws "(" mediaDeclaration ")" ws)+
 		"{" (ws ruleset_simple)+:r "}" ws { CssRulesetMedia(:r) };
 
 		media_type_comparison = "not"
@@ -48,8 +48,17 @@ pseudo = pseudo_colon ws rulename:n '(' ws rulename?:a ')' ws { CssFunction(:n, 
 
 declarations = '{' ws declaration:d (';' ws declaration)*:ds (';' ws)? '}' ws { consArray(:d, :ds) }
 	| '{' ws '}' ws;
-declaration = 'border' ws ':' ws borderTerm:t importantConst* { CssDeclaration("border", :t) }
-	| name:n ':' ws term:t importantConst* { CssDeclaration(:n, :t) };
+declaration = borderProperty ws borderDeclaration:t { CssDeclaration("border", :t) }
+	| otherDeclaration;
+// A media feature ends at ')' rather than at a declaration delimiter.
+mediaDeclaration = borderProperty ws borderTerm importantConst* | otherDeclaration;
+otherDeclaration = !borderProperty name:n ':' ws term:t importantConst* { CssDeclaration(:n, :t) };
+borderProperty = 'border' ws ':';
+// Commit only when the whole value parses. Otherwise discard the declaration,
+// never retry it with the generic function grammar (which permits stray quotes).
+borderDeclaration = borderTerm:t importantConst* ws borderEnd { :t }
+	| discardedBorderToken* borderEnd { CssList(array()) };
+borderEnd = !(!(';' | '}'));
 
 importantConst = '!important';
 
@@ -62,7 +71,8 @@ borderTerm = borderAtom:n (',' ws borderAtom)+:ns { CssList(consArray(:n, :ns)) 
 borderAtom! = minus_operator borderNumber:n { CssNegate(:n) } | borderNumber
 	| borderGradient
 	| '[' ws borderValueList:t (',' ws borderValueList)*:ts ']' ws { CssArray(consArray(:t, :ts)) }
-	| aterm;
+	| '[' ws ']' ws { CssArray(array()) }
+	| !('[' | borderGradientStart) aterm:t { :t };
 borderNumber = percentage
 	| number:n ('p'|'P') ('x'|'X') !letterOrDigit ws { CssPx(:n) }
 	| number:n ('p'|'P') ('t'|'T') !letterOrDigit ws { CssPt(:n) }
@@ -93,7 +103,8 @@ aterm! = minus_operator unary_term:n { CssNegate(:n) }
 
 gradientBody = degOrString:d ws "," ws term:t ")" ws { CssLinearGradient(:d, :t) };
 
-borderGradient = "linear-gradient" ws '(' ws (borderGradientBody | invalidBorderGradientBody);
+borderGradientStart = "linear-gradient" ws '(';
+borderGradient = borderGradientStart ws (borderGradientBody | invalidBorderGradientBody);
 borderGradientBody = degOrString:d ws ',' ws borderValueList:t ')' ws { CssLinearGradient(:d, :t) };
 borderValueList = borderValue:n (',' ws borderValue)+:ns { CssList(consArray(:n, :ns)) }
 	| quote borderValue:n (',' ws borderValue)+:ns quote { CssList(consArray(:n, :ns)) }
@@ -101,14 +112,16 @@ borderValueList = borderValue:n (',' ws borderValue)+:ns { CssList(consArray(:n,
 	| borderValue;
 borderValue! = borderGradient
 	| rgbName$n rgbArgs:args { CssStruct($n, :args) }
-	| !(rgbName ws '(') aterm:t { :t };
+	| !(rgbName ws '(' | borderGradientStart) aterm:t { :t };
 rgbName = ('r'|'R') ('g'|'G') ('b'|'B');
 // Check the legacy comma syntax before it and the modern space syntax become
 // the same CssList. A space before '(' or invalid channels invalidate the stop.
 rgbArgs = '(' ws rgbChannelList:c ws ')' ws { array(:c) }
 	| ws '(' invalidRgbFragment* ')' ws { array() };
-rgbChannelList = '"' ws rgbChannels:c ws '"' { :c }
-	| "'" ws rgbChannels:c ws "'" { :c }
+// In the quoted-list extension the channels must also fit inside one CSS
+// string: whitespace in the numeric grammar alone would admit a raw newline.
+rgbChannelList = '"' !(!((!'"' cssStringChar)* '"')) ws rgbChannels:c ws '"' { :c }
+	| "'" !(!((!"'" cssStringChar)* "'")) ws rgbChannels:c ws "'" { :c }
 	| rgbChannels;
 rgbChannels = rgbNumber:r comma rgbNumber:g comma rgbNumber:b { CssList(array(:r, :g, :b)) }
 	| rgbPercent:r comma rgbPercent:g comma rgbPercent:b { CssList(array(:r, :g, :b)) }
@@ -122,15 +135,24 @@ rgbMagnitude = !(int '.' !digit) number:n { :n };
 comma = ws ',' ws;
 // Parentheses in a string are data. When recovering a stray quote, don't
 // borrow the opening quote of a later declaration or ruleset to close it.
-invalidRgbFragment = whitespace | rgbRecoveryString | '(' invalidRgbFragment* ')' | !('(' | ')' | ';' | '{' | '}') char;
-rgbRecoveryString = '"' (!rgbLaterDoubleQuote nonquotechar2)* '"' | "'" (!rgbLaterSingleQuote nonquotechar1)* "'";
-// A semicolon or brace can itself be string data. A quote belongs to a neighbor
-// only if its declaration/rule parses and the quote occurs in that stretch of text.
+invalidRgbFragment = whitespace | rgbRecoveryString | rgbBadString | '(' invalidRgbFragment* ')' | !('(' | ')' | ';' | '{' | '}') char;
+rgbRecoveryString = '"' (!rgbLaterDoubleQuote !'"' cssStringChar)* '"'
+	| "'" (!rgbLaterSingleQuote !"'" cssStringChar)* "'";
+// An unescaped newline yields a bad-string token. Its preceding punctuation
+// is still string data, unless the enclosing stop has already ended.
+rgbBadString = '"' (!('"' | rgbStopEnd) cssStringChar)* cssLineBreak
+	| "'" (!("'" | rgbStopEnd) cssStringChar)* cssLineBreak;
+cssLineBreak = '\u000d\n' | '\u000d' | '\n' | '\u000c';
+cssStringChar = '\\' cssLineBreak | !cssLineBreak onechar;
+// Delimiters can themselves be string data. A quote belongs to a later token
+// only if that continuation parses AND the quote occurs in that stretch of text.
 rgbLaterDoubleQuote = rgbBoundary (!rgbDoubleInToken rgbValueToken)* rgbDoubleInToken;
 rgbLaterSingleQuote = rgbBoundary (!rgbSingleInToken rgbValueToken)* rgbSingleInToken;
 // Double negation checks the following syntax without consuming it.
-rgbBoundary = (';' | '{') !(!(ws (declaration (';' | '}') | '}')))
+rgbBoundary = rgbStopEnd
+	| (';' | '{') !(!(ws (declaration (';' | '}') | '}')))
 	| '}' !(!(ws (ruleset | '}' | !char)));
+rgbStopEnd = ')' !(!(ws (',' ws borderValue)* ')' ws borderAtom* importantConst* ws borderEnd));
 rgbValueToken = whitespace | string | string2 | !(';' | '{' | '}' | quote) onechar;
 // The potential closing quote may even be inside a neighbor's comment or string.
 rgbDoubleInToken = ("'" (!quote onechar)*
@@ -141,8 +163,17 @@ rgbSingleInToken = ('"' (!quote onechar)*
 // A malformed stop such as a bare # is not a term. Consume the balanced
 // function so its declaration can be ignored without losing the whole rule.
 invalidBorderGradientBody = degOrString:d ws "," gradientFragment* ")" ws { CssLinearGradient(:d, CssList(array())) };
-gradientFragment = string | string2 | comment | "(" gradientFragment* ")"
+gradientFragment = rgbRecoveryString | rgbBadString | whitespace | "(" gradientFragment* ")"
 	| !("(" | ")" | "{" | "}" | '"' | "'") char;
+
+// Here the structured parse (including balanced strings and nested groups)
+// has already failed. Synchronize at the declaration delimiter. Comments stay
+// opaque, and a stray quote cannot borrow a quote beyond a group or comment.
+discardedBorderToken = whitespace
+	| '"' (!rgbLaterDoubleQuote !'"' recoveryStringChar)* '"'
+	| "'" (!rgbLaterSingleQuote !"'" recoveryStringChar)* "'"
+	| !(';' | '{' | '}') onechar;
+recoveryStringChar = !('(' | ')' | '/*' | '//') cssStringChar;
 
 unary_term = percentage | length | pixels | degOrString | ems | number:n ws { :n };
 	// | exs | angle | time | freq
