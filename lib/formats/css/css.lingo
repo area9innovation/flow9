@@ -114,11 +114,29 @@ rgbChannels = rgbNumber:r comma rgbNumber:g comma rgbNumber:b { CssList(array(:r
 	| rgbPercent:r comma rgbPercent:g comma rgbPercent:b { CssList(array(:r, :g, :b)) }
 	| rgbChannel:r ws rgbChannel:g ws rgbChannel:b { CssList(array(:r, :g, :b)) };
 rgbChannel = rgbPercent | rgbNumber;
-rgbNumber = '-' number:n { CssNegate(:n) } | '+'? number:n { :n };
-rgbPercent = '-' number:n '%' { CssNegate(CssPercentage(:n)) } | '+'? number:n '%' { CssPercentage(:n) };
+rgbNumber = '-' rgbMagnitude:n { CssNegate(:n) } | '+'? rgbMagnitude:n { :n };
+rgbPercent = '-' rgbMagnitude:n '%' { CssNegate(CssPercentage(:n)) } | '+'? rgbMagnitude:n '%' { CssPercentage(:n) };
+// The general number grammar also accepts a trailing dot. In an RGB channel
+// it belongs to the number only when there is a fractional digit after it.
+rgbMagnitude = !(int '.' !digit) number:n { :n };
 comma = ws ',' ws;
-// A stray quote in a malformed channel list must not consume a later declaration.
-invalidRgbFragment = whitespace | '(' invalidRgbFragment* ')' | !('(' | ')' | ';' | '{' | '}') char;
+// Parentheses in a string are data. When recovering a stray quote, don't
+// borrow the opening quote of a later declaration or ruleset to close it.
+invalidRgbFragment = whitespace | rgbRecoveryString | '(' invalidRgbFragment* ')' | !('(' | ')' | ';' | '{' | '}') char;
+rgbRecoveryString = '"' (!rgbLaterDoubleQuote nonquotechar2)* '"' | "'" (!rgbLaterSingleQuote nonquotechar1)* "'";
+// A semicolon or brace can itself be string data. A quote belongs to a neighbor
+// only if its declaration/rule parses and the quote occurs in that stretch of text.
+rgbLaterDoubleQuote = rgbBoundary (!rgbDoubleInToken rgbValueToken)* rgbDoubleInToken;
+rgbLaterSingleQuote = rgbBoundary (!rgbSingleInToken rgbValueToken)* rgbSingleInToken;
+// Double negation checks the following syntax without consuming it.
+rgbBoundary = (';' | '{') !(!(ws (declaration (';' | '}') | '}')))
+	| '}' !(!(ws (ruleset | '}' | !char)));
+rgbValueToken = whitespace | string | string2 | !(';' | '{' | '}' | quote) onechar;
+// The potential closing quote may even be inside a neighbor's comment or string.
+rgbDoubleInToken = ("'" (!quote onechar)*
+	| '/*' (!('*/' | '"') char)* | '//' (!('\n' | '"') char)*)? '"';
+rgbSingleInToken = ('"' (!quote onechar)*
+	| '/*' (!('*/' | "'") char)* | '//' (!('\n' | "'") char)*)? "'";
 
 // A malformed stop such as a bare # is not a term. Consume the balanced
 // function so its declaration can be ignored without losing the whole rule.
