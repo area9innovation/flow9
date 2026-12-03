@@ -80,8 +80,37 @@ htmlTableImpliedEnds(emit : (XmlEvent) -> void) -> (XmlEvent) -> void {
 // Inline wrappers (also those containing a nested table) keep their attributes.
 TableWrapperScope(boundaries : ref int, divs : ref List<Pair<int, int>>, spans : ref List<Pair<int, int>>);
 
-htmlCrossingWrapperIndices(tokens : [XmlEvent]) -> Set<int> {
-	skipped = ref makeSet();
+// The XML scanner tokenizes tag-shaped text in script/style and RCDATA too.
+// Pass that text unchanged. A template starts a separate scope: it can contain
+// a table of its own, but its rows and cells cannot close the surrounding ones.
+visitHtmlTableTokens(tokens : [XmlEvent], newScope : () -> (int, XmlEvent) -> void, passThrough : (XmlEvent) -> void) -> void {
+	rawTag = ref "";
+	visit = ref newScope();
+	parents = ref makeList();
+	iteri(tokens, \i, event -> {
+		switch (event) {
+			XmlElementStart(name, __): if (^rawTag == "") {
+				tag = toLowerCase(name);
+				if (tag == "template") {
+					rlistPush(parents, ^visit);
+					visit := newScope()
+				} else if (contains(["script", "style", "textarea", "title"], tag)) rawTag := tag;
+			}
+			XmlElementEnd(name): {
+				tag = toLowerCase(name);
+				if (tag == ^rawTag) rawTag := ""
+				else if (^rawTag == "" && tag == "template") switch (^parents) {
+					Cons(parent, rest): { visit := parent; parents := rest }
+					EmptyList(): {};
+				}
+			}
+			default: {};
+		}
+		if (^rawTag == "") ^visit(i, event) else passThrough(event)
+	})
+}
+
+htmlMarkCrossingWrappers(skipped : ref Set<int>) -> (int, XmlEvent) -> void {
 	scopes : ref List<TableWrapperScope> = ref makeList();
 	visit = \i, tag, start, empty -> {
 		if (tag == "table") {
@@ -107,13 +136,12 @@ htmlCrossingWrapperIndices(tokens : [XmlEvent]) -> Set<int> {
 			}
 		}
 	};
-	iteri(tokens, \i, event -> switch (event) {
+	\i, event -> switch (event) {
 		XmlElementStart(name, __): visit(i, toLowerCase(name), true, false);
 		XmlEmptyElement(name, __): visit(i, toLowerCase(name), true, true);
 		XmlElementEnd(name): visit(i, toLowerCase(name), false, false);
 		default: {};
-	});
-	^skipped
+	}
 }
 
 htmlNormalizeTableTokens(tokens : [XmlEvent]) -> [XmlEvent] {
@@ -123,10 +151,14 @@ htmlNormalizeTableTokens(tokens : [XmlEvent]) -> [XmlEvent] {
 	});
 	if (!hasTable) tokens
 	else {
-		skipped = htmlCrossingWrapperIndices(tokens);
+		skipped = ref makeSet();
+		visitHtmlTableTokens(tokens, \ -> htmlMarkCrossingWrappers(skipped), nop1);
 		out = ref makeList();
-		emit = htmlTableImpliedEnds(\e -> rlistPush(out, e));
-		iteri(tokens, \i, e -> if (!containsSet(skipped, i)) emit(e));
+		append = \e -> rlistPush(out, e);
+		visitHtmlTableTokens(tokens, \ -> {
+			emit = htmlTableImpliedEnds(append);
+			\i, e -> if (!containsSet(^skipped, i)) emit(e)
+		}, append);
 		list2array(^out)
 	}
 }
