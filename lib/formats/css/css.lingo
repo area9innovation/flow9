@@ -6,11 +6,11 @@ stylesheet = ws ruleset*:r { CssStylesheet(:r) };
 ruleset = ruleset_media
 	| ruleset_simple;
 
-	ruleset_simple = selector:h (',' ws selector)*:t declarations:d { CssRulesetSimple(consArray(:h, :t), :d) };
-	ruleset_media = "@media" ws
-		media_type_comparison? ws media_type ws
-		(media_feature_comparison ws "(" mediaDeclaration ")" ws)+
-		"{" (ws ruleset_simple)+:r "}" ws { CssRulesetMedia(:r) };
+	ruleset_simple = selectors:s declarations:d { CssRulesetSimple(:s, :d) };
+	selectors = selector:h (',' ws selector)*:t { consArray(:h, :t) };
+	ruleset_media = mediaHeader "{" (ws ruleset_simple)+:r "}" ws { CssRulesetMedia(:r) };
+	mediaHeader = "@media" ws media_type_comparison? ws media_type ws
+		(media_feature_comparison ws "(" mediaDeclaration ")" ws)+;
 
 		media_type_comparison = "not"
 			| "only";
@@ -117,7 +117,7 @@ rgbName = ('r'|'R') ('g'|'G') ('b'|'B');
 // Check the legacy comma syntax before it and the modern space syntax become
 // the same CssList. A space before '(' or invalid channels invalidate the stop.
 rgbArgs = '(' ws rgbChannelList:c ws ')' ws { array(:c) }
-	| ws '(' borderGroupItem* ')' ws { array() };
+	| ws '(' borderParenBody ws { array() };
 // Only pass a quoted payload to the channel grammar if every token fits in
 // the string. In particular a comment has to end before its closing quote.
 rgbChannelList = '"' !(!(doubleRgbToken* '"')) ws rgbChannels:c ws '"' { :c }
@@ -145,9 +145,13 @@ comma = ws ',' ws;
 // These component values are shared by RGB recovery, malformed gradients and
 // whole discarded declarations. Strings/comments shield their punctuation;
 // a balanced group is consumed before the enclosing delimiter is considered.
-borderComponent = whitespace | borderRecoveryString | borderBadString
-	| '(' borderGroupItem* ')' | '[' borderGroupItem* ']';
-borderGroupItem = borderComponent | '{' borderGroupItem* '}' | !('(' | ')' | '[' | ']' | '{' | '}') onechar;
+borderComponent! = whitespace | borderRecoveryString | borderBadString
+	| '(' borderParenBody | '[' (!']' borderGroupItem)* ']'
+	| '{' (!'}' borderGroupItem)* '}' !(ws nextRuleset);
+// Only the group's own closer ends it. A stray ] in (...) is bad data,
+// not permission to treat the next semicolon as a declaration separator.
+borderParenBody = (!')' borderGroupItem)* ')';
+borderGroupItem = borderComponent | !rulesetBoundary onechar;
 borderRecoveryString = '"' (!laterDoubleQuote !'"' cssStringChar)* '"'
 	| "'" (!laterSingleQuote !"'" cssStringChar)* "'";
 // An unescaped newline yields a bad-string token. Its preceding punctuation
@@ -163,8 +167,12 @@ laterSingleQuote = borderBoundary (!singleInToken borderValueToken)* singleInTok
 // Double negation checks the following syntax without consuming it.
 borderBoundary = borderGroupEnd | ',' !(!(ws borderValue borderTail)) | !(!((comment | linecomment) borderTail))
 	| declarationBoundary;
-declarationBoundary = (';' | '{') !(!(ws (declaration (';' | '}') | '}')))
-	| '}' !(!(ws (ruleset | '}' | !char)));
+declarationBoundary = (';' | '{') nextDeclaration | rulesetBoundary;
+nextDeclaration = !(!(ws (declaration (';' | '}') | '}')));
+// Don't borrow the rule's closing brace for an unterminated value. Only its
+// neighbor's header is relevant; its declarations need not parse for this one to end.
+rulesetBoundary = '}' !(!(ws ('}' ws)* nextRuleset));
+nextRuleset = mediaHeader '{' | selectors '{' | !char;
 // The same continuation applies to an RGB argument, an array, or an outer
 // gradient with an unsupported direction: its enclosing groups may still close.
 borderGroupEnd = (')' | ']') !(!borderTail);
@@ -178,9 +186,14 @@ singleInToken = ('"' (!quote onechar)*
 
 // A malformed stop such as a bare # is not a term. Consume the balanced
 // function so its declaration can be ignored without losing the whole rule.
-invalidBorderGradientBody = degOrString:d ws "," borderGroupItem* ")" ws { CssLinearGradient(:d, CssList(array())) };
-// If a group cannot be closed, resynchronize at the declaration terminator.
-discardedBorderToken = borderComponent | !(';' | '{' | '}') onechar;
+invalidBorderGradientBody = degOrString:d ws "," borderParenBody ws { CssLinearGradient(:d, CssList(array())) };
+// If a group cannot be closed, stop at the rule boundary or at a semicolon
+// that actually introduces another declaration (or the end of the block).
+discardedBorderToken = borderComponent | !('}' | ';' nextDeclaration) onechar | strayBorderBrace;
+// An unmatched } may be data in an unclosed group. Discard it only if the
+// next usable terminator is reachable without entering another rule block.
+strayBorderBrace = !rulesetBoundary '}' (!('{' | borderSync) (borderComponent | onechar))* !(!borderSync);
+borderSync = ';' nextDeclaration | rulesetBoundary;
 
 unary_term = percentage | length | pixels | degOrString | ems | number:n ws { :n };
 	// | exs | angle | time | freq
