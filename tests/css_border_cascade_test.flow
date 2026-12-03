@@ -1,5 +1,6 @@
 import formats/css/parse_css;
 import form/graphics2html;
+import tropic/css_style2style;
 
 failures : ref int = ref 0;
 
@@ -93,7 +94,12 @@ main() {
 	hiddenBorder = selectorStyle("p{border:5px solid transparent}", "p");
 	hideColor = selectorStyle("p{border-color:TRANSPARENT}", "p");
 	reveal = selectorStyle("p{border-color:blue}", "p");
-	checkDirectBorder("hidden shorthand retains width", hiddenBorder, [StrokeWidth(5.0)]);
+	checkDirectBorder("hidden shorthand emits no graphics", hiddenBorder, []);
+	checkDirectBorder("no visible gradient stops", selectorStyle("p{border:5px linear-gradient(0deg,transparent,transparent)}", "p"), []);
+	independentStroke = selectorStyle("p{stroke:red;border:5px solid transparent}", "p");
+	if (getGraphicStyleFromCss(independentStroke) != [Stroke(0xff0000)]) {
+		println("Hidden border width affected an independent SVG stroke"); failures := ^failures + 1;
+	}
 	iter(["p{border:5px solid transparent;border-color:blue}", "p{border:5px solid transparent}p{border-color:blue}",
 		base + "p{border-color:transparent}p{border-color:blue}"], \css -> checkBorderSvg(css, "p", blue, 5.0));
 	checkRenderedBorder("reveal independent shorthand", mergeCssStyle(hiddenBorder, reveal), blue, 5.0);
@@ -103,11 +109,11 @@ main() {
 	states = ".item{border:2px solid transparent}.selected{border-color:blue}";
 	checkRenderedBorder("selected state", mergeCssStyle(selectorStyle(states, ".item"), selectorStyle(states, ".selected")), blue, 2.0);
 	hiddenManual = mergeCssStyle(manual, hideColor);
-	checkDirectBorder("hide gradient, keep opacity and fill", hiddenManual, [StrokeWidth(7.0), StrokeOpacity(0.5), Fill(0x123456)]);
+	checkDirectBorder("hide gradient and width, keep opacity and fill", hiddenManual, [StrokeOpacity(0.5), Fill(0x123456)]);
 	checkDirectBorder("reveal with independent opacity", mergeCssStyle(hiddenManual, reveal),
 		[StrokeWidth(7.0), StrokeOpacity(0.5), Fill(0x123456), Stroke(blue)]);
 	modifiers = mergeCssStyle(hideColor, opacity);
-	checkDirectBorder("unresolved transparent color with an opacity", mergeCssStyle(prior, modifiers), [StrokeWidth(5.0), StrokeOpacity(0.5)]);
+	checkDirectBorder("unresolved transparent color with an opacity", mergeCssStyle(prior, modifiers), [StrokeOpacity(0.5)]);
 	checkBorderGraphics("reveal after grouped modifiers", mergeCssStyle(prior, mergeCssStyle(modifiers, reveal)),
 		[Stroke(blue), StrokeWidth(5.0), StrokeOpacity(0.5)]);
 	checkBorderSvg(base + "p{border:9gizmo solid transparent;border-color:transparentx}", "p", purple, 5.0);
@@ -115,6 +121,19 @@ main() {
 	checkBorderSvg("p{color:teal;border:2px solid TrAnSpArEnT}p{border-color:currentColor}", "p", 0x008080, 2.0);
 	checkBorderSvg(base + "p{border:solid transparent}p{border-color:blue}", "p", blue, 1.0);
 	checkBorderSvg("p{border:0px solid transparent;border-color:blue}", "p", blue, 0.0);
+	iter(["transparent", "red", "#000f", "currentColor", "255"], \paint -> {
+		iter(["solid " + paint + " 0", "solid 0 " + paint, "0 " + paint + " solid", "0 solid " + paint,
+			paint + " 0 solid", paint + " solid 0"], \value -> {
+			checkBorderSvg(base + "p{border:" + value + "}p{border-color:blue}", "p", blue, 0.0);
+		});
+	});
+	iter(["transparent red", "red transparent", "red #000f", "currentColor red", "blue 0"], \pair ->
+		checkBorderSvg(base + "p{border:9px solid " + pair + "}", "p", purple, 5.0));
+	checkBorderSvg(base + "p{color:black;border:solid currentColor transparent}", "p", purple, 5.0);
+	cleared = CssStyle(hiddenBorder with border=[], borderMode=CssBorderReplace());
+	checkRenderedBorder("manual reset discards hidden width", mergeCssStyle(cleared, reveal), blue, 1.0);
+	checkBorderSvg("p{border:5px solid 0}", "p", 0, 5.0);
+	iter(["-0", ".0", "+0", "0e1", "-0.0E-3"], \z -> checkBorderSvg("p{border:solid transparent " + z + ";border-color:blue}", "p", blue, 0.0));
 	checkDirectBorder("transparent gradient stop", selectorStyle("p{border:7px linear-gradient(0deg,red,transparent,blue)}", "p"),
 		[StrokeLineGradient(270.0, [GradientPoint(0xff0000, 1.0, 0.0), GradientPoint(0, 0.0, 0.5), GradientPoint(blue, 1.0, 1.0)]), StrokeWidth(7.0)]);
 	current = selectorStyle("p{color:red;border:5px solid currentColor}", "p");
@@ -250,7 +269,8 @@ main() {
 		"blue solid 1/**/rem", "solid blue 1\tPX", "rem solid blue", "1wrong solid blue"], \value -> {
 		checkBorderSvg(base + "p{border:" + value + "}", "p", purple, 5.0);
 	});
-	iter(["solid/**/1rem/**/blue", "blue .5ReM solid", "1vh solid blue", "solid 255", "1/**/BLUE solid"], \value -> {
+	checkBorderSvg(base + "p{border:1/**/BLUE solid}", "p", purple, 5.0); // numeric color plus a second color
+	iter(["solid/**/1rem/**/blue", "blue .5ReM solid", "1vh solid blue", "solid 255"], \value -> {
 		checkBorderSvg(base + "p{border:" + value + "}", "p", blue, 1.0);
 	});
 	checkBorderSvg(base + "p{border:blue/**/solid/**/2Px}", "p", blue, 2.0);

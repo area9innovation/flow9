@@ -49,13 +49,18 @@ Here is an example:
 
 | `borderMode` | Effect on the earlier border |
 | --- | --- |
-| `CssBorderFromValue()` (the `defCssStyle` default) | Keep it if `.border` is empty; otherwise replace it. |
-| `CssBorderReplace()` | Replace it, even with `[]`. The parser uses this for full `border` declarations, including `border:inherit`, which resets the border in this model. |
+| `CssBorderFromValue()` (the `defCssStyle` default) | Replace it if a border value is present (renderable graphics or a stored hidden width); otherwise keep it. |
+| `CssBorderReplace()` | Replace it, even with `[]`. This also resets a stored width; the parser uses it for `border:inherit`. |
 | `CssBorderColorOnly()` | Apply the `border-color` stroke and keep the earlier width. |
 | `CssBorderCurrentColor(mode, source)` | Use the wrapped merge mode and resolve `currentColor` against the merged `.color` (black when unspecified). The parser keeps the original border term so a later foreground change also updates gradient stops. |
 
-`border:5px solid transparent` keeps the 5px width without emitting a stroke;
-an explicit `0px` width also stays zero when the color changes.
+`border:5px solid transparent` emits neither a stroke nor a `StrokeWidth`.
+The parser keeps its width in `.svgExtra` with the transparent color and uses
+`CssBorderFromValue()` to restore it when a subsequent color is applied. This
+keeps other graphics (such as an independent SVG stroke) at their own width.
+An explicit unitless zero alongside a color is a zero width, in any order;
+`border:5px solid 0` and `border-color:0` still specify numeric black.
+Two explicit colors invalidate the shorthand.
 `border-color:transparent` removes the existing solid or gradient paint while
 retaining the width and any independent stroke opacity. A later color can then
 paint at that width. An independently parsed transparent longhand records its
