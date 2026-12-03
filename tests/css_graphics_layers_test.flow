@@ -10,7 +10,9 @@ runGraphicsLayers(samePixels : (Tropic, Stylesheet, Tropic) -> bool) -> void {
 		+ ".line{stroke:red}.line3{stroke:red;stroke-width:3px}.zero{border:0 solid transparent}"
 		+ ".combined{stroke:red;border:0 solid transparent;border-color:blue}.hide{border-color:transparent}"
 		+ ".combined3{stroke-width:3px;border:0px solid blue;stroke:red}"
-		+ ".purple{border:3px solid purple}.solid{border:solid blue}.fg{color:teal}.follow{border-color:currentColor}");
+		+ ".purple{border:3px solid purple}.solid{border:solid blue}.fg{color:teal}.follow{border-color:currentColor}"
+		+ ".gradient{border:thin linear-gradient(0deg,red,blue)}.reset{border:inherit}"
+		+ ".cascade{border:3px solid purple}.cascade{border:solid blue}");
 	selected = TStyle(".selected");
 	item = TStyle(".item");
 	selectedStyle = lookupTreeDef(css.styles, ".selected", StyleWithSelectors(defCssStyle,makeTree())).style;
@@ -31,7 +33,9 @@ runGraphicsLayers(samePixels : (Tropic, Stylesheet, Tropic) -> bool) -> void {
 				default: TGraphics(path, expected);
 			};
 			pixels = samePixels(shape, sheet, refShape);
-			if (graphics2svg(path, actual) != graphics2svg(path, expected) || !pixels) {
+			// SVG serialization alone does not expose the width of a gradient-only stroke.
+			sameWidth = extractStruct(actual, StrokeWidth(1.0)) == extractStruct(expected, StrokeWidth(1.0));
+			if (!sameWidth || graphics2svg(path, actual) != graphics2svg(path, expected) || !pixels) {
 				println("Wrong graphics layers: " + label + ": " + toString(actual) + ", expected " + toString(expected));
 				failures := ^failures + 1;
 			}
@@ -41,7 +45,22 @@ runGraphicsLayers(samePixels : (Tropic, Stylesheet, Tropic) -> bool) -> void {
 	red = Stroke(0xff0000);
 	gold = Fill(0xffd700);
 	check("hidden", [item], []);
-	check("ordinary graphics layers retain order", [TStyle(".purple"),TStyle(".solid")], [Stroke(255),StrokeWidth(3.0)]);
+	purple = TStyle(".purple");
+	solid = TStyle(".solid");
+	blue3 = [Stroke(255), StrokeWidth(3.0)];
+	check("ordinary graphics layers retain order", [purple, solid], blue3);
+	check("overridden color before ordinary layers", [selected, purple, solid], blue3);
+	check("repeated color after ordinary layers", [purple, solid, selected], blue3);
+	check("intervening graphics width wins", [purple, StrokeWidth(2.0), solid, selected], [Stroke(255), StrokeWidth(2.0)]);
+	check("earlier graphics width is overridden", [StrokeWidth(2.0), selected, purple, solid], blue3);
+	check("gradient paint uses supplied width", [selected, purple, TStyle(".gradient")],
+		[StrokeLineGradient(270.0, [GradientPoint(0xff0000, 1.0, 0.0), GradientPoint(255, 1.0, 1.0)]), StrokeWidth(3.0)]);
+	check("solid after gradient uses supplied width", [selected, purple, TStyle(".gradient"), solid], blue3);
+	check("reset clears supplied width", [purple, TStyle(".reset"), solid, selected], [Stroke(255)]);
+	check("shorthand replaces the width within a selector", [TStyle(".cascade"), selected], [Stroke(255)]);
+	check("deferred width then widthless paint", [item, solid, selected], blue5);
+	check("explicit zero then widthless paint", [TStyle(".zero"), solid, selected], [Stroke(255), StrokeWidth(0.0)]);
+	check("zero then widthless paint with independent stroke", [TStyle(".line"), TStyle(".zero"), solid], [red]);
 	check("revealed", [item, selected], blue5);
 	check("selector lookup", [item,TStyleWithSelector(".button","chosen")], blue5);
 	check("missing name", [item,TStyle(".missing"),selected], blue5);
@@ -77,9 +96,12 @@ main() {
 			image;
 		};
 		path=[GRect(10.0,10.0,36.0,24.0)];
-		if (pixels(TGraphics(path, [Stroke(255),StrokeWidth(1.0)]),emptyStylesheet) == pixels(TGraphics(path,[Stroke(255),StrokeWidth(5.0)]),emptyStylesheet)) {
-			println("Indistinguishable Qt border width controls"); quit(1);
-		};
+		widthSamples = map([0.0, 1.0, 2.0, 3.0, 5.0], \w -> pixels(TGraphics(path, [Stroke(255), StrokeWidth(w)]), emptyStylesheet));
+		iteri(widthSamples, \i, sample -> {
+			if (elemIndex(widthSamples, sample, -1) != i) {
+				println("Indistinguishable Qt border width controls"); quit(1);
+			}
+		});
 		runGraphicsLayers(\a,s,b -> pixels(a,s) == pixels(b,emptyStylesheet));
 	});
 }

@@ -66,9 +66,12 @@ have one attached sign: `-0e1` is valid, while `-+0e1` and `- 0` are not.
 When named `TStyle` layers are used on graphics, the border width stays at the
 layer that supplied it and its paint comes from the last applicable border
 declaration. For example, `.item{border:5px solid transparent}` followed by
-`.selected{border-color:blue}` draws blue at 5px. Explicit graphics between
-the layers keep their order. A zero-width border does not supply paint or
-width to a separate SVG stroke.
+`.selected{border-color:blue}` draws blue at 5px. A separate named layer with
+`border:solid blue` supplies paint but no graphics width, so it also uses the
+earlier width. Within a single selector, the same shorthand replaces the
+earlier border, including its width. Explicit graphics between named layers
+keep their order. A zero-width border does not supply paint or width to a
+separate SVG stroke.
 `border-color:transparent` removes the existing solid or gradient paint while
 retaining the width and any independent stroke opacity. A later color can then
 paint at that width. An independently parsed transparent longhand records its

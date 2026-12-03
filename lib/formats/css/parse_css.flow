@@ -1047,13 +1047,17 @@ storeHiddenBorderWidth(style : CssStyle) -> CssStyle {
 
 CssBorderSources(widthLayer : int, paintLayer : int, foreground : int);
 
+isCssBorderReset(style : CssStyle) -> bool {
+	style.border == [] && cssBorderBehavior(style.borderMode) == CssBorderReplace();
+}
+
 cssGraphicsBorderLayers(styles : [CssStyle], independentStroke : bool) -> [[GraphicsStyle]] {
 	// Keep ordinary, self-contained graphics layers verbatim. Only a dependent
 	// paint, a reset, or a zero width competing with another stroke needs resolution.
 	dependent = exists(styles, \s -> switch (s.borderMode) {
 		CssBorderColorOnly(): true;
 		CssBorderCurrentColor(__, __): true;
-		default: hasTransparentBorder(s) || (s.borderMode == CssBorderReplace() && s.border == [])
+		default: hasTransparentBorder(s) || isCssBorderReset(s)
 			|| (independentStroke && extractStruct(s.border, StrokeWidth(1.0)).width == 0.0 && hasCssStrokePaint(s.border));
 	});
 	if (dependent) projectCssBorderLayers(styles, independentStroke) else map(styles, \s -> s.border);
@@ -1061,12 +1065,13 @@ cssGraphicsBorderLayers(styles : [CssStyle], independentStroke : bool) -> [[Grap
 
 projectCssBorderLayers(styles : [CssStyle], independentStroke : bool) -> [[GraphicsStyle]] {
 	layers = map(styles, expandHiddenBorder);
-	// A full shorthand claims both positions, even while hidden. A color-only
-	// declaration changes the paint position without moving the earlier width.
+	// These are graphics layers, each with its CSS declarations already cascaded.
+	// A paint without StrokeWidth leaves the previous width at its source. An
+	// empty replacement (e.g. border:inherit) explicitly clears that source.
 	sources = foldi(layers, CssBorderSources(-1, -1, defCssStyle.color), \i, acc, layer -> {
 		full = !isUnspecifiedCssBorder(layer) && cssBorderBehavior(layer.borderMode) != CssBorderColorOnly();
 		CssBorderSources(
-			if (full || containsStruct(layer.border, StrokeWidth(0.0))) i else acc.widthLayer,
+			if (isCssBorderReset(layer)) -1 else if (containsStruct(layer.border, StrokeWidth(0.0))) i else acc.widthLayer,
 			if (full || hasCssStrokePaint(layer.border) || isTransparentOverride(layer)) i else acc.paintLayer,
 			if (layer.color != defCssStyle.color) layer.color else acc.foreground
 		);
