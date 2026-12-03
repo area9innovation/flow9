@@ -56,6 +56,14 @@ for eol in lf crlf; do
 	done
 done
 
+# Check the compiler's own grammar with the module paths from compile_grammar.sh.
+flow=tools/flowc
+mkdir -p "$flow"
+generate "file=$root/$flow/flow.lingo" "flowparser=$flow/flow_parser" "flowparserast=$flow/flow_ast.flow"
+for f in flow_parser.flow flow_ast.flow flow_ast_mnemonics.flow; do
+	cmp "$flow/$f" "$root/$flow/$f"
+done
+
 cat > consumer.flow <<'FLOW'
 import tiny_parser;
 import tiny_ast;

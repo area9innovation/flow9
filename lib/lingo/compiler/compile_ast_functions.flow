@@ -37,7 +37,9 @@ RuleUse(
 	// giving a single or multiple values
 	single : bool, 
 	// True if in a sequence with a single rule, where we do not construct a separate AST node
-	omitted : bool
+	omitted : bool,
+	// True for a named rule whose result does not occupy a child slot
+	hidden : bool
 );
 
 compileAstMnemonics(g : Grammar, prefix : string) -> string {
@@ -93,6 +95,46 @@ compileAstFunctions(g : Grammar, mnemonicsFile : string) -> string {
 	}
 
 	gname = syntaxRuleName(g.productions[0].name);
+	// RuleUse positions count rule references, but a rule ending in '_' does
+	// not contribute a slot to a materialized sequence in the parser.
+	hiddenSlots = foldArrayTree(rulemap, makeTree(), \__, u, acc ->
+		if (u.hidden) treePushToArrayValue(acc, Pair(u.from, u.choice), u.position) else acc);
+	choices = values2treeEx(g.productions, \p -> p.name, \p -> p.choices);
+	accessCase = \uses : [RuleUse], many : bool -> {
+		u = uses[0];
+		rulename = syntaxRuleName(u.from);
+		parent = "st_" + rulename;
+		autoGroup = strContains(rulename, "__");
+		viaGroup = autoGroup && exists(getTreeArrayValue(rulemap, u.from), \use -> use.single && !use.hidden);
+		group = "get_" + gname + "_" + rulename + "(st)";
+		branch = \condition, result -> "if (" + condition + ") {\n\t" + result + ";\n} else ";
+		if (u.omitted && autoGroup) {
+			// No slot: the choice returned the named rule's result directly.
+			if (!viaGroup) "" else {
+				rules = map(uniqueAstChoiceResults(choices, u), \r -> "st_" + syntaxRuleName(r));
+				if (rules == []) "" else {
+					condition = if (length(rules) == 1) group + ".rule == " + rules[0]
+						else "contains([" + strGlue(rules, ", ") + "], " + group + ".rule)";
+					branch(condition, if (many) "[" + group + "]" else group);
+				}
+			}
+		} else {
+			hidden = getTreeArrayValue(hiddenSlots, Pair(u.from, u.choice));
+			slots = map(uses, \use -> {
+				slot = use.position - length(filter(hidden, \p -> p < use.position));
+				"[" + i2s(slot) + "]";
+			});
+			readChildren = \node -> if (length(slots) == 1) {
+				node + ".children" + slots[0] + (if (many) "" else "[0]");
+			} else {
+				"children = " + node + ".children;\n\tconcatA([" + strGlue(map(slots, \s -> "children" + s), ", ") + "])";
+			};
+			matches = \node -> node + ".choice == " + i2s(u.choice) + " && " + node + ".rule == " + parent;
+			// A caller may already hold the group, or reach it via a singular getter.
+			branch(matches("st"), readChildren("st")) + (if (viaGroup)
+				branch("{ p = " + group + "; " + matches("p") + " }", readChildren(group)) else "");
+		}
+	};
 
 	decls = fold(g.productions, "", \acc, p -> {
 		uses = getTreeArrayValue(rulemap, p.name);
@@ -135,47 +177,7 @@ compileAstFunctions(g : Grammar, mnemonicsFile : string) -> string {
 				[
 				"gname", gname,
 				"pname", pname,
-				"cases", fold(uses, "", \acc2, u -> {
-					acc2 + if (u.single) {
-						rulename = syntaxRuleName(u.from);
-						if (strContains(rulename, "__")) {
-							// An auto-rule
-							if (u.omitted) {
-								blueprint("
-										if (get_%gname%_%rulename%(st) != failSyntaxTree) {
-											get_%gname%_%rulename%(st);
-										} else ", [
-										"gname", gname,
-										//"srulename", "st_" + rulename,
-										"rulename", rulename,
-									]
-								);
-							} else {
-								blueprint("
-										if (get_%gname%_%rulename%(st).choice == %choice%) {
-											get_%gname%_%rulename%(st).children[%pos%][0];
-										} else ", [
-										"gname", gname,
-										"srulename", toString(rulename),
-										"rulename", rulename,
-										"choice", i2s(u.choice),
-										"pos", i2s(u.position),
-									]
-								);
-							}
-						} else {
-							blueprint("
-									if (st.choice == %choice% && st.rule == %rulename%) {
-										st.children[%pos%][0];
-									} else ", [
-									"rulename", "st_"+rulename,
-									"choice", i2s(u.choice),
-									"pos", i2s(u.position),
-								]
-							);
-						}
-					} else ""
-				})
+				"cases", concatStrings(map(filter(uses, \u -> u.single && !u.hidden), \u -> accessCase([u], false)))
 			])
 		} else "";
 	});
@@ -185,6 +187,9 @@ compileAstFunctions(g : Grammar, mnemonicsFile : string) -> string {
 		pname = syntaxRuleName(p.name);
 		multi = exists(uses, \u -> !u.single);
 		acc + if (multi) {
+			// Uses are collected in production, choice and slot order. Emit a
+			// single branch for all occurrences with the same parent and choice.
+			byChoice = arrayGroupBy(filter(uses, \u -> !u.hidden), \a, b -> a.from == b.from && a.choice == b.choice);
 			blueprint("
 				get_%gname%_%pname%_s(st : SyntaxTree) -> [SyntaxTree] {
 					%cases%[]
@@ -193,33 +198,7 @@ compileAstFunctions(g : Grammar, mnemonicsFile : string) -> string {
 				[
 				"gname", gname,
 				"pname", pname,
-				"cases", fold(uses, "", \acc2, u -> {
-					rulename = syntaxRuleName(u.from);
-					acc2 + if (strContains(rulename, "__")) {
-						// An auto-rule
-						blueprint("
-								if (get_%gname%_%rulename%(st).choice == %choice%) {
-									get_%gname%_%rulename%(st).children[%pos%];
-								} else ", [
-								"gname", gname,
-								"srulename", toString(rulename),
-								"rulename", rulename,
-								"choice", i2s(u.choice),
-								"pos", i2s(u.position),
-							]
-						);
-					} else {
-						blueprint("
-								if (st.choice == %choice% && st.rule == %rulename%) {
-									st.children[%pos%];
-								} else ", [
-								"rulename", "st_" + rulename,
-								"choice", i2s(u.choice),
-								"pos", i2s(u.position),
-							]
-						);
-					}
-				})
+				"cases", concatStrings(map(byChoice, \group -> accessCase(group, true)))
 			])
 		} else "";
 	});
@@ -246,6 +225,34 @@ compileAstFunctions(g : Grammar, mnemonicsFile : string) -> string {
 }
 
 
+// A single named rule forwards its result, including through chains of aliases.
+// Other sequences materialize a node tagged with their own production's name.
+astChoiceResults(choices : Tree<string, [Seq]>, name : string, seq : Seq, seen : ref Set<string>) -> Set<string> {
+	if (length(seq.seq) == 1) switch (seq.seq[0]) {
+		Rule(target): {
+			if (containsSet(^seen, target)) makeSet() else {
+				seen := insertSet(^seen, target);
+				alternatives = getTreeArrayValue(choices, target);
+				if (alternatives == [] && containsKeyTree(choices, target)) makeSet1(target)
+				else mergeSetsA(map(alternatives, \s -> astChoiceResults(choices, target, s, seen)));
+			}
+		}
+		default: makeSet1(name);
+	} else makeSet1(name);
+}
+
+uniqueAstChoiceResults(choices : Tree<string, [Seq]>, u : RuleUse) -> [string] {
+	alternatives = getTreeArrayValue(choices, u.from);
+	selected = alternatives[u.choice];
+	results = astChoiceResults(choices, u.from, selected, ref makeSet());
+	// If different alternatives return the same rule, the omitted node no longer
+	// carries enough information to attribute that result to either alternative.
+	seen = ref makeSet();
+	others = fold(alternatives, makeSet(), \acc, seq -> if (seq == selected) acc
+		else mergeSets(acc, astChoiceResults(choices, u.from, seq, seen)));
+	set2array(differenceSets(results, others));
+}
+
 buildGrammarRuleUseMap(g : Grammar) -> Tree<string, [RuleUse]> {
 	fold(g.productions, makeTree(), \acc, p -> {
 		foldi(p.choices, acc, \i, acc2, seq -> {
@@ -266,12 +273,12 @@ buildParsingRuleUseMap(g : Grammar, rulemap : Tree<string, [RuleUse]>, from : st
 		BindResult(name, p): rec(p, true);
 		BindMatched(name, p): rec(p, true);
 		Rule(name): {
-			use = RuleUse(from, name, choice, position, single, false);
+			use = RuleUse(from, name, choice, position, single, false, endsWith(name, "_"));
 			treePushToArrayValue(rulemap, name, use);
 		}
 		IRule(i): {
-			rule = Rule(g.productions[i].name);
-			buildParsingRuleUseMap(g, rulemap, from, choice, position, single, rule);
+			name = g.productions[i].name;
+			treePushToArrayValue(rulemap, name, RuleUse(from, name, choice, position, single, false, false));
 		}
 		Term(t): rulemap;
 		CharRange(first, last): rulemap;
@@ -290,7 +297,7 @@ buildParsingRuleUseMap(g : Grammar, rulemap : Tree<string, [RuleUse]>, from : st
 				p0 = s[0];
 				switch (p0) {
 					Rule(to): {
-						use = RuleUse(from, to, choice, position, single, true);
+						use = RuleUse(from, to, choice, position, single, true, endsWith(to, "_"));
 						treePushToArrayValue(rulemap, to, use);
 					}
 					default: rulemap;

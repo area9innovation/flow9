@@ -1,0 +1,60 @@
+// Run with tests/lingo_ast_groups/run.sh to test the current generator.
+import groups_parser;
+import groups_ast;
+import lingo/compiler/syntaxtree_util;
+
+failures = ref 0;
+check(label : string, ok : bool) -> void {
+	if (!ok) {
+		println("FAIL: " + label);
+		failures := ^failures + 1;
+	}
+}
+
+checkRepeatedSlots() -> void {
+	text = "e[ |a :xy;x][ | :y;][ :c]";
+	root = parse_root(text).first;
+	groups = get_root_root__auto13_s(root);
+	check("parsed repeated-slot fixture", root.end == strlen(text) && length(groups) == 3);
+	if (length(groups) == 3) {
+		fields = \st -> map(get_root_first_s(st), \child -> grabSTText(child, text));
+		expected = [["a", "x", "y", "x"], ["y"], []];
+		check("all matching slots via selected groups", map(groups, fields) == expected);
+		check("all matching slots directly on inner choices", map(groups, \g -> fields(get_root_root__choice12(g))) == expected);
+		check("singular getter does not pick a repetition", get_root_first(groups[0]) == failSyntaxTree);
+	}
+}
+
+main() {
+	text = " e[  ab][  a][ :c][ d][ e][ f][ +]ee";
+	root = parse_root(text).first;
+	groups = get_root_root__auto13_s(root);
+	check("parsed all seven groups", root.end == strlen(text) && length(groups) == 7);
+	if (^failures == 0) {
+		group = groups[0];
+		choice = get_root_root__choice12(group);
+		check("inner choice is a stored node", choice.rule == st_root__choice12);
+		check("hidden fields have no getter result", get_root_gap_(group) == failSyntaxTree && get_root_gap_(choice) == failSyntaxTree);
+		check("first child from selected group", get_root_first(group).rule == st_first);
+		check("first child from inner choice itself", get_root_first(choice).rule == st_first);
+		check("omitted alternative did not match", get_root_solo(group) == failSyntaxTree);
+		if (^failures == 0) {
+			heading = get_root_heading(root);
+			check("hidden repetition in named sequence", get_root_gap__s(heading) == [] && get_root_fourth(heading).rule == st_fourth);
+			check("optional child after hidden field", map(get_root_tail_s(group), \t -> t.rule) == [st_tail]);
+			check("same optional child from inner choice", get_root_tail_s(choice) == get_root_tail_s(group));
+			check("optional child absent", get_root_tail_s(groups[1]) == []);
+			check("second materialized alternative", get_root_third(groups[2]).rule == st_third && get_root_first(groups[2]) == failSyntaxTree);
+			check("inlined alias returns its leaf", get_root_solo(groups[3]).rule == st_soloLeaf);
+			check("leaf's choice index is not its former parent's choice", get_root_first(groups[3]) == failSyntaxTree && get_root_tail_s(groups[3]) == []);
+			check("other named alternative matched", get_root_fourth(groups[4]).rule == st_fourth && get_root_solo(groups[4]) == failSyntaxTree);
+			check("plural getter on omitted alternative", map(get_root_fourth_s(groups[4]), \t -> t.rule) == [st_fourth] && get_root_fourth_s(groups[3]) == []);
+			check("same plural getter on ordinary repetition", map(get_root_fourth_s(root), \t -> t.rule) == [st_fourth, st_fourth]);
+			check("indistinguishable aliases do not claim the same node", get_root_aliasA(groups[5]) == failSyntaxTree && get_root_aliasB(groups[5]) == failSyntaxTree);
+			check("inlined alternative can also return its own rule", get_root_solo(groups[6]).rule == st_solo && get_root_fourth(groups[6]) == failSyntaxTree);
+		}
+	}
+	checkRepeatedSlots();
+	if (^failures == 0) println("Generated AST group checks passed");
+	quit(if (^failures == 0) 0 else 1);
+}
