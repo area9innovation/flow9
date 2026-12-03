@@ -100,19 +100,25 @@ borderValueList = borderValue:n (',' ws borderValue)+:ns { CssList(consArray(:n,
 	| borderValue:n (ws borderValue)+:ns { CssList(consArray(:n, :ns)) }
 	| borderValue;
 borderValue! = borderGradient
-	| rgbOpen:n rgbArgs:args { CssStruct(:n, :args) }
-	| aterm;
-rgbOpen = (('r'|'R') ('g'|'G') ('b'|'B'))$n ws '(' ws { $n };
+	| rgbName$n rgbArgs:args { CssStruct($n, :args) }
+	| !(rgbName ws '(') aterm:t { :t };
+rgbName = ('r'|'R') ('g'|'G') ('b'|'B');
 // Check the legacy comma syntax before it and the modern space syntax become
-// the same CssList. A malformed RGB call has no usable channels.
-rgbArgs = quote? rgbChannels:c quote? ')' ws { array(:c) }
-	| gradientFragment* ')' ws { array() };
-rgbChannels = rgbNumber:r comma rgbNumber:g comma rgbNumber:b ws { CssList(array(:r, :g, :b)) }
+// the same CssList. A space before '(' or invalid channels invalidate the stop.
+rgbArgs = '(' ws rgbChannelList:c ws ')' ws { array(:c) }
+	| ws '(' invalidRgbFragment* ')' ws { array() };
+rgbChannelList = '"' ws rgbChannels:c ws '"' { :c }
+	| "'" ws rgbChannels:c ws "'" { :c }
+	| rgbChannels;
+rgbChannels = rgbNumber:r comma rgbNumber:g comma rgbNumber:b { CssList(array(:r, :g, :b)) }
 	| rgbPercent:r comma rgbPercent:g comma rgbPercent:b { CssList(array(:r, :g, :b)) }
-	| aterm:r aterm:g aterm:b { CssList(array(:r, :g, :b)) };
-rgbNumber = minus_operator number:n { CssNegate(:n) } | number;
-rgbPercent = minus_operator percentage:n { CssNegate(:n) } | percentage;
+	| rgbChannel:r ws rgbChannel:g ws rgbChannel:b { CssList(array(:r, :g, :b)) };
+rgbChannel = rgbPercent | rgbNumber;
+rgbNumber = '-' number:n { CssNegate(:n) } | '+'? number:n { :n };
+rgbPercent = '-' number:n '%' { CssNegate(CssPercentage(:n)) } | '+'? number:n '%' { CssPercentage(:n) };
 comma = ws ',' ws;
+// A stray quote in a malformed channel list must not consume a later declaration.
+invalidRgbFragment = whitespace | '(' invalidRgbFragment* ')' | !('(' | ')' | ';' | '{' | '}') char;
 
 // A malformed stop such as a bare # is not a term. Consume the balanced
 // function so its declaration can be ignored without losing the whole rule.
