@@ -60,7 +60,8 @@ borderTerm = borderAtom:n (',' ws borderAtom)+:ns { CssList(consArray(:n, :ns)) 
 	| borderAtom:n (ws borderAtom)+:ns { CssList(consArray(:n, :ns)) }
 	| borderAtom;
 borderAtom! = minus_operator borderNumber:n { CssNegate(:n) } | borderNumber
-	| "linear-gradient" ws "(" ws (gradientBody | invalidBorderGradientBody)
+	| borderGradient
+	| '[' ws borderValueList:t (',' ws borderValueList)*:ts ']' ws { CssArray(consArray(:t, :ts)) }
 	| aterm;
 borderNumber = percentage
 	| number:n ('p'|'P') ('x'|'X') !letterOrDigit ws { CssPx(:n) }
@@ -91,6 +92,28 @@ aterm! = minus_operator unary_term:n { CssNegate(:n) }
 	;
 
 gradientBody = degOrString:d ws "," ws term:t ")" ws { CssLinearGradient(:d, :t) };
+
+borderGradient = "linear-gradient" ws '(' ws (borderGradientBody | invalidBorderGradientBody);
+borderGradientBody = degOrString:d ws ',' ws borderValueList:t ')' ws { CssLinearGradient(:d, :t) };
+borderValueList = borderValue:n (',' ws borderValue)+:ns { CssList(consArray(:n, :ns)) }
+	| quote borderValue:n (',' ws borderValue)+:ns quote { CssList(consArray(:n, :ns)) }
+	| borderValue:n (ws borderValue)+:ns { CssList(consArray(:n, :ns)) }
+	| borderValue;
+borderValue! = borderGradient
+	| rgbOpen:n rgbArgs:args { CssStruct(:n, :args) }
+	| aterm;
+rgbOpen = (('r'|'R') ('g'|'G') ('b'|'B'))$n ws '(' ws { $n };
+// Check the legacy comma syntax before it and the modern space syntax become
+// the same CssList. A malformed RGB call has no usable channels.
+rgbArgs = quote? rgbChannels:c quote? ')' ws { array(:c) }
+	| gradientFragment* ')' ws { array() };
+rgbChannels = rgbNumber:r comma rgbNumber:g comma rgbNumber:b ws { CssList(array(:r, :g, :b)) }
+	| rgbPercent:r comma rgbPercent:g comma rgbPercent:b { CssList(array(:r, :g, :b)) }
+	| aterm:r aterm:g aterm:b { CssList(array(:r, :g, :b)) };
+rgbNumber = minus_operator number:n { CssNegate(:n) } | number;
+rgbPercent = minus_operator percentage:n { CssNegate(:n) } | percentage;
+comma = ws ',' ws;
+
 // A malformed stop such as a bare # is not a term. Consume the balanced
 // function so its declaration can be ignored without losing the whole rule.
 invalidBorderGradientBody = degOrString:d ws "," gradientFragment* ")" ws { CssLinearGradient(:d, CssList(array())) };
