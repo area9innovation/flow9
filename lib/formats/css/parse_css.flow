@@ -201,7 +201,7 @@ addCssDeclaration2style(
 		st = toLowerCase(cssTerm2string(d.expr, ""));
 		if (st == "transparent") {
 			CssStyle(style with opacity=0.0);
-		} else eitherMap(cssPaintColor(d.expr), \rgb -> if (rgb == defCssStyle.color) style else CssStyle(style with color=rgb), style);
+		} else eitherMap(cssPaintColor(d.expr, true), \rgb -> if (rgb == defCssStyle.color) style else CssStyle(style with color=rgb), style);
 	} else if (prop == "stroke") { // stroke is SVG CSS
 		col = cssTerm2color(d.expr, -1);
 		if (col != -1) {
@@ -221,7 +221,7 @@ addCssDeclaration2style(
 			CssStyle(style with fill=defCssStyle.fill, svgExtra=setTree(style.svgExtra, "fill", CssName("none")));
 		} else if (isCssName(d.expr, "currentcolor")) {
 			CssStyle(style with fill=cssForeground(style.color), svgExtra=setTree(style.svgExtra, "fill", CssName("currentcolor")));
-		} else eitherMap(cssPaintColor(d.expr), \rgb -> {
+		} else eitherMap(cssPaintColor(d.expr, true), \rgb -> {
 			// Legacy positional styles use zero for omitted fill. Retain the
 			// declaration when an explicit color has that same numeric value.
 			if (rgb == -1) style else {
@@ -681,12 +681,16 @@ cssGradientRgbChannel(t : CssTerm) -> Maybe<int> {
 	}
 }
 
-cssPaintColor(t : CssTerm) -> Maybe<int> {
+cssPaintColor(t : CssTerm, allowAlpha : bool) -> Maybe<int> {
 	switch (t : CssTerm) {
 		CssStruct(name, args): {
 			if (toLowerCaseAscii(name) != "rgb" || length(args) != 1) None() else switch (args[0] : CssTerm) {
-				CssList(channels): if (length(channels) != 3) None() else
-					maybeMap(mapM(channels, cssGradientRgbChannel), \rgb -> rgb2int(RGB(rgb[0], rgb[1], rgb[2])));
+				CssList(channels): {
+					// Scalar paint is RGB-only: the grammar validated the alpha, so
+					// drop it without changing either the RGB bytes or style opacity.
+					rgb = if (allowAlpha && length(channels) == 4) take(channels, 3) else channels;
+					if (length(rgb) != 3) None() else maybeMap(mapM(rgb, cssGradientRgbChannel), \bytes -> rgb2int(RGB(bytes[0], bytes[1], bytes[2])));
+				}
 				default: None();
 			}
 		}
@@ -711,7 +715,7 @@ CssLinearGradient2GraphicsStyle(c : CssLinearGradient, isStroke : bool, def : [G
 	switch (c.colors : CssTerm) {
 		CssList(terms): {
 			// Border shorthands are atomic. Background gradients historically skip unknown stops.
-			rawColors = if (isStroke) either(mapM(terms, cssPaintColor), [])
+			rawColors = if (isStroke) either(mapM(terms, \t -> cssPaintColor(t, false)), [])
 				else filter(map(terms, \t -> cssTerm2color(t, -1)), \rgb -> rgb != -1);
 			if (length(rawColors) > 1) {
 				eachColorPercent = 1.0 / i2d(length(rawColors) - 1);

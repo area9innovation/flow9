@@ -72,9 +72,14 @@ For SVG paint, use `cssStyleFill(style)`: `Some(0)` paints black, any other
 styles retain the explicit zero-valued fill, `none` or `currentColor` in
 `.svgExtra` so it survives the cascade. Invalid declarations leave the previous
 paint intact. To replace a bound fill manually, remove the `"fill"` key from
-`.svgExtra` when setting a nonzero `.fill`, or set the key to `CssInt(0)` for
-explicit black. Exhaustive switches on `CssBorderMode` should handle the
-`CssBorderCurrentColor(mode, source)` case.
+`.svgExtra` when setting a nonzero `.fill`. For explicit black on a style `s`,
+set **both** the numeric fill and its presence marker:
+
+	black = CssStyle(s with fill=0, svgExtra=setTree(s.svgExtra, "fill", CssInt(0)));
+
+This replaces an existing nonblack or `currentColor` fill and remains black
+after a subsequent foreground merge. Exhaustive switches on `CssBorderMode`
+should handle the `CssBorderCurrentColor(mode, source)` case.
 
 ### Reading raw CSS terms
 
@@ -86,7 +91,11 @@ terms, `CssInt(1)` and `CssName("rem")`. Attached `px`, `pt` and `em` still use
 `CssPx`, `CssPt` and `CssEm`; the numeric grammar for other properties is unchanged.
 The `fill` and `color` properties validate `rgb()` channels with the same RGB
 grammar as border gradients before building their ordinary `CssStruct`/`CssList`
-terms. `CssHexInt(s : string)` keeps its constructor, but hash tokens retain their `#`:
+terms. Scalar paints additionally accept a fourth comma-separated alpha number
+or percentage, as in `rgb(0,128,128,0.5)`. The raw list retains the alpha;
+the RGB-only paint uses the first three channels.
+
+`CssHexInt(s : string)` keeps its constructor, but hash tokens retain their `#`:
 `#0aBC` gives `CssHexInt("#0aBC")`, while `0x0aBC` gives `CssHexInt("0aBC")`.
 
 <h2 id=list_of_supported_properties>List of currently supported css properties</h2>

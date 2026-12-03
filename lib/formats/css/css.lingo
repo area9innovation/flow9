@@ -63,7 +63,8 @@ borderProperty = 'border' ws ':';
 // For scalar paints the separators and quote boundaries must be checked before
 // the generic term grammar discards them (e.g. rgb(0%,0,0) is not black).
 paintProperty = ('fill' | 'color')$p ws ':' ws { $p };
-paintTerm = rgbFunction | !(rgbName ws '(') term:t { :t };
+paintTerm = rgbName$n '(' ws rgbAlphaList:c ws ')' ws { CssStruct($n, array(:c)) }
+	| rgbFunction | !(rgbName ws '(') term:t { :t };
 discardedDeclaration = discardedBorderToken* borderEnd { CssList(array()) };
 borderEnd = !(!(';' | '}'));
 
@@ -128,21 +129,34 @@ rgbArgs = '(' ws rgbChannelList:c ws ')' ws { array(:c) }
 	| ws '(' borderParenBody ws { array() };
 // Only pass a quoted payload to the channel grammar if every token fits in
 // the string. In particular a comment has to end before its closing quote.
-rgbChannelList = '"' !(!(doubleRgbToken* '"')) ws rgbChannels:c ws '"' { :c }
-	| "'" !(!(singleRgbToken* "'")) ws rgbChannels:c ws "'" { :c }
+rgbChannelList = doubleRgbOpen rgbChannels:c ws '"' { :c }
+	| singleRgbOpen rgbChannels:c ws "'" { :c }
 	| rgbChannels;
+// Scalar fill/color also accept the legacy fourth comma argument. Keep it in
+// the raw term; border-gradient stops continue to use the three-channel list.
+rgbAlphaList = doubleRgbOpen rgbWithAlpha:c ws '"' { :c }
+	| singleRgbOpen rgbWithAlpha:c ws "'" { :c }
+	| rgbWithAlpha;
+doubleRgbOpen = '"' !(!(doubleRgbToken* '"')) ws;
+singleRgbOpen = "'" !(!(singleRgbToken* "'")) ws;
 doubleRgbToken = quotedRgbToken | '/*' (!('"' | '*/') stringCommentChar)* '*/'
 	| '//' (!('"' | stringLineEnd) stringCommentChar)* stringLineEnd;
 singleRgbToken = quotedRgbToken | '/*' (!("'" | '*/') stringCommentChar)* '*/'
 	| '//' (!("'" | stringLineEnd) stringCommentChar)* stringLineEnd | charset;
-quotedRgbToken = rgbChannel | ',' | inlineWhitespace;
+quotedRgbToken = rgbAlpha | rgbChannel | ',' | inlineWhitespace;
 // A backslash protects quotes and newlines in the surrounding string, but
 // does not escape the end of the inner CSS comment (e.g. backslash + */).
 stringCommentChar = '\\' (cssLineBreak | quote | '\\') | !cssLineBreak char;
 stringLineEnd = '\\' '\u000d'? '\n';
-rgbChannels = rgbNumber:r comma rgbNumber:g comma rgbNumber:b { CssList(array(:r, :g, :b)) }
-	| rgbPercent:r comma rgbPercent:g comma rgbPercent:b { CssList(array(:r, :g, :b)) }
+rgbChannels = legacyRgbTriple:rgb { CssList(:rgb) }
 	| rgbChannel:r ws rgbChannel:g ws rgbChannel:b { CssList(array(:r, :g, :b)) };
+legacyRgbTriple! = rgbNumber:r comma rgbNumber:g comma rgbNumber:b { array(:r, :g, :b) }
+	| rgbPercent:r comma rgbPercent:g comma rgbPercent:b { array(:r, :g, :b) };
+rgbWithAlpha = legacyRgbTriple:rgb comma rgbAlpha:a { CssList(concat(:rgb, array(:a))) };
+rgbAlpha = '-' unsignedAlpha:a { CssNegate(:a) } | '+'? unsignedAlpha:a { :a };
+unsignedAlpha = alphaNumber:n '%' { CssPercentage(:n) } | alphaNumber;
+alphaNumber = ((int ('.' int)? | '.' int) alphaExponent)$n { CssDouble(s2d($n)) } | !'0x' rgbMagnitude;
+alphaExponent = ('e' | 'E') ('+' | '-')? int;
 rgbChannel = rgbPercent | rgbNumber;
 rgbNumber = '-' rgbMagnitude:n { CssNegate(:n) } | '+'? rgbMagnitude:n { :n };
 rgbPercent = '-' rgbMagnitude:n '%' { CssNegate(CssPercentage(:n)) } | '+'? rgbMagnitude:n '%' { CssPercentage(:n) };
