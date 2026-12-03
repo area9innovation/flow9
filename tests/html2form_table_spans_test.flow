@@ -187,6 +187,42 @@ checkSvgScriptSiblings() -> void {
 	});
 }
 
+checkHtmlFontAttributes() -> void {
+	label = "<text>North</text>";
+	graphic = \attrs -> "<svg><defs><font " + attrs + "></font></defs>";
+	fontTree = \attrs -> parseHtml2FormNodes(graphic(attrs) + label + "</svg>", []);
+	inside = \attrs -> [XmlElement("svg", [], [XmlElement("defs", [], [XmlElement("font", attrs, [])]), XmlElement("text", [], [XmlText("North")])])];
+	iter(["", " ", "\t", "\n", "\x0d", "\x0c"], \space -> {
+		forAttr = \name, value -> name + space + "=" + space + value;
+		iter(["'", "\""], \q -> {
+			assertEquals(fontTree(forAttr("aria-label", q + "Chart > color key" + q) + " hidden"),
+				inside([XmlAttribute("aria-label", "Chart > color key"), XmlAttribute("hidden", "")]))
+		});
+		assertEquals(fontTree(forAttr("id", "face") + " " + forAttr("class", "size")),
+			inside([XmlAttribute("id", "face"), XmlAttribute("class", "size")]));
+		iter(["color", "FACE", "size"], \name -> {
+			assertEquals(fontTree("hidden " + forAttr(name, "navy")), [XmlElement("svg", [], [XmlElement("defs", [], [])]),
+				XmlElement("font", [XmlAttribute("hidden", ""), XmlAttribute(name, "navy")], []), XmlElement("text", [], [XmlText("North")])])
+		});
+	});
+	// XML keeps its existing spelling rules. HTML quotes have no backslash escape,
+	// and a slash at the end of an unquoted value is data, not a self-closing flag.
+	assertEquals(fontTree("aria-label='Path\\'"), inside([XmlAttribute("aria-label", "Path\\")]));
+	assertEquals(fontTree("aria-label=Grey's"), inside([XmlAttribute("aria-label", "Grey's")]));
+	assertEquals(parseHtml2FormNodes("<svg><g id = chart/>" + label + "</g></svg>", []),
+		parseXml3("<svg><g id='chart/'>" + label + "</g></svg>"));
+	assertEquals(parseHtml2FormNodes("<svg><g id = chart />" + label + "</svg>", []),
+		parseXml3("<svg><g id='chart'/>" + label + "</svg>"));
+	assertEquals(parseXml3("<g id= chart/>"), [XmlElement("g", [XmlAttribute("id", ""), XmlAttribute("chart", "")], [])]);
+	script = "<script type='text/plain'><![CDATA[A name ends </script> here.]]></script>";
+	inner = "<table><tr><td>" + graphic("aria-label = \"Chart color key\"") + script + label + "</svg><td>E<tr><td>S<td>W</table>";
+	inspectTable(rowsWithExample(inner), \form, outer -> {
+		assertEquals(tableWords(form), ["A", "North", "E", "S", "W", "B", "C", "D"]);
+		assertEquals(cellLabels(outer), [["A North E S W", "B"], ["C", "D"]]);
+		assertEquals(cellLabels(tableGrid(outer[0][0])), [["North", "E"], ["S", "W"]])
+	});
+}
+
 checkNestedFallbackTables() -> void {
 	iter(["iframe", "noembed", "noframes", "xmp"], \tag -> {
 		// The fallback is rendered by Flow. Normalize its table as its own input,
@@ -278,6 +314,7 @@ main() {
 	checkScriptTableBoundaries();
 	checkSvgTableBoundaries();
 	checkSvgScriptSiblings();
+	checkHtmlFontAttributes();
 	checkNestedFallbackTables();
 	countWithCaption = \caption -> html2formGetWordCount("<table>" + caption + "<tr><td>London</td></tr></table>");
 	assertEquals(countWithCaption("<caption>January rainfall</caption>"), 3);

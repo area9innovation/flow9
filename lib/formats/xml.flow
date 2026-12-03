@@ -335,9 +335,16 @@ makeTextParser(parameters : [XmlParsingOption]) -> (string, DynamicBehaviour<Xml
 
 // Function to find the proper end of an XML tag, accounting for attribute values that might contain angle brackets
 // <span data-mathml="<span>data-mathml-internal-span</span>">
-// quote is the quote of the attribute value open at i, or "" outside values. A value ends only at its
-// own kind of quote, as parseAttributes reads it, so title="it's" ends at the second "
-findTagEnd(s : string, i : int, quote : string) -> int {
+// An HTML quoted value starts after '=' and optional space; backslashes are data.
+// The legacy XML reader accepts backslash-escaped quotes.
+htmlValueQuote(s : string, before : int) -> bool {
+	if (before < 0) false else {
+		c = getCharCodeAt(s, before);
+		if (isHtmlTagSpace(c)) htmlValueQuote(s, before - 1) else c == 0x3D
+	}
+}
+
+findTagEnd(s : string, i : int, quote : string, html : bool) -> int {
 	l = strlen(s);
 	if (i >= l) {
 		-1; // Base case - reached end of string without finding closing bracket
@@ -345,15 +352,16 @@ findTagEnd(s : string, i : int, quote : string) -> int {
 		ch = getCharAt(s, i);
 
 		// The character before is read only for a quote that opens or closes a value
-		if ((ch == "\"" || ch == "'") && (quote == "" || ch == quote) && (i == 0 || getCharAt(s, i - 1) != "\\")) {
+		if ((ch == "\"" || ch == "'") && (ch == quote || (quote == "" && (!html || htmlValueQuote(s, i - 1))))
+			&& (html || i == 0 || getCharAt(s, i - 1) != "\\")) {
 			// A quoted value starts or ends (if not escaped)
-			findTagEnd(s, i + 1, if (quote == "") ch else "");
+			findTagEnd(s, i + 1, if (quote == "") ch else "", html);
 		} else if (ch == ">" && quote == "") {
 			// Found the end of the tag, but only if not inside quotes
 			i;
 		} else {
 			// Keep searching
-			findTagEnd(s, i + 1, quote);
+			findTagEnd(s, i + 1, quote, html);
 		}
 	}
 }
@@ -378,18 +386,19 @@ XmlTagEnd(lt : int, end : int);
 
 // Walks i down to from, carrying where findTagEnd(s, i, quote) ends for each quote, and
 // keeps the end for each '<' at i - 1.
-cacheXmlTagEnds(s : string, i : int, from : int, outside : int, single : int, quoted : int, acc : List<XmlTagEnd>) -> List<XmlTagEnd> {
+cacheXmlTagEnds(s : string, i : int, from : int, outside : int, single : int, quoted : int, acc : List<XmlTagEnd>, html : bool) -> List<XmlTagEnd> {
 	if (i < from) acc
 	else {
 		c = xmlCharCodeAt(s, i);
-		unescaped = i == 0 || getCharCodeAt(s, i - 1) != 0x5C; // \
+		unescaped = html || i == 0 || getCharCodeAt(s, i - 1) != 0x5C; // \
 		singleQuote = c == 0x27 && unescaped; // '
 		doubleQuote = c == 0x22 && unescaped; // "
-		o = if (singleQuote) single else if (doubleQuote) quoted else if (c == 0x3E) i else outside; // >
+		opensQuote = (singleQuote || doubleQuote) && (!html || htmlValueQuote(s, i - 1));
+		o = if (opensQuote) (if (singleQuote) single else quoted) else if (c == 0x3E) i else outside; // >
 		cacheXmlTagEnds(s, i - 1, from, o,
 			if (singleQuote) outside else single,
 			if (doubleQuote) outside else quoted,
-			if (i > 0 && getCharCodeAt(s, i - 1) == 0x3C) Cons(XmlTagEnd(i - 1, o), acc) else acc // <
+			if (i > 0 && getCharCodeAt(s, i - 1) == 0x3C) Cons(XmlTagEnd(i - 1, o), acc) else acc, html // <
 		);
 	}
 }
@@ -399,7 +408,7 @@ recoverXml(s : string, start : int, rec : XmlRecovery) -> void {
 	if (!rec.recovered) {
 		rec.recovered ::= true;
 	} else if (isNone(rec.tagEnds)) {
-		rec.tagEnds ::= Some(cacheXmlTagEnds(s, strlen(s), start + 2, -1, -1, -1, makeList()));
+		rec.tagEnds ::= Some(cacheXmlTagEnds(s, strlen(s), start + 2, -1, -1, -1, makeList(), rec.htmlTags));
 	}
 }
 
@@ -407,7 +416,7 @@ recoverXml(s : string, start : int, rec : XmlRecovery) -> void {
 xmlTagEnd(s : string, start : int, rec : XmlRecovery) -> int {
 	switch (rec.tagEnds) {
 		Some(tagEnds): xmlCachedTagEnd(s, tagEnds, start, rec);
-		None(): findTagEnd(s, start + 1, "");
+		None(): findTagEnd(s, start + 1, "", rec.htmlTags);
 	}
 }
 
@@ -422,12 +431,12 @@ xmlCachedTagEnd(s : string, tagEnds : List<XmlTagEnd>, start : int, rec : XmlRec
 				e.end;
 			} else {
 				rec.tagEnds ::= Some(tagEnds);
-				findTagEnd(s, start + 1, "");
+				findTagEnd(s, start + 1, "", rec.htmlTags);
 			}
 		}
 		EmptyList(): {
 			rec.tagEnds ::= Some(tagEnds);
-			findTagEnd(s, start + 1, "");
+			findTagEnd(s, start + 1, "", rec.htmlTags);
 		}
 	}
 }
@@ -591,16 +600,19 @@ parseTag(s : string, start : int, end : int, validate : bool, rec : XmlRecovery)
 			if (validate && !isValidXmlName(tag)) None()
 			else if (endTag && (!emptyElement || rec.htmlTags)) Some(XmlElementEnd(tag))
 			else {
-				attrs = if (sep == bodyEnd) Some(makeList())
-				else if (validate && rec.recovered) {
+				// A final slash belongs to an unquoted HTML value unless whitespace
+				// separates it. Let the attribute reader consume it in that case.
+				attrEnd = if (rec.htmlTags && emptyElement) end else bodyEnd;
+				failed = if (sep < bodyEnd && validate && rec.recovered) {
 					// The scan only moves on, so no later candidate ends before start
 					xmlDropFailedAttrs(rec, start);
-					failed = lookupTreeDef(rec.failedAttrs, bodyEnd, makeSet());
-					xmlAttributes(XmlAttrRange(s, bodyEnd, validate, Some(failed), rec), sep + 1, makeList(), makeList());
-				} else xmlAttributes(XmlAttrRange(s, bodyEnd, validate, None(), rec), sep + 1, makeList(), makeList());
+					Some(lookupTreeDef(rec.failedAttrs, attrEnd, makeSet()))
+				} else None();
+				range = XmlAttrRange(s, attrEnd, validate, failed, rec, emptyElement);
+				attrs = if (sep == bodyEnd) Some(makeList()) else xmlAttributes(range, sep + 1, makeList(), makeList());
 				maybeMap(attrs, \as -> {
 					a = list2array(as);
-					if (emptyElement) XmlEmptyElement(tag, a)
+					if (range.emptyElement) XmlEmptyElement(tag, a)
 					else if (processing) XmlProcessingEvent(tag, a)
 					else XmlElementStart(tag, a);
 				});
@@ -662,7 +674,7 @@ xmlBackSpaces(s : string, e : int, from : int) -> int {
 
 // The attributes of a tag are read from s up to end. With failed, the positions read by earlier
 // candidates that failed in this range: reading on from one fails, and a walk that fails adds its own.
-XmlAttrRange(s : string, end : int, validate : bool, failed : Maybe<Set<int>>, rec : XmlRecovery);
+XmlAttrRange(s : string, end : int, validate : bool, failed : Maybe<Set<int>>, rec : XmlRecovery, mutable emptyElement : bool);
 
 // The attributes in s[i, end), reversed onto acc. When validating, None for a name that is not valid.
 // read has the positions read so far, when failed is given.
@@ -671,8 +683,8 @@ xmlAttributes(r : XmlAttrRange, i : int, read : List<int>, acc : List<XmlAttribu
 	end = r.end;
 	if (i >= end) {
 		Some(acc);
-	} else if (isMarkupSpace(getCharCodeAt(s, i), r.rec.htmlTags)) {
-		// Whitespace to be eaten first
+	} else if (isMarkupSpace(getCharCodeAt(s, i), r.rec.htmlTags) || (r.rec.htmlTags && getCharCodeAt(s, i) == 0x2F)) {
+		// Outside values, HTML also treats '/' as a separator.
 		xmlAttributes(r, i + 1, read, acc);
 	} else if (eitherMap(r.failed, \f -> containsSet(f, i), false)) {
 		// An earlier candidate failed from here in the same range
@@ -681,27 +693,34 @@ xmlAttributes(r : XmlAttrRange, i : int, read : List<int>, acc : List<XmlAttribu
 		// The name runs to the first = or space
 		j = xmlNameStop(s, i, end, r.rec.htmlTags);
 		name = substring(s, i, j - i);
+		// In HTML, whitespace may surround '='. Look past it before deciding
+		// that a name is a boolean attribute; words in a value aren't names.
+		html = r.rec.htmlTags;
+		equals = if (html) htmlSkipTagSpace(s, j, end) else j;
 		read2 = if (isSome(r.failed)) Cons(i, read) else read;
 		if (r.validate && !isValidXmlName(name)) {
 			xmlAttributesFailed(r, read2);
-		} else if (j == end) {
+		} else if (equals == end) {
 			// "abc"
 			Some(Cons(XmlAttribute(name, ""), acc));
-		} else if (getCharCodeAt(s, j) != 0x3D || (j + 1 < end && isMarkupSpace(getCharCodeAt(s, j + 1), r.rec.htmlTags))) { // =
-			// "abcd rest=something" or "abc= rest=something"
-			xmlAttributes(r, j + 1 + b2i(getCharCodeAt(s, j) == 0x3D), read2, Cons(XmlAttribute(name, ""), acc));
+		} else if (getCharCodeAt(s, equals) != 0x3D) {
+			xmlAttributes(r, if (html) equals else j + 1, read2, Cons(XmlAttribute(name, ""), acc));
+		} else if (!html && equals + 1 < end && isXmlSpace(getCharCodeAt(s, equals + 1))) {
+			// The legacy XML reader treats "abc= rest" as two attributes.
+			xmlAttributes(r, equals + 2, read2, Cons(XmlAttribute(name, ""), acc));
 		} else {
 			// "abc=def something"
-			v = j + 1;
+			v = if (html) htmlSkipTagSpace(s, equals + 1, end) else equals + 1;
 			q = if (v < end) getCharCodeAt(s, v) else -1;
 			if (q == 0x22 || q == 0x27) { // " '
 				quote = fromCharCode(q);
-				endQuote = xmlEndQuote(s, v + 1, end, quote);
+				endQuote = if (html) strRangeIndexOf(s, quote, v + 1, end) else xmlEndQuote(s, v + 1, end, quote);
 				if (endQuote == -1) {
 					// Missing end quote, so we take the lot
 					Some(Cons(XmlAttribute(name, substring(s, v, end - v)), acc));
 				} else {
-					value = strReplace(substring(s, v + 1, endQuote - v - 1), "\\" + quote, quote) |> xmlUnescape;
+					text = substring(s, v + 1, endQuote - v - 1);
+					value = xmlUnescape(if (html) text else strReplace(text, "\\" + quote, quote));
 					xmlAttributes(r, endQuote + 1, read2, Cons(XmlAttribute(name, value), acc));
 				}
 			} else {
@@ -710,6 +729,7 @@ xmlAttributes(r : XmlAttrRange, i : int, read : List<int>, acc : List<XmlAttribu
 				value = substring(s, v, nextSpace - v);
 				if (nextSpace == end) {
 					// No more stuff, so we take the lot
+					if (html) r.emptyElement ::= false;
 					Some(Cons(XmlAttribute(name, value), acc));
 				} else {
 					xmlAttributes(r, nextSpace + 1, read2, Cons(XmlAttribute(name, value), acc));
@@ -717,6 +737,10 @@ xmlAttributes(r : XmlAttrRange, i : int, read : List<int>, acc : List<XmlAttribu
 			}
 		}
 	}
+}
+
+htmlSkipTagSpace(s : string, i : int, end : int) -> int {
+	if (i < end && isHtmlTagSpace(getCharCodeAt(s, i))) htmlSkipTagSpace(s, i + 1, end) else i
 }
 
 // The candidate fails: keep the positions it read, for the candidates after it in the same range
@@ -733,7 +757,10 @@ xmlAttributesFailed(r : XmlAttrRange, read : List<int>) -> Maybe<List<XmlAttribu
 
 // The first = or space in s[i, end), or end
 xmlNameStop(s : string, i : int, end : int, html : bool) -> int {
-	if (i < end && getCharCodeAt(s, i) != 0x3D && !isMarkupSpace(getCharCodeAt(s, i), html)) xmlNameStop(s, i + 1, end, html) else i;
+	if (i >= end) end else {
+		c = getCharCodeAt(s, i);
+		if (c == 0x3D || isMarkupSpace(c, html) || (html && c == 0x2F)) i else xmlNameStop(s, i + 1, end, html)
+	}
 }
 
 // The legacy XML reader keeps tabs in unquoted values. HTML uses all five tag spaces.
@@ -836,7 +863,7 @@ collectMarkupTokens(xml : string, strategy : [XmlParsingOption], htmlTags : bool
 				};
 				node = buildXmlTree(body, 0, keepComments, XmlBuildFrame(tag, attrs, makeList()), makeList(), true);
 				rlistPush(list, node.first);
-				close = findTagEnd(xml, b.end + 2, "");
+				close = findTagEnd(xml, b.end + 2, "", htmlTags);
 				resume := if (close == -1) strlen(xml) else close + 1
 			}
 		}
