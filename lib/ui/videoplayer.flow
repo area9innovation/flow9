@@ -31,7 +31,7 @@ export {
 	// loads picture, shows "loading..." and "not found" messages when appropriate
 	LoadingPicture : (path: string, onComplete: () -> void) -> Form;
 	ClosedCaption : (begin : int, end : int, text : string); // begin and end are in milliseconds
-	// Append the player's caption segments, splitting cues at inline WebVTT timestamps.
+	// Append caption segments. An inline split ends the previous segment one millisecond before the next starts.
 	parseWebVTTContent(content : string, ccsref : ref [ClosedCaption]) -> void;
 	// parsing ex.: <p begin="00:00:00.10" dur="00:00:01.08">Author's Tone</p>
 	// parsing ex.: <p begin="00:00:00.10" end="00:00:01.18">Author's Tone</p>
@@ -105,6 +105,10 @@ parseXmlCC(n, ccsref, fontSize, fontFamily, color, opacity, bgColor, bgOpacity, 
 }
 
 parseWebVTTContent(content : string, ccsref : ref [ClosedCaption]) -> void {
+	appendWebVTTCaptions(content, ccsref, \nextStart -> nextStart - 1);
+}
+
+appendWebVTTCaptions(content : string, ccsref : ref [ClosedCaption], inlineEnd : (int) -> int) -> void {
 	webvtt = parseWebVTT(content);
 	cueTS2ms = \ts -> round(1000.0 * cueTimestamp2double(ts));
 
@@ -118,7 +122,7 @@ parseWebVTTContent(content : string, ccsref : ref [ClosedCaption]) -> void {
 				textStart = extractStruct(t.style, dummyCueTimestamp) |> cueTS2ms;
 				if (textStart > lastCC.begin) {
 					Pair(
-						arrayPush(ccs, ClosedCaption(lastCC with end = textStart - 1)),
+						arrayPush(ccs, ClosedCaption(lastCC with end = inlineEnd(textStart))),
 						ClosedCaption(textStart, blockEnd, trim2(t.content, " \n\t"))
 					)
 				} else {
@@ -301,40 +305,23 @@ loadCaptionsFileExt(
 	textAlignB : DynamicBehaviour<Maybe<CommonAlignment>> = make(None());
 	isSupportedFormat = make(true);
 
-	findCurrentCC = \cpt -> {
-		ret = ref dummyCC;
-		index = for(0,
-			\i -> {
-				if (i >= length(^closedCaptions) || ^closedCaptions[i].begin > cpt)
-					false
-				else if (^closedCaptions[i].begin <= cpt && ^closedCaptions[i].end > cpt) {
-					ret := ^closedCaptions[i];
-					false;
-				} else
-					true;
-			},
-			\i -> i+1
-		);
-		^ret;
-	}
-
-	startSubs = \ -> subscribe2(curPlayedTime, \cpt -> {
-		total = trunc(cpt*1000.0);
-		if (getValue(currentCC) == dummyCC) {
-			if (length(^closedCaptions) > 0)
-				nextDistinct(currentCC, findCurrentCC(total));
-		} else {
-			if (total > (getValue(currentCC)).end || total < (getValue(currentCC)).begin) // next one or first one(after stop)
-				nextDistinct(currentCC, findCurrentCC(total));
+	startSubs = \ -> subscribe(curPlayedTime, \seconds -> {
+		// Compare in seconds: truncating 8.104 * 1000 yields 8103, and rounding would start a cue at 8.1039.
+		before = \ms -> seconds < i2d(ms) / 1000.0;
+		current = getValue(currentCC);
+		if (before(current.begin) || !before(current.end)) {
+			// In start-time order, the first unexpired caption is either active or still in the future.
+			candidate = findDef(^closedCaptions, \cc -> before(cc.end), dummyCC);
+			nextDistinct(currentCC, if (before(candidate.begin)) dummyCC else candidate);
 		}
 	});
 
 	Pair(if (captionsFile != "") {
 		httpRequest(addServerPathIfRelative(captionsFile), false, [], [],
 			\c -> if (isWebVTT(c)) {
-				parseWebVTTContent(c, closedCaptions);
+				// Playback uses [begin, end), including at an inline text change and at the final cue end.
+				appendWebVTTCaptions(c, closedCaptions, idfn);
 				startSubs();
-				nextDistinct(currentCC, findCurrentCC(trunc(getValue(curPlayedTime) * 1000.0)));
 				next(loadingError, false);
 			} else {
 				parsed = parseXml2(c);
@@ -344,7 +331,6 @@ loadCaptionsFileExt(
 						if (_tag == "tt" || _tag == "transcript") {
 							parseXmlCC(parsed, closedCaptions, fontSize, fontFamily, color, opacity, bgColor, bgOpacity, textAlignB);
 							startSubs();
-							nextDistinct(currentCC, findCurrentCC(trunc(getValue(curPlayedTime) * 1000.0)));
 							next(loadingError, false);
 						}
 						else {
