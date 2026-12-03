@@ -26,7 +26,7 @@ htmlTableLevel(tag : string) -> int {
 // Supply implied end tags before the XML parser's mismatched-end-tag recovery.
 // Each nested table has its own short path: table, optional section, row, cell.
 // All events other than table markup pass through this step unchanged.
-htmlTableImpliedEnds(emit : (XmlEvent) -> void) -> (XmlEvent) -> void {
+htmlTableImpliedEnds(emit : (XmlTreeToken) -> void) -> (XmlTreeToken) -> void {
 	tables : ref List<[string]> = ref makeList();
 	closeFrom = \path : [string], keep -> {
 		fori(0, length(path) - keep - 1, \i -> emit(XmlElementEnd(path[length(path) - 1 - i])));
@@ -80,37 +80,27 @@ htmlTableImpliedEnds(emit : (XmlEvent) -> void) -> (XmlEvent) -> void {
 // Inline wrappers (also those containing a nested table) keep their attributes.
 TableWrapperScope(boundaries : ref int, divs : ref List<Pair<int, int>>, spans : ref List<Pair<int, int>>);
 
-// The XML scanner tokenizes tag-shaped text in script/style and RCDATA too.
-// Pass that text unchanged. A template starts a separate scope: it can contain
-// a table of its own, but its rows and cells cannot close the surrounding ones.
-visitHtmlTableTokens(tokens : [XmlEvent], newScope : () -> (int, XmlEvent) -> void, passThrough : (XmlEvent) -> void) -> void {
-	rawTag = ref "";
+// A template can contain a table of its own; its rows and cells cannot close the surrounding ones.
+visitHtmlTableTokens(tokens : [XmlTreeToken], newScope : () -> (int, XmlTreeToken) -> void) -> void {
 	visit = ref newScope();
 	parents = ref makeList();
 	iteri(tokens, \i, event -> {
 		switch (event) {
-			XmlElementStart(name, __): if (^rawTag == "") {
-				tag = toLowerCase(name);
-				if (tag == "template") {
-					rlistPush(parents, ^visit);
-					visit := newScope()
-				} else if (contains(["script", "style", "textarea", "title"], tag)) rawTag := tag;
+			XmlElementStart(name, __): if (toLowerCase(name) == "template") {
+				rlistPush(parents, ^visit);
+				visit := newScope()
 			}
-			XmlElementEnd(name): {
-				tag = toLowerCase(name);
-				if (tag == ^rawTag) rawTag := ""
-				else if (^rawTag == "" && tag == "template") switch (^parents) {
-					Cons(parent, rest): { visit := parent; parents := rest }
-					EmptyList(): {};
-				}
+			XmlElementEnd(name): if (toLowerCase(name) == "template") switch (^parents) {
+				Cons(parent, rest): { visit := parent; parents := rest }
+				EmptyList(): {};
 			}
 			default: {};
 		}
-		if (^rawTag == "") ^visit(i, event) else passThrough(event)
+		^visit(i, event)
 	})
 }
 
-htmlMarkCrossingWrappers(skipped : ref Set<int>) -> (int, XmlEvent) -> void {
+htmlMarkCrossingWrappers(skipped : ref Set<int>) -> (int, XmlTreeToken) -> void {
 	scopes : ref List<TableWrapperScope> = ref makeList();
 	visit = \i, tag, start, empty -> {
 		if (tag == "table") {
@@ -144,7 +134,7 @@ htmlMarkCrossingWrappers(skipped : ref Set<int>) -> (int, XmlEvent) -> void {
 	}
 }
 
-htmlNormalizeTableTokens(tokens : [XmlEvent]) -> [XmlEvent] {
+htmlNormalizeTableTokens(tokens : [XmlTreeToken]) -> [XmlTreeToken] {
 	hasTable = exists(tokens, \e -> switch (e) {
 		XmlElementStart(name, __): toLowerCase(name) == "table";
 		default: false;
@@ -152,19 +142,39 @@ htmlNormalizeTableTokens(tokens : [XmlEvent]) -> [XmlEvent] {
 	if (!hasTable) tokens
 	else {
 		skipped = ref makeSet();
-		visitHtmlTableTokens(tokens, \ -> htmlMarkCrossingWrappers(skipped), nop1);
+		visitHtmlTableTokens(tokens, \ -> htmlMarkCrossingWrappers(skipped));
 		out = ref makeList();
 		append = \e -> rlistPush(out, e);
 		visitHtmlTableTokens(tokens, \ -> {
 			emit = htmlTableImpliedEnds(append);
 			\i, e -> if (!containsSet(^skipped, i)) emit(e)
-		}, append);
+		});
 		list2array(^out)
 	}
 }
 
+// Raw text and RCDATA end only at a matching HTML end tag, not at a '<' in
+// a comparison, a row snippet, or a longer name such as </stylesheet>.
+htmlRawEnd(source : string, from : int, tag : string) -> int {
+	l = strlen(source);
+	start = strRangeIndexOf(source, "</", from, l);
+	if (start == -1) l else {
+		end = start + 2 + strlen(tag);
+		if (end < l && toLowerCase(substring(source, start + 2, strlen(tag))) == tag
+			&& contains([">", "/", " ", "\t", "\n", "\x0c", "\x0d"], getCharAt(source, end))) start
+		else htmlRawEnd(source, start + 2, tag)
+	}
+}
+
 parseHtml2FormNodes(source : string, strategy : [XmlParsingOption]) -> [XmlNode] {
-	stripXmlComments(parseXml3WithEventFilter(source, strategy, htmlNormalizeTableTokens))
+	bodyEnd = \name, from -> {
+		tag = toLowerCase(name);
+		if (tag == "plaintext") Some(strlen(source))
+		else if (contains(["script", "style", "iframe", "xmp", "noembed", "noframes", "textarea", "title"], tag))
+			Some(htmlRawEnd(source, from, tag))
+		else None() // noscript fallback and template contents contain actual markup.
+	};
+	stripXmlComments(parseXml3WithMarkup(source, strategy, bodyEnd, htmlNormalizeTableTokens))
 }
 
 htmlCaptionBelow(attrs : [XmlAttribute]) -> bool {

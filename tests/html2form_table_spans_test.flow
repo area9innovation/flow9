@@ -6,7 +6,11 @@ inspectTable(rows : string, inspect : (Form, [[Form]]) -> ?) -> ? {
 }
 
 inspectTableWithSpecial(rows : string, special : [HTMLSpecial], inspect : (Form, [[Form]]) -> ?) -> ? {
-	f = html2form("<table>" + rows + "</table>", makeTree(), special);
+	inspectTableDocument("<table>" + rows + "</table>", special, inspect)
+}
+
+inspectTableDocument(html : string, special : [HTMLSpecial], inspect : (Form, [[Form]]) -> ?) -> ? {
+	f = html2form(html, makeTree(), special);
 	r = renderForm(f, const(WidthHeight(400.0, 100.0)), [], []);
 	grid = ref [];
 	FindForm(f, \form -> switch (form) {
@@ -78,16 +82,18 @@ checkTableReadingOrder() -> void {
 		\f, __ -> assertEquals(tableWords(f), ["A", "B", "Below"]));
 }
 
-checkEmbeddedTableMarkup() -> void {
+checkEmbeddedTableMarkup(space : string) -> void {
 	// A row template in a cell is not a row of the surrounding table. It must
 	// not close that cell or make its styled span look like a crossing wrapper.
 	row = "<tr><td></td></tr>";
-	iter(["<script type='text/html'><tr><td>Sample</td></tr></script>",
-		"<template><template>" + row + "</template>" + row + "</template>"], \embedded -> {
-		rows = "<tr><td><span style='font-weight:bold'>Left" + embedded + "</span></td>"
-			+ "<td>Right</td></tr><tr><td>Lower</td><td>End</td></tr>";
+	raw = map(["iframe", "xmp", "noembed", "noframes", "title", "textarea"], \tag -> "<" + tag + ">" + row + "</" + tag + ">");
+	iter(concat(raw, ["<script type='text/html'><tr><td>Sample</td></tr></script>",
+		"<template><template>" + row + "</template>" + row + "</template>"]), \embedded -> {
+		rows = "<tr>" + space + "<td><span style='font-weight:bold'>Left" + embedded + "</span></td>" + space
+			+ "<td>Right</td></tr>" + space + "<tr><td>Lower</td>" + space + "<td>End</td></tr>";
 		inspectTable(rows, \f, grid -> {
 			assertEquals(cellLabels(grid), [["Left", "Right"], ["Lower", "End"]]);
+			assertEquals(tableWords(f), ["Left", "Right", "Lower", "End"]);
 			bold = FindForm(f, \part -> switch (part) {
 				Text(s, style): trim(s) == "Left" && contains(style, FontFamily("RobotoMedium"));
 				default: false;
@@ -95,10 +101,38 @@ checkEmbeddedTableMarkup() -> void {
 			assert(isSome(bold), "Expected the style around the row template")
 		})
 	});
+}
+
+checkEmbeddedTableScopes() -> void {
 	// A table inside a template still gets its own implied ends.
 	implicit = "<template><table><tr><td>One<td>Two<tr><td>Three<td>Four</table></template>";
 	explicit = "<template><table><tr><td>One</td><td>Two</td></tr><tr><td>Three</td><td>Four</td></tr></table></template>";
-	assertEquals(parseHtml2FormNodes(implicit, []), parseXml3(explicit))
+	assertEquals(parseHtml2FormNodes(implicit, []), parseXml3(explicit));
+	// No scripting in this renderer: noscript fallback can hold an actual nested table.
+	assertEquals(parseHtml2FormNodes("<noscript>" + implicit + "</noscript>", []), parseXml3("<noscript>" + explicit + "</noscript>"));
+	// Custom handlers still see their parsed fallback children, even when a stray
+	// end tag in the raw body would otherwise close the surrounding row.
+	fallback = HTMLTagHandler("iframe", \__, node, __ -> {
+		assertEquals(getXmlChildren(node), [XmlElement("b", [], [XmlText("Hint")])]);
+		Text("Handled", [])
+	});
+	inspectTableWithSpecial("<tr><td><iframe></tr><b>Hint</b></iframe></td><td>Right</td></tr>", [fallback],
+		\__, grid -> assertEquals(cellLabels(grid), [["Handled", "Right"]]));
+	assertEquals(parseHtml2FormNodes("<style>p</notstyle>q", []), [XmlElement("style", [], [XmlText("p"), XmlText("q")])]);
+	assertEquals(parseHtml2FormNodes("<plaintext>A</plaintext>B", []), [XmlElement("plaintext", [], [XmlText("A"), XmlText("B")])])
+}
+
+checkRawTextBeforeTable(space : string) -> void {
+	// The '<' in CSS is text. Starting an XML tag scan there would consume </style>.
+	// A longer end-tag name in the body and a quoted end tag in an attribute are not closers.
+	css = "<STYLE title='</style>'>/* </stylesheet> */ @media (width < 40em) { .n { color: navy; } }</sTyLe\t>";
+	rows = "<tr><td>A</td><td>B</td><tr><td>C</td><td>D</td></tr>";
+	doc = "<html><head>" + css + "</head><body><table>" + strReplace(rows, "><", ">" + space + "<") + "</table></body></html>";
+	inspectTableDocument(doc, [], \f, grid -> {
+		assertEquals(tableWords(f), ["A", "B", "C", "D"]);
+		assertEquals(cellLabels(grid), [["A", "B"], ["C", "D"]]);
+		assertEquals(html2formGetWordCount(doc), 4)
+	})
 }
 
 checkTableCaption(space : string) -> void {
@@ -159,7 +193,7 @@ constructedCells(rows : string) -> Pair<int, bool> {
 main() {
 	checkOptionalTableTags();
 	checkTableReadingOrder();
-	checkEmbeddedTableMarkup();
+	checkEmbeddedTableScopes();
 	countWithCaption = \caption -> html2formGetWordCount("<table>" + caption + "<tr><td>London</td></tr></table>");
 	assertEquals(countWithCaption("<caption>January rainfall</caption>"), 3);
 	assertEquals(countWithCaption("<caption></caption>"), 1);
@@ -173,6 +207,8 @@ main() {
 	first = "<tr><th colspan=\"1000\"><testcell>A</testcell></th></tr>";
 	row = "<tr><td><testcell>B</testcell></td></tr>";
 	iter(["", "\n  "], \space -> {
+		checkEmbeddedTableMarkup(space);
+		checkRawTextBeforeTable(space);
 		checkTableCaption(space);
 		checkTableRowGroups(space);
 		assertEquals(constructedCells("<tbody>" + space + first + space + strRepeat(row + space, 33) + "</tbody>"), Pair(34, true));
