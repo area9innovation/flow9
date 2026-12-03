@@ -52,6 +52,7 @@ Here is an example:
 | `CssBorderFromValue()` (the `defCssStyle` default) | Keep it if `.border` is empty; otherwise replace it. |
 | `CssBorderReplace()` | Replace it, even with `[]`. The parser uses this for full `border` declarations, including `border:inherit`, which resets the border in this model. |
 | `CssBorderColorOnly()` | Apply the `border-color` stroke and keep the earlier width. |
+| `CssBorderCurrentColor(mode, source)` | Use the wrapped merge mode and resolve `currentColor` against the merged `.color` (black when unspecified). The parser keeps the original border term so a later foreground change also updates gradient stops. |
 
 Positional `CssStyle` constructors now take **34 arguments**: the original 33 in the
 same order, followed by `borderMode : CssBorderMode` after `isDirectionRTL`. Append
@@ -65,6 +66,16 @@ a parsed style preserves its mode. To **replace** the whole border on a parsed s
 Merging `replacement` over a 5px border gives a blue stroke at the default width of 1px.
 Use `border=[]` with the same mode to clear it.
 
+For SVG paint, use `cssStyleFill(style)`: `Some(0)` paints black, any other
+`Some(rgb)` paints that color, and `None()` has no fill color. The positional
+`.fill : int` field and its legacy manual default remain unchanged. Parsed
+styles retain the explicit zero-valued fill, `none` or `currentColor` in
+`.svgExtra` so it survives the cascade. Invalid declarations leave the previous
+paint intact. To replace a bound fill manually, remove the `"fill"` key from
+`.svgExtra` when setting a nonzero `.fill`, or set the key to `CssInt(0)` for
+explicit black. Exhaustive switches on `CssBorderMode` should handle the
+`CssBorderCurrentColor(mode, source)` case.
+
 ### Reading raw CSS terms
 
 Clients of the CSS PEG (`pegOps4Css`) that switch exhaustively over `CssTerm` must
@@ -73,7 +84,9 @@ is the attached suffix with its original spelling. For example, the `1rem` in
 `border:1rem solid blue` is now `CssDimension(CssInt(1), "rem")` rather than two
 terms, `CssInt(1)` and `CssName("rem")`. Attached `px`, `pt` and `em` still use
 `CssPx`, `CssPt` and `CssEm`; the numeric grammar for other properties is unchanged.
-`CssHexInt(s : string)` keeps its constructor, but hash tokens retain their `#`:
+The `fill` and `color` properties validate `rgb()` channels with the same RGB
+grammar as border gradients before building their ordinary `CssStruct`/`CssList`
+terms. `CssHexInt(s : string)` keeps its constructor, but hash tokens retain their `#`:
 `#0aBC` gives `CssHexInt("#0aBC")`, while `0x0aBC` gives `CssHexInt("0aBC")`.
 
 <h2 id=list_of_supported_properties>List of currently supported css properties</h2>

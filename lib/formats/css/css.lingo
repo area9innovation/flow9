@@ -48,16 +48,23 @@ pseudo = pseudo_colon ws rulename:n '(' ws rulename?:a ')' ws { CssFunction(:n, 
 
 declarations = '{' ws declaration:d (';' ws declaration)*:ds (';' ws)? '}' ws { consArray(:d, :ds) }
 	| '{' ws '}' ws;
-declaration = borderProperty ws borderDeclaration:t { CssDeclaration("border", :t) }
-	| otherDeclaration;
+declaration = parsedDeclaration
+	| borderProperty ws discardedDeclaration:t { CssDeclaration("border", :t) }
+	| paintProperty:p discardedDeclaration:t { CssDeclaration(:p, :t) };
+// Commit only when the whole specialized value parses. Do not reinterpret a
+// bad RGB as a generic function, or use discarded text as evidence of a quote boundary.
+parsedDeclaration = borderProperty ws borderTerm:t importantConst* ws borderEnd { CssDeclaration("border", :t) }
+	| paintProperty:p paintTerm:t importantConst* ws borderEnd { CssDeclaration(:p, :t) }
+	| !paintProperty otherDeclaration;
 // A media feature ends at ')' rather than at a declaration delimiter.
 mediaDeclaration = borderProperty ws borderTerm importantConst* | otherDeclaration;
 otherDeclaration = !borderProperty name:n ':' ws term:t importantConst* { CssDeclaration(:n, :t) };
 borderProperty = 'border' ws ':';
-// Commit only when the whole value parses. Otherwise discard the declaration,
-// never retry it with the generic function grammar (which permits stray quotes).
-borderDeclaration = borderTerm:t importantConst* ws borderEnd { :t }
-	| discardedBorderToken* borderEnd { CssList(array()) };
+// For scalar paints the separators and quote boundaries must be checked before
+// the generic term grammar discards them (e.g. rgb(0%,0,0) is not black).
+paintProperty = ('fill' | 'color')$p ws ':' ws { $p };
+paintTerm = rgbFunction | !(rgbName ws '(') term:t { :t };
+discardedDeclaration = discardedBorderToken* borderEnd { CssList(array()) };
 borderEnd = !(!(';' | '}'));
 
 importantConst = '!important';
@@ -111,9 +118,10 @@ borderValueList = borderValue:n (',' ws borderValue)+:ns { CssList(consArray(:n,
 	| borderValue:n (ws borderValue)+:ns { CssList(consArray(:n, :ns)) }
 	| borderValue;
 borderValue! = borderGradient
-	| rgbName$n rgbArgs:args { CssStruct($n, :args) }
+	| rgbFunction
 	| !(rgbName ws '(' | borderGradientStart) aterm:t { :t };
 rgbName = ('r'|'R') ('g'|'G') ('b'|'B');
+rgbFunction = rgbName$n rgbArgs:args { CssStruct($n, :args) };
 // Check the legacy comma syntax before it and the modern space syntax become
 // the same CssList. A space before '(' or invalid channels invalidate the stop.
 rgbArgs = '(' ws rgbChannelList:c ws ')' ws { array(:c) }
@@ -168,7 +176,7 @@ laterSingleQuote = borderBoundary (!singleInToken borderValueToken)* singleInTok
 borderBoundary = borderGroupEnd | ',' !(!(ws borderValue borderTail)) | !(!((comment | linecomment) borderTail))
 	| declarationBoundary;
 declarationBoundary = (';' | '{') nextDeclaration | rulesetBoundary;
-nextDeclaration = !(!(ws (declaration (';' | '}') | '}')));
+nextDeclaration = !(!(ws (parsedDeclaration (';' | '}') | '}')));
 // Don't borrow the rule's closing brace for an unterminated value. Only its
 // neighbor's header is relevant; its declarations need not parse for this one to end.
 rulesetBoundary = '}' !(!(ws ('}' ws)* nextRuleset));

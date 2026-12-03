@@ -57,18 +57,20 @@ attributes2GraphicsStyle(atts : [XmlAttribute], tint : Maybe<SvgTint>, ss : Styl
 
 	css_style = eitherFn( find(atts, \a -> a.key == "class"), \class -> lookupTree(ss.styles, "." + class.value), \ -> None() );
 	gs_css_style = ref [];
+	none_fill = ref false;
 
 	eitherFn(css_style, \s -> {
-		if (defCssStyle.fill != s.style.fill) refArrayPush(gs_css_style, Fill(s.style.fill));
-		if (defCssStyle.stroke != s.style.stroke) refArrayPush(gs_css_style, Stroke(s.style.stroke));
+		eitherFn(cssStyleFill(s.style), \rgb -> refArrayPush(gs_css_style, Fill(tintOrColor(rgb))),
+			\-> { none_fill := lookupTree(s.style.svgExtra, "fill") == Some(CssName("none")); });
+		if (defCssStyle.stroke != s.style.stroke) refArrayPush(gs_css_style, Stroke(tintOrColor(s.style.stroke)));
 		if (defCssStyle.strokeWidth != s.style.strokeWidth) refArrayPush(gs_css_style, StrokeWidth(s.style.strokeWidth));
 	}, nop );
 
-	none_fill = ref false;
 	r : [GraphicsStyle] = filtermap(atts, \a -> {
 		k = a.key; v = a.value;
 		if (k == "fill") {
-			if (v == "none") {  none_fill := true; None() } else Some( Fill( tintOrColor(svgColor2Int(v)) ) ) 
+			none_fill := toLowerCaseAscii(v) == "none";
+			if (^none_fill) None() else Some(Fill(tintOrColor(svgColor2Int(v))))
 		} else if (k == "stroke") {
 			if (v == "none") None() else Some( Stroke( tintOrColor(svgColor2Int(v)) ) )
 		} else if (k == "fill-opacity") {
@@ -121,7 +123,8 @@ fetchStylesheet(node : XmlNode) -> Stylesheet {
 				css = xmlUnescape( xml2text(node) );
 				parseCss(css);
 			} else {
-				fold( childs, emptyStylesheet, \acc : Stylesheet, c : XmlNode -> Stylesheet( mergeTree(acc.styles, fetchStylesheet(c).styles ) ) );
+				fold(childs, emptyStylesheet, \acc, c -> Stylesheet(mergeTreeCustom(acc.styles, fetchStylesheet(c).styles,
+					\__, later, earlier -> StyleWithSelectors(later with style=mergeCssStyle(earlier.style, later.style)))));
 			}
 		}
 		default: emptyStylesheet;
@@ -133,16 +136,17 @@ svgNode2Form(node : XmlNode, style : [SvgStyle]) -> Form {
 	doSvgNode2Form(node, style, ss);
 }
 
-svgGlobalCache : ref Tree<string, Form> = ref makeTree();
+svgGlobalCache : ref Tree<Pair<string, [SvgStyle]>, Form> = ref makeTree();
 
 svgString2Form(s : string, style : [SvgStyle]) -> Form {
 	//t0 = timestamp();
 
-	cached = lookupTree(^svgGlobalCache, s);
+	key = Pair(s, style);
+	cached = lookupTree(^svgGlobalCache, key);
 	switch (cached) {
 		None(): {
 			r = svgNode2Form(parseXml2(s), style);
-			svgGlobalCache := setTree(^svgGlobalCache, s, r);
+			svgGlobalCache := setTree(^svgGlobalCache, key, r);
 			//println( toString(timestamp() - t0) +  " ms" );
 
 			r

@@ -1,0 +1,88 @@
+import formats/svg/svg;
+import form/graphics2html;
+import render;
+
+paintCircle(css : string, attrs : string) -> Graphics {
+	paintCircleWithStyle(css, attrs, []);
+}
+
+paintCircleWithStyle(css : string, attrs : string, style : [SvgStyle]) -> Graphics {
+	form = svgString2Form("<svg>" + css + "<circle cx=\"26\" cy=\"26\" r=\"16\" " + attrs + "/></svg>", style);
+	switch (form) {
+		Group(layers): extractStruct(layers, Graphics([], []));
+		default: Graphics([], []);
+	}
+}
+
+paintRule(css : string) -> CssStyle {
+	lookupTreeDef(parseCss(css).styles, "p", StyleWithSelectors(defCssStyle, makeTree())).style;
+}
+
+checkPaint(renderEqual : (Graphics, Graphics) -> bool) -> void {
+	failures = ref 0;
+	check = \label, actual : Graphics, expected : Graphics -> {
+		sameSvg = graphics2svg(actual.path, actual.style) == graphics2svg(expected.path, expected.style);
+		samePixels = renderEqual(actual, expected);
+		if (expected.path == [] || !sameSvg || !samePixels) {
+			println("Wrong paint: " + label + ": " + toString(actual.style) + ", expected " + toString(expected.style));
+			failures := ^failures + 1;
+		}
+	};
+	stroke = "stroke=\"red\" stroke-width=\"3\"";
+	reference = \fill -> paintCircle("", stroke + " fill=\"" + fill + "\"");
+	styled = \css -> paintCircle("<style>" + css + "</style>", "class=\"ink\"");
+	base = ".ink{stroke:red;stroke-width:3px;fill:gold}";
+	iter(["#000f", "#000000ff", "#0000", "BLACK", "0", "rgb(0,0,0)", "\"#000f\""], \color -> {
+		check(color, styled(".ink{stroke:red;stroke-width:3px;fill:" + color + "}"), reference("#000f"));
+		check("over gold: " + color, styled(base + ".ink{fill:" + color + "}"), reference("#000f"));
+	});
+	iter(["#000g", "#", "\"#00\"", "not-a-color", "rgb(oops,0,0)", "rgb(0,0)", "RGB(0%,0,0)", "rgb(0,0,0')", "0px"], \bad -> {
+		check("invalid: " + bad, styled(".ink{stroke:red;stroke-width:3px;fill:" + bad + "}"), reference("none"));
+		check("invalid over gold: " + bad, styled(base + ".ink{fill:" + bad + "}"), reference("gold"));
+	});
+	check("omitted fill", styled(".ink{stroke:red;stroke-width:3px}"), reference("none"));
+	check("none over black", styled(base + ".ink{fill:#000f;fill:none}"), reference("none"));
+	check("black over none", styled(base + ".ink{fill:none;fill:#000f}"), reference("black"));
+	check("fill foreground", styled(base + ".ink{fill:currentColor}.ink{color:teal}"), reference("teal"));
+	check("no default fill for none", styled(".ink{fill:none}"), paintCircle("", "fill=\"none\""));
+	check("fill across style elements", paintCircle("<style>" + base + "</style><style>.ink{fill:#000f}</style>", "class=\"ink\""), reference("black"));
+	check("class paint with no presentation fill", paintCircle("<style>.ink{fill:#000f;stroke:red;stroke-width:3px}</style>", "class=\"ink\" fill=\"none\""), reference("black"));
+	ink = "<style>.ink{fill:#000f;stroke:red;stroke-width:3px}</style>";
+	check("untinted", paintCircle(ink, "class=\"ink\""), reference("black"));
+	check("tint the same SVG", paintCircleWithStyle(ink, "class=\"ink\"", [SvgTint(0x008080)]),
+		paintCircle("", "fill=\"teal\" stroke=\"teal\" stroke-width=\"3\""));
+	check("original after tint", paintCircle(ink, "class=\"ink\""), reference("black"));
+
+	path = [GRect(10.0, 10.0, 32.0, 22.0)];
+	checkBorder = \label, style : CssStyle, expected -> check(label, Graphics(path,style.border), Graphics(path,expected));
+	red = 0xff0000;
+	blue = 0x0000ff;
+	iter(["currentColor", "CURRENTCOLOR", "cUrReNtCoLoR"], \keyword -> {
+		border = "border:5px solid " + keyword;
+		checkBorder("default " + keyword, paintRule("p{" + border + "}"), [Stroke(0),StrokeWidth(5.0)]);
+		checkBorder("prior gold " + keyword, paintRule("p{color:black;border:3px solid gold}p{" + border + "}"), [Stroke(0),StrokeWidth(5.0)]);
+		checkBorder("later color " + keyword, paintRule("p{" + border + ";color:red}"), [Stroke(red),StrokeWidth(5.0)]);
+		checkBorder("longhand over gradient", paintRule("p{color:blue;border:7px linear-gradient(45deg,red,green)}p{border-color:" + keyword + "}"), [Stroke(blue),StrokeWidth(7.0)]);
+		checkBorder("explicit paint ends binding", paintRule("p{" + border + ";border-color:red}p{color:blue}"), [Stroke(red),StrokeWidth(5.0)]);
+		inherited = mergeCssStyle(paintRule("p{color:blue}"), paintRule("p{color:inherit;" + border + "}"));
+		checkBorder("independent merge", inherited, [Stroke(blue),StrokeWidth(5.0)]);
+		checkBorder("changed foreground", mergeCssStyle(inherited, paintRule("p{color:red}")), [Stroke(red),StrokeWidth(5.0)]);
+	});
+	gradient = paintRule("p{border:7px linear-gradient(45deg,currentColor,#000f,currentColor)}p{color:blue}");
+	checkBorder("foreground stops", gradient, [StrokeLineGradient(315.0,[GradientPoint(blue,1.0,0.0),GradientPoint(0,1.0,0.5),GradientPoint(blue,1.0,1.0)]),StrokeWidth(7.0)]);
+	if (^failures != 0) println(i2s(^failures) + " CSS paint checks failed") else println("CSS paints: all checks passed");
+	quit(if (^failures == 0) 0 else 1);
+}
+
+main() {
+	if (qt && !cgi) {
+		clip = makeClip(); addChild(getStage(), clip);
+		timer(100, \-> {
+			pixels = \g : Graphics -> { renderGraphics(clip, g.path, g.style); getSnapshotBox(0,0,64,64); };
+			if (pixels(paintCircle("", "fill=\"black\" stroke=\"red\"")) == pixels(paintCircle("", "fill=\"none\" stroke=\"red\""))) {
+				println("Indistinguishable Qt fill controls"); quit(1);
+			}
+			checkPaint(\a,b -> pixels(a) == pixels(b));
+		});
+	} else checkPaint(\__,__ -> true);
+}
