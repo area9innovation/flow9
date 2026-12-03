@@ -54,6 +54,14 @@ Here is an example:
 | `CssBorderColorOnly()` | Apply the `border-color` stroke and keep the earlier width. |
 | `CssBorderCurrentColor(mode, source)` | Use the wrapped merge mode and resolve `currentColor` against the merged `.color` (black when unspecified). The parser keeps the original border term so a later foreground change also updates gradient stops. |
 
+`border:5px solid transparent` keeps the 5px width without emitting a stroke;
+an explicit `0px` width also stays zero when the color changes.
+`border-color:transparent` removes the existing solid or gradient paint while
+retaining the width and any independent stroke opacity. A later color can then
+paint at that width. An independently parsed transparent longhand records its
+color under the `"border-color"` key in `.svgExtra` so `mergeCssStyle` can apply it;
+an ordinary empty border still means unspecified under `CssBorderFromValue()`.
+
 Positional `CssStyle` constructors now take **34 arguments**: the original 33 in the
 same order, followed by `borderMode : CssBorderMode` after `isDirectionRTL`. Append
 `CssBorderFromValue()` to preserve the previous behavior for manually constructed styles.

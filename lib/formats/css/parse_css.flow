@@ -201,7 +201,7 @@ addCssDeclaration2style(
 		st = toLowerCase(cssTerm2string(d.expr, ""));
 		if (st == "transparent") {
 			CssStyle(style with opacity=0.0);
-		} else eitherMap(cssPaintColor(d.expr, true), \rgb -> if (rgb == defCssStyle.color) style else CssStyle(style with color=rgb), style);
+		} else eitherMap(cssScalarPaintColor(d.expr), \rgb -> if (rgb == defCssStyle.color) style else CssStyle(style with color=rgb), style);
 	} else if (prop == "stroke") { // stroke is SVG CSS
 		col = cssTerm2color(d.expr, -1);
 		if (col != -1) {
@@ -221,7 +221,7 @@ addCssDeclaration2style(
 			CssStyle(style with fill=defCssStyle.fill, svgExtra=setTree(style.svgExtra, "fill", CssName("none")));
 		} else if (isCssName(d.expr, "currentcolor")) {
 			CssStyle(style with fill=cssForeground(style.color), svgExtra=setTree(style.svgExtra, "fill", CssName("currentcolor")));
-		} else eitherMap(cssPaintColor(d.expr, true), \rgb -> {
+		} else eitherMap(cssScalarPaintColor(d.expr), \rgb -> {
 			// Legacy positional styles use zero for omitted fill. Retain the
 			// declaration when an explicit color has that same numeric value.
 			if (rgb == -1) style else {
@@ -317,9 +317,11 @@ addCssDeclaration2style(
 		bound = bindCssCurrentColor(d.expr, style.color);
 		mode = \behavior -> if (bound == d.expr) behavior else CssBorderCurrentColor(behavior, d.expr);
 		if (prop == "border") {
-			eitherMap(cssTerm2Border(bound, addWarning), \border -> CssStyle(style with border=border, borderMode=mode(CssBorderReplace())), style);
+			eitherMap(cssTerm2Border(bound, addWarning), \border -> CssStyle(style with border=border, borderMode=mode(CssBorderReplace()),
+				svgExtra=markTransparentOverride(style.svgExtra, false)), style);
 		} else {
-			eitherMap(cssBorderTermColor(bound, None()), \rgb -> overlayCssBorderColor(style, [Stroke(rgb)], mode(CssBorderColorOnly())), style);
+			eitherMap(cssBorderTermColor(bound, None()), \paint ->
+				overlayCssBorderColor(style, solidBorderStroke(paint), mode(CssBorderColorOnly()), paint.alpha == 0.0), style);
 		}
 	} else if (prop == "border-radius") {
 		br = cssTerm2BorderRadius(d.expr, emptyBorderRadius, addWarning);
@@ -518,30 +520,43 @@ bindCssCurrentColor(term : CssTerm, foreground : int) -> CssTerm {
 	}
 }
 
-cssBorderTermColor(term : CssTerm, current : Maybe<int>) -> Maybe<int> {
+// Keep a valid transparent color distinct from both a failed lookup and every
+// signed RGB value accepted by the numeric extension.
+CssBorderPaint(rgb : int, alpha : double);
+opaqueBorderPaint(rgb : int) -> CssBorderPaint { CssBorderPaint(rgb, 1.0); }
+
+solidBorderStroke(paint : CssBorderPaint) -> [GraphicsStyle] {
+	if (paint.alpha == 0.0) [] else [Stroke(paint.rgb)];
+}
+
+cssBorderTermColor(term : CssTerm, current : Maybe<CssBorderPaint>) -> Maybe<CssBorderPaint> {
 	switch (term : CssTerm) {
-		CssString(s): if (startsWith(s, "#")) cssBorderTermColor(CssHexInt(s), current) else svgName2colorM(s);
-		CssName(s): if (contains(["thin", "medium", "thick"], toLowerCaseAscii(s))) current else svgName2colorM(s);
+		CssString(s): if (startsWith(s, "#")) cssBorderTermColor(CssHexInt(s), current) else maybeMap(svgName2colorM(s), opaqueBorderPaint);
+		CssName(s): {
+			name = toLowerCaseAscii(s);
+			if (name == "transparent") Some(CssBorderPaint(0, 0.0))
+			else if (contains(["thin", "medium", "thick"], name)) current else maybeMap(svgName2colorM(s), opaqueBorderPaint);
+		}
 		CssDimension(__, unit): if (contains(cssUnscaledBorderUnits, toLowerCaseAscii(unit))) current else None();
 		CssHexInt(s): {
 			// Hash colors produce RGB or the fallback. Numeric 0x values may legitimately be negative.
 			color = cssTerm2color(term, -1);
-			if (startsWith(s, "#") && color == -1) None() else Some(color);
+			if (startsWith(s, "#") && color == -1) None() else Some(opaqueBorderPaint(color));
 		}
 		CssDouble(__): cssBorderNumericColor(term);
-		CssInt(v): Some(v);
+		CssInt(v): Some(opaqueBorderPaint(v));
 		// A quoted operand from the PEG action can be a raw string rather than a numeric term.
 		CssNegate(v): if (isSameStructType(v, v) && isCssBorderNumber(v)) cssBorderNumericColor(term) else None();
-		CssPercentage(__): maybeMap(current, \rgb -> cssTerm2color(term, rgb));
+		CssPercentage(__): maybeMap(current, \paint -> CssBorderPaint(paint with rgb=cssTerm2color(term, paint.rgb)));
 		default: current;
 	}
 }
 
-cssBorderNumericColor(term : CssTerm) -> Maybe<int> {
+cssBorderNumericColor(term : CssTerm) -> Maybe<CssBorderPaint> {
 	// The numeric extension accepts every signed int. If the conversion returns its
 	// fallback, retry with a different one to distinguish an explicit black from failure.
 	color = cssTerm2color(term, 0);
-	if (color != 0 || cssTerm2color(term, 1) == 0) Some(color) else None();
+	if (color != 0 || cssTerm2color(term, 1) == 0) Some(opaqueBorderPaint(color)) else None();
 }
 
 isCssBorderNumber(term : CssTerm) -> bool {
@@ -566,44 +581,31 @@ cssTerm2Border(
 ) -> Maybe<[GraphicsStyle]> {
 	getGraphicsStyleFromCssTerms = \terms -> {
 		getWidthFromCss = \-> {
-			width = fold(terms, 0.0, \acc, t -> {
+			fold(terms, [], \acc : [GraphicsStyle], t -> {
 				switch (t : CssTerm) {
-					CssPt(value): {
-						cssTerm2double(value, acc);
-					}
-					CssPx(value): {
-						cssTerm2double(value, acc);
-					}
-					CssEm(value): {
-						cssTerm2double(t, acc);
-					}
-					default: {
-						acc;
-					}
+					CssPt(value): [StrokeWidth(cssTerm2double(value, 0.0))];
+					CssPx(value): [StrokeWidth(cssTerm2double(value, 0.0))];
+					CssEm(__): [StrokeWidth(cssTerm2double(t, 0.0))];
+					default: acc;
 				}
 			});
-			if (width != 0.0) {
-				[StrokeWidth(width)]
-			} else {
-				[];
-			}
 		};
-		color = fold(terms, Some(0), \accColor : Maybe<int>, part -> {
+		color = fold(terms, Some(opaqueBorderPaint(0)), \accColor : Maybe<CssBorderPaint>, part -> {
 			if (isNone(accColor)) accColor else cssBorderTermColor(part, accColor)
 		});
-		maybeBind(color, \rgb -> {
-			stroke = foldUntil2(terms, [], \acc : [GraphicsStyle], t -> {
+		maybeBind(color, \paint -> {
+			stroke = foldUntil2(terms, None(), \acc : Maybe<[GraphicsStyle]>, t -> {
 				switch (t : CssTerm) {
-					CssSolid(): Pair(false, [Stroke(rgb)]);
+					CssSolid(): Pair(false, Some(solidBorderStroke(paint)));
 					CssLinearGradient(rotation, colors): {
 						gradient = CssLinearGradient2GraphicsStyle(CssLinearGradient(rotation, colors), true, []);
 						// A failed gradient invalidates the shorthand, even if a solid term follows.
-						Pair(gradient == [], gradient);
+						Pair(gradient == [], if (gradient == []) None() else Some(gradient));
 					}
 					default: Pair(false, acc);
 				}
 			});
-			if (stroke == []) None() else Some(concat(stroke, getWidthFromCss()));
+			maybeMap(stroke, \gs -> concat(gs, getWidthFromCss()));
 		});
 	};
 
@@ -681,7 +683,11 @@ cssGradientRgbChannel(t : CssTerm) -> Maybe<int> {
 	}
 }
 
-cssPaintColor(t : CssTerm, allowAlpha : bool) -> Maybe<int> {
+cssScalarPaintColor(t : CssTerm) -> Maybe<int> {
+	maybeBind(cssPaintColor(t, true), \paint -> if (paint.alpha == 0.0) None() else Some(paint.rgb));
+}
+
+cssPaintColor(t : CssTerm, allowAlpha : bool) -> Maybe<CssBorderPaint> {
 	switch (t : CssTerm) {
 		CssStruct(name, args): {
 			if (toLowerCaseAscii(name) != "rgb" || length(args) != 1) None() else switch (args[0] : CssTerm) {
@@ -689,7 +695,7 @@ cssPaintColor(t : CssTerm, allowAlpha : bool) -> Maybe<int> {
 					// Scalar paint is RGB-only: the grammar validated the alpha, so
 					// drop it without changing either the RGB bytes or style opacity.
 					rgb = if (allowAlpha && length(channels) == 4) take(channels, 3) else channels;
-					if (length(rgb) != 3) None() else maybeMap(mapM(rgb, cssGradientRgbChannel), \bytes -> rgb2int(RGB(bytes[0], bytes[1], bytes[2])));
+					if (length(rgb) != 3) None() else maybeMap(mapM(rgb, cssGradientRgbChannel), \bytes -> opaqueBorderPaint(rgb2int(RGB(bytes[0], bytes[1], bytes[2]))));
 				}
 				default: None();
 			}
@@ -716,11 +722,14 @@ CssLinearGradient2GraphicsStyle(c : CssLinearGradient, isStroke : bool, def : [G
 		CssList(terms): {
 			// Border shorthands are atomic. Background gradients historically skip unknown stops.
 			rawColors = if (isStroke) either(mapM(terms, \t -> cssPaintColor(t, false)), [])
-				else filter(map(terms, \t -> cssTerm2color(t, -1)), \rgb -> rgb != -1);
+				else filtermap(terms, \t -> {
+					rgb = cssTerm2color(t, -1);
+					if (rgb == -1) None() else Some(opaqueBorderPaint(rgb));
+				});
 			if (length(rawColors) > 1) {
 				eachColorPercent = 1.0 / i2d(length(rawColors) - 1);
 				points = foldi(rawColors, [], \idx, acc, color -> {
-					arrayPush(acc, GradientPoint(color, 1.0, eachColorPercent * i2d(idx)));
+					arrayPush(acc, GradientPoint(color.rgb, color.alpha, eachColorPercent * i2d(idx)));
 				});
 				if (isStroke) {
 					[StrokeLineGradient(rotation, points)];
@@ -886,7 +895,27 @@ parseCssBackground(cssTerms : [CssTerm], cssStyle : CssStyle) -> CssStyle {
 }
 
 isUnspecifiedCssBorder(style : CssStyle) -> bool {
-	style.border == [] && cssBorderBehavior(style.borderMode) != CssBorderReplace();
+	style.border == [] && cssBorderBehavior(style.borderMode) != CssBorderReplace() && !isTransparentOverride(style);
+}
+
+// Like explicit black SVG fill, an empty color-only overlay needs presence
+// information. A manually emptied ordinary overlay still means unspecified.
+isTransparentOverride(style : CssStyle) -> bool {
+	style.borderMode == CssBorderColorOnly() && lookupTree(style.svgExtra, "border-color") == Some(CssName("transparent"))
+		&& !hasCssStrokePaint(style.border);
+}
+
+hasCssStrokePaint(border : [GraphicsStyle]) -> bool {
+	containsStruct(border, Stroke(0)) || containsStruct(border, StrokeLineGradient(0.0, []));
+}
+
+withoutCssStrokePaint(border : [GraphicsStyle]) -> [GraphicsStyle] {
+	removeAllStructs(removeAllStructs(border, Stroke(0)), StrokeLineGradient(0.0, []));
+}
+
+markTransparentOverride(extra : Tree<string, CssTerm>, active : bool) -> Tree<string, CssTerm> {
+	if (active) setTree(extra, "border-color", CssName("transparent"))
+	else if (lookupTree(extra, "border-color") == Some(CssName("transparent"))) removeFromTree(extra, "border-color") else extra;
 }
 
 cssBorderBehavior(mode : CssBorderMode) -> CssBorderMode {
@@ -896,9 +925,19 @@ cssBorderBehavior(mode : CssBorderMode) -> CssBorderMode {
 	}
 }
 
-overlayCssBorderColor(style : CssStyle, color : [GraphicsStyle], paintMode : CssBorderMode) -> CssStyle {
-	if (isUnspecifiedCssBorder(style) || cssBorderBehavior(style.borderMode) == CssBorderColorOnly()) {
-		CssStyle(style with border=color, borderMode=paintMode);
+overlayCssBorderColor(style : CssStyle, color : [GraphicsStyle], paintMode : CssBorderMode, transparent : bool) -> CssStyle {
+	unspecified = isUnspecifiedCssBorder(style);
+	if (unspecified || cssBorderBehavior(style.borderMode) == CssBorderColorOnly()) {
+		// Compose color-only styles before a width is known. Keep independent
+		// graphics modifiers on either side of the active paint.
+		replacesPaint = transparent || hasCssStrokePaint(color);
+		border = if (replacesPaint) withoutCssStrokePaint(style.border) else style.border;
+		keepTransparent = transparent || (!replacesPaint && isTransparentOverride(style));
+		CssStyle(style with border=concat(border, color), borderMode=if (replacesPaint || unspecified) paintMode else style.borderMode,
+			svgExtra=markTransparentOverride(style.svgExtra, keepTransparent));
+	} else if (transparent) {
+		// Suppress the paint, not the width or any independent stroke opacity.
+		CssStyle(style with border=concat(withoutCssStrokePaint(style.border), color), borderMode=CssBorderReplace());
 	} else if (!containsStruct(color, Stroke(0))) {
 		CssStyle(style with border=concat(style.border, color));
 	} else {
@@ -933,9 +972,9 @@ resolveCssBorder(style : CssStyle, foreground : int) -> [GraphicsStyle] {
 mergeCssStyle(orig : CssStyle, new : CssStyle) -> CssStyle {
 	foreground = if (new.color == defCssStyle.color) orig.color else new.color;
 	borderStyle = if (isUnspecifiedCssBorder(new)) orig
-		else if (cssBorderBehavior(new.borderMode) == CssBorderColorOnly()) overlayCssBorderColor(orig, new.border, new.borderMode)
+		else if (cssBorderBehavior(new.borderMode) == CssBorderColorOnly()) overlayCssBorderColor(orig, new.border, new.borderMode, isTransparentOverride(new))
 		else new;
-	extra = mergeTree(orig.svgExtra, new.svgExtra);
+	extra = markTransparentOverride(mergeTree(orig.svgExtra, new.svgExtra), isTransparentOverride(borderStyle));
 	newFillSource = lookupTree(new.svgExtra, "fill");
 	fillStyle = if (new.fill == defCssStyle.fill && isNone(newFillSource)) orig else new;
 	fill = if (lookupTree(fillStyle.svgExtra, "fill") == Some(CssName("currentcolor"))) cssForeground(foreground) else fillStyle.fill;
