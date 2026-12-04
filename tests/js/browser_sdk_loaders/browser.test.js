@@ -87,7 +87,11 @@ test('an edit retries the same host source after its error preceded Flow startup
   const page = await openPage(t);
   let attempts = 0;
   await page.route('**/host-math.js', route => ++attempts === 1 ? route.abort() : route.fulfill({ contentType: 'application/javascript', body: math }));
+  await page.clock.install();
   await page.goto(origin + '/?failedHost');
+  const terminal = page.waitForEvent('console', {predicate: msg => msg.text().includes('MathJax initialization failed')});
+  await page.clock.fastForward(31000);
+  await terminal;
   await page.evaluate(() => updateMath(clip, 'retry'));
   await page.waitForSelector('mjx-container');
   assert.equal(attempts, 2);
@@ -119,6 +123,7 @@ test('a slow successful host script renders the latest live clip once after the 
 test('a host error before the first clip retries without losing an edit', async t => {
   const page = await openPage(t);
   await page.goto(origin);
+  await page.clock.install();
   let attempts = 0;
   await page.route('**/host-math.js', route => ++attempts === 1 ? route.abort() : route.fulfill({ contentType: 'application/javascript', body: math }));
   await page.evaluate(() => new Promise(resolve => {
@@ -127,6 +132,11 @@ test('a host error before the first clip retries without losing an edit', async 
     script.onerror = resolve; document.head.appendChild(script);
   }));
   await page.evaluate(() => { window.clip = makeMath('a'); updateMath(clip, 'b'); });
+  const terminal = page.waitForEvent('console', {predicate: msg => msg.text().includes('MathJax initialization failed')});
+  await page.clock.fastForward(31000);
+  await terminal;
+  assert.equal(attempts, 1);
+  await page.evaluate(() => updateMath(clip, 'b'));
   await page.waitForSelector('mjx-container');
   assert.equal(attempts, 2);
   assert.equal(await page.locator('#MathJax-script').evaluate(tag => tag.nonce), 'host');
@@ -194,16 +204,16 @@ test('a host can explicitly replace an ambiguous pre-runtime tag and wake pendin
   assert.equal(await page.locator('mjx-container').count(), 1);
 });
 
-async function checkHostFallback(t, immediate) {
+async function checkHostFallback(t, editTiming) {
   const page = await openPage(t);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.route(origin + '/', route => route.fulfill({contentType: 'text/html', headers: {'Content-Security-Policy': "script-src 'nonce-local-test'"}, body: '<!doctype html><body>'}));
-  let captureOriginal, captureFallback;
+  let captureOriginal, captureFallback, originalRequests = 0, fallbackRequests = 0;
   const original = new Promise(resolve => { captureOriginal = resolve; });
   const fallback = new Promise(resolve => { captureFallback = resolve; });
-  await page.route('**/unavailable.js', route => captureOriginal(route));
-  await page.route('**/fallback.js', route => captureFallback(route));
+  await page.route('**/unavailable.js', route => ++originalRequests === 1 ? captureOriginal(route) : route.abort());
+  await page.route('**/fallback.js', route => { fallbackRequests++; captureFallback(route); });
   await page.goto(origin);
   await page.clock.install();
   await page.evaluate(immediate => new Promise(resolve => {
@@ -215,32 +225,50 @@ async function checkHostFallback(t, immediate) {
       next.id = script.id; next.nonce = script.nonce; next.src = '/fallback.js';
       script.replaceWith(next);
     };
-    script.onerror = () => { window.originalFailed = true; if (immediate) installFallback(); };
+    script.onerror = () => {
+      window.originalFailed = true;
+      if (immediate) installFallback(); else setTimeout(installFallback, 1500);
+    };
+    window.originalHost = script;
     document.head.appendChild(script);
     const runtime = document.createElement('script'); runtime.nonce = script.nonce; runtime.src = '/page.js';
     runtime.onload = resolve; document.head.appendChild(runtime);
-  }), immediate);
-  await page.evaluate(() => {
-    window.clip = makeMath('a'); updateMath(clip, 'b'); makeMath('c');
-    window.gone = makeMath('gone'); gone.destroyed = true;
-  });
+  }), editTiming === 'immediate');
+  await page.evaluate(lateViewer => {
+    window.createViewers = () => {
+      window.clip = makeMath('a'); updateMath(clip, 'b'); makeMath('c');
+      window.gone = makeMath('gone'); gone.destroyed = true;
+    };
+    if (!lateViewer) createViewers();
+  }, editTiming === 'late-viewer');
   await (await original).abort();
-  if (!immediate) {
+  if (editTiming !== 'immediate') {
     await page.waitForFunction(() => window.originalFailed);
     await page.clock.runFor(100);
-    await page.evaluate(() => installFallback());
+    if (editTiming === 'late-viewer') await page.evaluate(() => createViewers());
+    if (editTiming === 'before' || editTiming === 'late-viewer') {
+      await page.evaluate(() => { updateMath(clip, 'c'); updateMath(clip, 'd'); });
+      assert.equal(await page.evaluate(() => document.getElementById('MathJax-script') === originalHost), true);
+    }
+    await page.clock.fastForward(1500);
   }
   const replacement = await fallback;
   assert.equal(await page.locator('#MathJax-script').getAttribute('src'), '/fallback.js');
+  if (editTiming === 'after') await page.evaluate(() => { updateMath(clip, 'c'); updateMath(clip, 'd'); });
   await replacement.fulfill({contentType: 'application/javascript', body: Buffer.concat([Buffer.from('window.hostExecutions++;\n'), math])});
-  await page.waitForFunction(() => clip.nativeWidget.querySelector('mjx-c.mjx-c1D44F') && document.querySelectorAll('mjx-container').length === 2);
+  const lastGlyph = editTiming === 'immediate' ? 'mjx-c.mjx-c1D44F' : 'mjx-c.mjx-c1D451'; // italic b or d
+  await page.waitForFunction(selector => clip.nativeWidget.querySelector(selector) && document.querySelectorAll('mjx-container').length === 2, lastGlyph);
+  assert.equal(originalRequests, 1);
+  assert.equal(fallbackRequests, 1);
   assert.equal(await page.evaluate(() => hostExecutions), 1);
   assert.equal(await page.evaluate(() => gone.nativeWidget.childElementCount), 0);
   assert.deepEqual(errors, []);
 }
 
-test('the host can install a fallback inside the original script error handler', t => checkHostFallback(t, true));
-test('the host can install a fallback after error dispatch', t => checkHostFallback(t, false));
+test('the host can install a fallback inside the original script error handler', t => checkHostFallback(t, 'immediate'));
+test('formula edits before a scheduled host fallback preserve the original tag', t => checkHostFallback(t, 'before'));
+test('formula edits after the host installs a fallback use its pending bundle', t => checkHostFallback(t, 'after'));
+test('a first viewer arriving during host recovery waits for the scheduled fallback', t => checkHostFallback(t, 'late-viewer'));
 
 test('a terminal host failure releases its listeners and the next clip update can retry', async t => {
   const page = await openPage(t);
@@ -271,6 +299,23 @@ test('a terminal host failure releases its listeners and the next clip update ca
   assert.equal(await page.evaluate(() => watcherCount()), 0);
   await page.evaluate(() => updateMath(clip, 'b'));
   await page.waitForFunction(() => clip.nativeWidget.querySelector('mjx-c.mjx-c1D44F'));
+  assert.equal(attempts, 2);
+});
+
+test('Flow retries its own failed script without leaving a second tag', async t => {
+  const page = await openPage(t);
+  await page.route(origin + '/', route => route.fulfill({contentType: 'text/html', body: '<!doctype html><body><script src="/page.js"></script>'}));
+  const src = 'https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-chtml.js';
+  let attempts = 0;
+  await page.route(src, route => ++attempts === 1 ? route.abort() : route.fulfill({contentType: 'application/javascript', headers: {'Access-Control-Allow-Origin': '*'}, body: math}));
+  await page.goto(origin);
+  const failure = page.waitForEvent('console', {predicate: msg => msg.text().includes('MathJax initialization failed')});
+  await page.evaluate(() => { window.clip = makeMath('a'); });
+  await failure;
+  assert.equal(await page.locator('#MathJax-script').count(), 0);
+  await page.evaluate(() => { updateMath(clip, 'b'); updateMath(clip, 'd'); });
+  await page.waitForFunction(() => clip.nativeWidget.querySelector('mjx-c.mjx-c1D451'));
+  assert.equal(await page.locator('#MathJax-script').count(), 1);
   assert.equal(attempts, 2);
 });
 
