@@ -44,9 +44,17 @@ class FirebaseBackgroundSubscription {
                     if (event.data.status == 'OK' && event.data.error == null) {
                         timeout.stop();
                         pending = null;
-                        if (legacyPort != null) legacyPort.close();
                         legacyPort = null;
-                        if (event.data.delivery == 'client') reply.close(); else legacyPort = reply;
+                        if (event.data.delivery == 'client') {
+                            reply.close();
+                        } else {
+                            // A released worker's pending timers retain the port they selected.
+                            // Let each drain through the same logical subscription. The page
+                            // only retains the newest port; an entangled sender or queued
+                            // message keeps an older receiver alive as long as it can deliver.
+                            reply.onmessage = legacyNotification;
+                            legacyPort = reply;
+                        }
                         // Snapshot before calling user code: a reentrant subscribe needs its own ACK.
                         var newlyAcknowledged = listeners.filter(function(entry) { return !entry.acknowledged; });
                         for (entry in newlyAcknowledged) entry.acknowledged = true;
@@ -54,8 +62,6 @@ class FirebaseBackgroundSubscription {
                     } else {
                         close('ServiceWorker could not subscribe to background messages');
                     }
-                } else if (legacyPort == reply && event.data.action == 'notification') {
-                    onNotification(event.data.payload);
                 }
             };
             try {
@@ -67,6 +73,18 @@ class FirebaseBackgroundSubscription {
         return function() {
             if (listeners.remove(listener) && listeners.length == 0) close(null);
         };
+    }
+
+    private function legacyNotification(event : js.html.MessageEvent) : Void {
+        if (closed) {
+            // A delayed message from a retired port can outlive final disposal.
+            var port : MessagePort = cast event.currentTarget;
+            port.close();
+        } else if (registration.active != worker || worker.state == REDUNDANT) {
+            replaced();
+        } else if (event.data.action == 'notification') {
+            onNotification(event.data.payload);
+        }
     }
 
     public function receiveMessage(event : Dynamic) : Void {
