@@ -2394,7 +2394,8 @@ Native.memoryLeakReset();
 			#if (flow_nodejs && flow_webmodule)
 			// Express has already parsed the request. Do not encode and decode it again.
 			var fields = untyped request.method == "GET" ? untyped request.query : untyped request.body;
-			for (key in Reflect.fields(fields)) {
+			var keys : Array<String> = fields == null ? [] : untyped Object.keys(fields);
+			for (key in keys) {
 				parameters.set(key, untyped String(fields[key]));
 			}
 			#elseif flow_nodejs
@@ -2402,6 +2403,14 @@ Native.memoryLeakReset();
 			#else
 			#if nwjs
 			addParameters(parameters, nw.Gui.app.argv, false);
+			#else
+			// Embedded browser hosts may supply a fallback query separately from location.
+			var hostQuery : Dynamic = untyped js.Browser.window.urlParameters;
+			if (Std.isOfType(hostQuery, String)) {
+				var query : String = hostQuery;
+				query = query.split("#")[0];
+				addParameters(parameters, query.substring(query.indexOf("?") + 1).split("&"), true);
+			}
 			#end
 			addParameters(parameters, js.Browser.window.location.search.substring(1).split("&"), true);
 			#end
@@ -2424,19 +2433,19 @@ Native.memoryLeakReset();
 	}
 
 	public static function getUrlParameter(name : String) : String {
-		var value = "";
-
-	#if (js && flow_nodejs && flow_webmodule)
-		if (untyped request.method == "GET") {
-			value = untyped request.query[name];
-		} else if (untyped request.method == "POST") {
-			value = untyped request.body[name];
+	#if js
+		// Bundle defaults come first, so read the last matching pair just like Flow's cached tree.
+		var pairs = getAllUrlParameters();
+		var i = pairs.length;
+		while (i > 0) {
+			var pair = pairs[--i];
+			if (pair[0] == name) return pair[1];
 		}
+		return "";
 	#else
-		value = Util.getParameter(name);
-	#end
-
+		var value = Util.getParameter(name);
 		return value != null ? value : "";
+	#end
 	}
 
 	#if js
