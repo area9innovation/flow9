@@ -307,7 +307,7 @@ public class FlowFileSystem extends NativeHost {
 				writeCompleteFile(file, () -> new ByteArrayInputStream(bytes), bytes.length, bytes.length, new byte[32768], 0, false);
 			}
 			return file.toFile();
-		} catch (IOException | SecurityException | UnsupportedOperationException e) {
+		} catch (IOException | InvalidPathException | SecurityException | UnsupportedOperationException e) {
 			return new UnavailableTempFile(name);
 		}
 	}

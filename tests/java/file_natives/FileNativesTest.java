@@ -94,6 +94,12 @@ public class FileNativesTest {
 			exchange.sendResponseHeaders(302, -1);
 			exchange.close();
 		});
+		AtomicReference<String> uploaded = new AtomicReference<>();
+		server.createContext("/upload", exchange -> {
+			uploaded.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.ISO_8859_1));
+			exchange.sendResponseHeaders(200, 2);
+			try (OutputStream out = exchange.getResponseBody()) { out.write(new byte[]{'o', 'k'}); }
+		});
 		HttpServer mirror = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
 		String mirrorOrigin = "http://127.0.0.1:" + mirror.getAddress().getPort();
 		AtomicInteger mirrorRequests = new AtomicInteger();
@@ -115,6 +121,17 @@ public class FileNativesTest {
 			System.setProperty("flow.download.maxBytes", "5");
 			download(origin + "/next", target, true);
 			check(Arrays.equals(data, Files.readAllBytes(target)), "chunked response and same-origin redirect");
+			AtomicInteger successes = new AtomicInteger();
+			HttpSupport.uploadNativeFile(target.toFile().getAbsoluteFile(), origin + "/upload", new Object[0], new Object[0],
+				() -> null, value -> { check(value.equals("ok\n"), "upload reply"); successes.incrementAndGet(); return null; },
+				message -> { throw new AssertionError(message); }, (sent, total) -> null);
+			long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+			while (!FlowRuntime.getCallbacks().isEmpty() && System.nanoTime() < deadline) {
+				FlowRuntime.getCallbacks().execute();
+				Thread.sleep(1);
+			}
+			check(successes.get() == 1 && FlowRuntime.getCallbacks().isEmpty(), "one upload completion");
+			check(uploaded.get().contains("filename=\"asset.bin\"") && uploaded.get().contains(new String(data, StandardCharsets.ISO_8859_1)), "uploaded basename and bytes");
 			Path direct = root.resolve("media.bin");
 			download(origin + "/data", direct, true);
 			check(Arrays.equals(data, Files.readAllBytes(direct)), "direct temp destination");
@@ -274,11 +291,14 @@ public class FileNativesTest {
 			FlowFileSystem.makeFileByBlobUrl("unused", FlowFileSystem.fileName(file), f -> { throw new AssertionError("unexpected file"); },
 				message -> { check(message.contains("destination"), "destination error"); errors.incrementAndGet(); return null; });
 			check(errors.get() == 1, "failed allocation reaches error callback");
-			HttpSupport.uploadNativeFile(file, "unused", new Object[0], new Object[0],
-				() -> { throw new AssertionError("unexpected upload"); }, value -> { throw new AssertionError("unexpected data"); },
-				message -> { errors.incrementAndGet(); return null; }, (sent, total) -> { throw new AssertionError("unexpected progress"); });
-			FlowRuntime.getCallbacks().execute();
-			check(errors.get() == 2 && FlowRuntime.getCallbacks().isEmpty(), "unavailable upload reports one error");
+			for (File upload : new File[]{file, file.getAbsoluteFile()}) {
+				AtomicInteger uploadErrors = new AtomicInteger();
+				HttpSupport.uploadNativeFile(upload, "unused", new Object[0], new Object[0],
+					() -> { throw new AssertionError("unexpected upload"); }, value -> { throw new AssertionError("unexpected data"); },
+					message -> { uploadErrors.incrementAndGet(); return null; }, (sent, total) -> { throw new AssertionError("unexpected progress"); });
+				FlowRuntime.getCallbacks().execute();
+				check(uploadErrors.get() == 1 && FlowRuntime.getCallbacks().isEmpty(), "unavailable upload reports one error");
+			}
 			return;
 		}
 		// An explicit destination can also be tested with an unavailable JVM temp directory.

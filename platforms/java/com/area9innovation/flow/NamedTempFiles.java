@@ -21,7 +21,7 @@ final class NamedTempFiles {
 		return root.resolve(".flow9-named-" + id);
 	}
 
-	private static String checkDirectory(Path dir, boolean tempRoot) throws IOException {
+	private static String checkDirectory(Path dir, boolean tempRoot, WindowsDirectoryPrivacy windows) throws IOException {
 		BasicFileAttributes type = Files.readAttributes(dir, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
 		if (!type.isDirectory() || type.isOther()) throw new IOException("Expected a directory");
 		if (dir.getFileSystem().supportedFileAttributeViews().contains("posix")) {
@@ -37,12 +37,12 @@ final class NamedTempFiles {
 			}
 		} else if (dir.getFileSystem() == FileSystems.getDefault() && "\\".equals(dir.getFileSystem().getSeparator())
 				&& Files.getFileStore(dir).supportsFileAttributeView(AclFileAttributeView.class)) {
-			return WindowsDirectoryPrivacy.verify(dir, tempRoot);
+			return windows.verify(dir, tempRoot);
 		}
 		throw new IOException("Unsafe named temporary directory");
 	}
 
-	private static void ensurePrivateDirectory(Path dir) throws IOException {
+	private static void ensurePrivateDirectory(Path dir, WindowsDirectoryPrivacy windows) throws IOException {
 		try {
 			if (dir.getFileSystem().supportedFileAttributeViews().contains("posix")) {
 				Files.createDirectory(dir, PosixFilePermissions.asFileAttribute(PRIVATE_DIR));
@@ -52,28 +52,32 @@ final class NamedTempFiles {
 		} catch (FileAlreadyExistsException existing) {
 			// Another call or a previous JVM may have already created this directory.
 		}
-		checkDirectory(dir, false);
+		checkDirectory(dir, false, windows);
 	}
 
 	static Path slot(String name) throws IOException {
 		Path root = Paths.get(System.getProperty("java.io.tmpdir")).toRealPath();
-		Path namespace = namespace(root, checkDirectory(root, true));
-		ensurePrivateDirectory(namespace);
-		// Consumers may keep auxiliary files beside a named file. Isolate distinct logical names.
-		Path directory = namespace.resolve(name);
-		ensurePrivateDirectory(directory);
-		return directory.resolve(name);
+		try (WindowsDirectoryPrivacy windows = new WindowsDirectoryPrivacy()) {
+			Path namespace = namespace(root, checkDirectory(root, true, windows));
+			ensurePrivateDirectory(namespace, windows);
+			// Consumers may keep auxiliary files beside a named file. Isolate distinct logical names.
+			Path directory = namespace.resolve(name);
+			ensurePrivateDirectory(directory, windows);
+			return directory.resolve(name);
+		}
 	}
 
 	static boolean allowsDownload(Path root, Path parent) throws IOException {
 		if (!parent.startsWith(root)) return false;
-		String accountId = checkDirectory(root, true);
-		if (parent.equals(root)) return true;
-		Path namespace = namespace(root, accountId);
-		if (!parent.startsWith(namespace) || parent.equals(namespace)) return false;
-		checkDirectory(namespace, false);
-		checkDirectory(namespace.resolve(namespace.relativize(parent).getName(0)), false);
-		return true;
+		try (WindowsDirectoryPrivacy windows = new WindowsDirectoryPrivacy()) {
+			String accountId = checkDirectory(root, true, windows);
+			if (parent.equals(root)) return true;
+			Path namespace = namespace(root, accountId);
+			if (!parent.startsWith(namespace) || parent.equals(namespace)) return false;
+			checkDirectory(namespace, false, windows);
+			checkDirectory(namespace.resolve(namespace.relativize(parent).getName(0)), false, windows);
+			return true;
+		}
 	}
 
 	static boolean checkFileIfPresent(Path file) throws IOException {

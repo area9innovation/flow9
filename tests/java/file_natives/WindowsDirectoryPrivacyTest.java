@@ -1,6 +1,13 @@
 package com.area9innovation.flow;
 
 import java.io.IOException;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.Arrays;
 
 // Exercises the decision made from the complete Windows descriptor report, on any JDK.
 public class WindowsDirectoryPrivacyTest {
@@ -20,10 +27,52 @@ public class WindowsDirectoryPrivacyTest {
 		}
 	}
 
+	private static void checkSystemDirectory() throws IOException {
+		String directory = "D:\\Windows\\System32";
+		String kernel = "0x00001000 - 0x00002000 \t" + directory + "\\KERNEL32.DLL\n";
+		String nt = "0x00002000 - 0x00003000 \t" + directory + "\\ntdll.dll\n";
+		if (!directory.equals(WindowsSystemDirectory.directoryFromModules(nt + kernel))) throw new AssertionError("system modules");
+		for (String incomplete : new String[]{kernel, "", kernel + nt.replace("D:", "E:"), kernel + nt + "unknown\\ntdll.dll"}) {
+			try {
+				WindowsSystemDirectory.directoryFromModules(incomplete);
+				throw new AssertionError("expected unavailable system directory");
+			} catch (IOException expected) { }
+		}
+		Path root = Path.of("Windows").toAbsolutePath(), system = root.resolve("System32");
+		Path shell = WindowsSystemDirectory.verifier(root.toString(), system);
+		if (!shell.equals(system.resolve("WindowsPowerShell/v1.0/powershell.exe"))) throw new AssertionError("verifier location");
+		for (String hint : new String[]{null, "", "relative", "\"" + root + "\"", "\0", root.resolveSibling("other").toString()}) {
+			try {
+				WindowsSystemDirectory.verifier(hint, system);
+				throw new AssertionError("expected rejected system-root hint");
+			} catch (IOException expected) { }
+		}
+	}
+
 	public static void main(String[] args) throws Exception {
+		checkSystemDirectory();
 		String inherited = report(USER, "0 0 2032127 " + USER, "0 11 2032127 " + CREATOR, "0 3 2032127 " + SYSTEM);
 		if (!WindowsDirectoryPrivacy.verifiedAccount(inherited, false).equals(USER)) throw new AssertionError("creator inheritance");
 		String systemRoot = report(ADMINS, USER_FULL, "0 3 2032127 " + ADMINS);
+		ByteArrayOutputStream stream = new ByteArrayOutputStream();
+		try (DataOutputStream out = new DataOutputStream(stream)) {
+			for (String entry : new String[]{systemRoot, inherited}) {
+				byte[] bytes = entry.getBytes(StandardCharsets.US_ASCII);
+				out.writeInt(bytes.length);
+				out.write(bytes);
+			}
+		}
+		byte[] both = stream.toByteArray();
+		try (DataInputStream reports = new DataInputStream(new ByteArrayInputStream(both))) {
+			if (!WindowsDirectoryPrivacy.readReport(reports, true).equals(USER) || !WindowsDirectoryPrivacy.readReport(reports, false).equals(USER)) {
+				throw new AssertionError("ordered directory checks");
+			}
+		}
+		try (DataInputStream unfinished = new DataInputStream(new ByteArrayInputStream(Arrays.copyOf(both, both.length - 1)))) {
+			WindowsDirectoryPrivacy.readReport(unfinished, true);
+			WindowsDirectoryPrivacy.readReport(unfinished, false);
+			throw new AssertionError("expected incomplete verifier response");
+		} catch (IOException expected) { }
 		if (!WindowsDirectoryPrivacy.verifiedAccount(systemRoot, true).equals(USER)) throw new AssertionError("privileged root owner");
 		rejects(systemRoot, false);
 		rejects(report(USER), true);
