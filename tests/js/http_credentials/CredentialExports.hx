@@ -4,5 +4,8 @@ class CredentialExports {
 			HttpSupport.enableCORSCredentials, HttpSupport.httpCustomRequestNative, HttpSupport.httpStreamingRequestNative,
 			HttpSupport.downloadFile, RenderSupport3D.load3DScene, RenderSupport3D.load3DGLTFObject, PDF.getPdfDocument, RenderSupport3D.load3DLibraries);
 		@:privateAccess PDF.pdfjsLib = js.Syntax.code("window.testPdfLibrary");
+		js.Syntax.code("Object.assign(window.credentialFixture, { object: {0}, makeTexture: {1}, loadTexture: {2}, cube: {3}, useClassicObj: {4} })",
+			RenderSupport3D.load3DObject, RenderSupport3D.make3DTextureLoader, RenderSupport3D.load3DTexture,
+			RenderSupport3D.load3DCubeTexture, function(classic : Bool) { Platform.isMobile = classic; });
 	}
 }
