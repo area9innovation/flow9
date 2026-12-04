@@ -5,6 +5,7 @@ import pixi.core.math.shapes.Rectangle;
 import pixi.core.sprites.Sprite;
 import pixi.core.textures.Texture;
 import pixi.core.textures.BaseTexture;
+import pixi.core.utils.Utils;
 
 import StringTools;
 import js.html.Uint8Array;
@@ -80,7 +81,7 @@ class FlowSprite extends Sprite {
 		if (this.isHTMLRenderer()) {
 			// Some SVGs embed raster images with the old data:img MIME prefix.
 			// Check those before handing the image to Chrome's image decoder.
-			forceSvg = Platform.isChrome && url.indexOf(".svg") > 0;
+			forceSvg = Platform.isChrome && hasSvgExtension(url);
 			this.initNativeWidget("img");
 		} else {
 			once("removed", onSpriteRemoved);
@@ -138,25 +139,19 @@ class FlowSprite extends Sprite {
 		return false;
 	}
 
-	private function onSpriteAdded() : Void {
-		if (!loaded) {
-			if (url.indexOf(".svg") > 0) {
-				var svgXhr = new js.html.XMLHttpRequest();
-				if (!Platform.isIE && !Platform.isEdge)
-					svgXhr.overrideMimeType('image/svg+xml');
-
-				svgXhr.onload = function () {
-					url = "data:image/svg+xml;utf8," + untyped encodeURIComponent(svgXhr.response);
-					loadTexture();
-				};
-
-				svgXhr.open('GET', url, true);
-				FlowXhr.applyCredentials(svgXhr);
-				svgXhr.send();
-			} else {
-				loadTexture();
-			}
+	private static function hasSvgExtension(source : String) : Bool {
+		// Pixi handles inline data itself. Flow also supports an explicit #picture.svg
+		// marker on inline images that require its SVG preprocessing.
+		if (~/^\s*data:/i.match(source)) {
+			var hash = source.indexOf("#");
+			if (hash < 0 || !~/^\s*data:image\/svg\+xml[;,]/i.match(source)) return false;
+			source = source.substr(hash + 1);
 		}
+		return untyped Utils.getUrlFileExtension(source) == "svg";
+	}
+
+	private function onSpriteAdded() : Void {
+		if (!loaded) loadTexture();
 	}
 
 	private function onSpriteRemoved() : Void {
@@ -314,7 +309,32 @@ class FlowSprite extends Sprite {
 
 	private function loadTexture() : Void {
 		retries++;
-		texture = Texture.fromImage(url, Util.determineCrossOrigin(url) != '');
+		if (svgImageUrl == null && hasSvgExtension(url)) {
+			var xhr = new js.html.XMLHttpRequest();
+			xhr.open("GET", url, true);
+			if (!Platform.isIE && !Platform.isEdge) xhr.overrideMimeType("image/svg+xml");
+			xhr.onload = function() {
+				if (xhr.status != 0 && (xhr.status < 200 || xhr.status >= 300)) {
+					onError();
+					return;
+				}
+				var hash = url.indexOf("#");
+				// Preserve SVG views, but don't let Pixi mistake a dot in the converted
+				// image's fragment for another external filename extension.
+				var fragment = hash < 0 ? "" : StringTools.replace(url.substr(hash), ".", "%2E");
+				svgImageUrl = "data:image/svg+xml;utf8," + untyped encodeURIComponent(xhr.responseText) + fragment;
+				setTextureSource(svgImageUrl);
+			};
+			xhr.onerror = function() onError();
+			FlowXhr.applyCredentials(xhr);
+			xhr.send();
+		} else {
+			setTextureSource(imageSource());
+		}
+	}
+
+	private function setTextureSource(source : String) : Void {
+		texture = Texture.fromImage(source, Util.determineCrossOrigin(source) != '');
 		pushTextureToCache(texture);
 
 		if (texture.baseTexture == null || texture.baseTexture == untyped __js__("undefined")) {
