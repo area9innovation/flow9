@@ -50,7 +50,7 @@ class WebClip extends NativeWidgetClip {
 		nativeWidget.appendChild(div);
 	}
 
-	public function new(url : String, domain : String, useCache : Bool, reloadBlock : Bool, cb : Array<String> -> String, ondone : String -> Void, shrinkToFit : Bool) {
+	public function new(url : String, domain : String, useCache : Bool, reloadBlock : Bool, cb : Array<String> -> String, ondone : String -> Void, shrinkToFit : Bool, ?sandbox : String) {
 		super();
 
 		if (domain != "") {
@@ -69,6 +69,9 @@ class WebClip extends NativeWidgetClip {
 		this.shrinkToFit = shrinkToFit;
 
 		iframe = Browser.document.createElement("iframe");
+		if (sandbox != null) {
+			iframe.setAttribute("sandbox", sandbox);
+		}
 		iframe.style.visibility = "hidden";
 
 		if (this.isHTMLRenderer()) {
