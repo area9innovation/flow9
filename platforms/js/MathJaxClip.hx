@@ -7,17 +7,21 @@ class MathJaxClip extends NativeWidgetClip {
 	private static var loaded = false;
 	private static var failedHostScript : js.html.ScriptElement;
 	private static var hostScriptAtStartup : js.html.Element;
+	private static var retryFailedHost : Void -> Void;
+	private static inline var hostWaitMs = 30000;
 	private var pendingLaTeX : Null<String>;
 
 	public static function __init__() {
 		if (untyped __js__("typeof document !== 'undefined'")) {
 			hostScriptAtStartup = Browser.document.getElementById('MathJax-script');
 			// Resource errors do not bubble. Remember errors even before the first clip.
-			Browser.document.addEventListener('error', function(event) {
-				var script : js.html.ScriptElement = cast event.target;
-				if (script.tagName == 'SCRIPT' && script.id == 'MathJax-script') failedHostScript = script;
-			}, true);
+			Browser.document.addEventListener('error', rememberHostFailure, true);
 		}
+	}
+
+	private static function rememberHostFailure(event : js.html.Event) : Void {
+		var script : js.html.ScriptElement = cast event.target;
+		if (script.tagName == 'SCRIPT' && script.id == 'MathJax-script') failedHostScript = script;
 	}
 
 	public function new(laTeX : String) {
@@ -31,69 +35,75 @@ class MathJaxClip extends NativeWidgetClip {
 
 	private static function waitForHostScript(original : js.html.ScriptElement) : Promise<Dynamic> {
 		return new Promise(function(resolve, reject) {
-			var current = original;
+			var document = Browser.document;
+			var completionTimer = 0;
 			var stopRecovery = function() {};
-			var stopWatchingHost = function() {};
-			function finish(event : js.html.Event) {
-				var engine : Dynamic = untyped window.MathJax;
-				var ready = engine != null && engine.startup != null && engine.startup.promise != null;
-				if (!ready && event.target != current) return;
+			var stopWatching = function() {};
+			function retry(script : js.html.ScriptElement) {
+				retryFailedHost = null;
+				if (document.getElementById('MathJax-script') != script) return;
 				stopRecovery();
-				stopWatchingHost();
-				original.removeEventListener('load', finish);
-				original.removeEventListener('error', finish);
-				current.removeEventListener('load', finish);
-				current.removeEventListener('error', finish);
-				if (ready) {
+				Browser.window.clearTimeout(completionTimer);
+				var replacement = document.createScriptElement();
+				for (attribute in script.attributes) replacement.setAttribute(attribute.name, attribute.value);
+				if (untyped script.nonce) untyped replacement.nonce = script.nonce;
+				script.parentNode.replaceChild(replacement, script);
+			}
+			function finish(script : js.html.ScriptElement, terminal : Bool) {
+				var selected = document.getElementById('MathJax-script');
+				// A host error handler may already have replaced the failed tag.
+				// Its replacement owns the next load/error event and all pending clips.
+				if (selected != null && selected.tagName == 'SCRIPT' && selected != script) return;
+				var engine : Dynamic = untyped window.MathJax;
+				if (engine != null && engine.startup != null && engine.startup.promise != null) {
+					stopWatching();
 					failedHostScript = null;
 					resolve(null);
+				} else if (!terminal) {
+					// The resource has finished unsuccessfully. Keep edits for a host
+					// fallback, but allow the next clip update to retry a known failure.
+					failedHostScript = script;
+					retryFailedHost = function() { retry(script); };
+					completionTimer = Browser.window.setTimeout(function() { finish(script, true); }, hostWaitMs);
 				} else {
-					failedHostScript = current;
+					stopWatching();
 					reject('Host MathJax script did not initialize');
 				}
 			}
-			function retry(_) {
-				stopRecovery();
-				if (Browser.document.getElementById('MathJax-script') != original) return;
-				current = Browser.document.createScriptElement();
-				for (attribute in original.attributes) current.setAttribute(attribute.name, attribute.value);
-				if (untyped original.nonce) untyped current.nonce = original.nonce;
-				current.addEventListener('load', finish);
-				current.addEventListener('error', finish);
-				original.parentNode.replaceChild(current, original);
-			}
-			original.addEventListener('load', finish);
-			original.addEventListener('error', finish);
-			// A host can retry a script whose error happened before Flow started.
-			// Adopt its replacement instead of executing another copy ourselves.
-			function hostReplaced(event : js.html.Event) {
+			function scriptEvent(event : js.html.Event) {
 				var script : js.html.ScriptElement = cast event.target;
-				if (script != current && script != original && script.tagName == 'SCRIPT' &&
-					script.id == 'MathJax-script' && script == Browser.document.getElementById(script.id)) {
-					current = script;
-					finish(event);
-				}
+				if (script.tagName != 'SCRIPT' || script.id != 'MathJax-script' || script != document.getElementById(script.id)) return;
+				stopRecovery();
+				retryFailedHost = null;
+				Browser.window.clearTimeout(completionTimer);
+				// Capture sees the event before the host's onload/onerror handlers.
+				// Decide which tag completed only after those handlers have run.
+				completionTimer = Browser.window.setTimeout(function() { finish(script, false); }, 0);
 			}
-			Browser.document.addEventListener('load', hostReplaced, true);
-			Browser.document.addEventListener('error', hostReplaced, true);
-			stopWatchingHost = function() {
-				Browser.document.removeEventListener('load', hostReplaced, true);
-				Browser.document.removeEventListener('error', hostReplaced, true);
+			document.addEventListener('load', scriptEvent, true);
+			document.addEventListener('error', scriptEvent, true);
+			stopWatching = function() {
+				stopRecovery();
+				retryFailedHost = null;
+				Browser.window.clearTimeout(completionTimer);
+				document.removeEventListener('load', scriptEvent, true);
+				document.removeEventListener('error', scriptEvent, true);
 			};
 			if (original == failedHostScript) {
-				retry(null);
+				retry(original);
 			} else if (original == hostScriptAtStartup) {
 				// If the document is still loading, its load event waits for these
 				// existing scripts. Afterwards there is no such completion signal.
 				if (Browser.document.readyState != 'complete') {
-					Browser.window.addEventListener('load', retry);
-					stopRecovery = function() { Browser.window.removeEventListener('load', retry); };
+					var documentLoaded = function(_) { retry(original); };
+					Browser.window.addEventListener('load', documentLoaded);
+					stopRecovery = function() { Browser.window.removeEventListener('load', documentLoaded); };
 				} else {
 					// Elapsed time cannot tell a failed script from a slow one. A late
 					// load (or the host's own replacement) must still wake all live clips.
 					var timer = Browser.window.setTimeout(function() {
 						trace('Still waiting for the host MathJax-script; replace the tag if its load failed');
-					}, 30000);
+					}, hostWaitMs);
 					stopRecovery = function() { Browser.window.clearTimeout(timer); };
 				}
 			}
@@ -123,6 +133,9 @@ class MathJaxClip extends NativeWidgetClip {
 				'mjx-container[display="true"] {margin: 0 ! important} ';
 			mathjaxStyle.appendChild(Browser.document.createTextNode(css));
 			Browser.document.head.appendChild(mathjaxStyle);
+			Browser.document.removeEventListener('error', rememberHostFailure, true);
+			hostScriptAtStartup = null;
+			failedHostScript = null;
 			loaded = true;
 			return true;
 		}).catchError(function(error) {
@@ -135,6 +148,7 @@ class MathJaxClip extends NativeWidgetClip {
 
 	public static function updateMathJaxClip(clip: Dynamic, latex: String) : Void {
 		if (clip.destroyed || clip.nativeWidget == null) return;
+		if (retryFailedHost != null) retryFailedHost();
 		var mathClip : MathJaxClip = clip;
 		if (mathClip.pendingLaTeX != null) {
 			mathClip.pendingLaTeX = latex;

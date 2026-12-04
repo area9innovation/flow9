@@ -194,6 +194,86 @@ test('a host can explicitly replace an ambiguous pre-runtime tag and wake pendin
   assert.equal(await page.locator('mjx-container').count(), 1);
 });
 
+async function checkHostFallback(t, immediate) {
+  const page = await openPage(t);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route(origin + '/', route => route.fulfill({contentType: 'text/html', headers: {'Content-Security-Policy': "script-src 'nonce-local-test'"}, body: '<!doctype html><body>'}));
+  let captureOriginal, captureFallback;
+  const original = new Promise(resolve => { captureOriginal = resolve; });
+  const fallback = new Promise(resolve => { captureFallback = resolve; });
+  await page.route('**/unavailable.js', route => captureOriginal(route));
+  await page.route('**/fallback.js', route => captureFallback(route));
+  await page.goto(origin);
+  await page.clock.install();
+  await page.evaluate(immediate => new Promise(resolve => {
+    window.hostExecutions = 0;
+    const script = document.createElement('script');
+    script.id = 'MathJax-script'; script.nonce = 'local-test'; script.src = '/unavailable.js';
+    window.installFallback = () => {
+      const next = document.createElement('script');
+      next.id = script.id; next.nonce = script.nonce; next.src = '/fallback.js';
+      script.replaceWith(next);
+    };
+    script.onerror = () => { window.originalFailed = true; if (immediate) installFallback(); };
+    document.head.appendChild(script);
+    const runtime = document.createElement('script'); runtime.nonce = script.nonce; runtime.src = '/page.js';
+    runtime.onload = resolve; document.head.appendChild(runtime);
+  }), immediate);
+  await page.evaluate(() => {
+    window.clip = makeMath('a'); updateMath(clip, 'b'); makeMath('c');
+    window.gone = makeMath('gone'); gone.destroyed = true;
+  });
+  await (await original).abort();
+  if (!immediate) {
+    await page.waitForFunction(() => window.originalFailed);
+    await page.clock.runFor(100);
+    await page.evaluate(() => installFallback());
+  }
+  const replacement = await fallback;
+  assert.equal(await page.locator('#MathJax-script').getAttribute('src'), '/fallback.js');
+  await replacement.fulfill({contentType: 'application/javascript', body: Buffer.concat([Buffer.from('window.hostExecutions++;\n'), math])});
+  await page.waitForFunction(() => clip.nativeWidget.querySelector('mjx-c.mjx-c1D44F') && document.querySelectorAll('mjx-container').length === 2);
+  assert.equal(await page.evaluate(() => hostExecutions), 1);
+  assert.equal(await page.evaluate(() => gone.nativeWidget.childElementCount), 0);
+  assert.deepEqual(errors, []);
+}
+
+test('the host can install a fallback inside the original script error handler', t => checkHostFallback(t, true));
+test('the host can install a fallback after error dispatch', t => checkHostFallback(t, false));
+
+test('a terminal host failure releases its listeners and the next clip update can retry', async t => {
+  const page = await openPage(t);
+  await page.goto(origin);
+  await page.clock.install();
+  let attempts = 0, capture;
+  const pending = new Promise(resolve => { capture = resolve; });
+  await page.route('**/host-math.js', route => ++attempts === 1 ? capture(route) : route.fulfill({contentType: 'application/javascript', body: math}));
+  await page.evaluate(() => {
+    // Count the temporary resource listeners installed for this attempt.
+    const add = document.addEventListener.bind(document), remove = document.removeEventListener.bind(document);
+    const watchers = {load: new Set(), error: new Set()};
+    document.addEventListener = (type, fn, options) => { if (watchers[type]) watchers[type].add(fn); add(type, fn, options); };
+    document.removeEventListener = (type, fn, options) => { if (watchers[type]) watchers[type].delete(fn); remove(type, fn, options); };
+    window.watcherCount = () => watchers.load.size + watchers.error.size;
+    const script = document.createElement('script'); script.id = 'MathJax-script'; script.src = '/host-math.js';
+    script.onerror = () => { window.resourceFailed = true; };
+    document.head.appendChild(script);
+    window.clip = makeMath('a');
+    document.addEventListener = add;
+  });
+  await (await pending).abort();
+  await page.waitForFunction(() => window.resourceFailed);
+  await page.clock.runFor(10);
+  const failure = page.waitForEvent('console', {predicate: msg => msg.text().includes('MathJax initialization failed')});
+  await page.clock.fastForward(31000);
+  await failure;
+  assert.equal(await page.evaluate(() => watcherCount()), 0);
+  await page.evaluate(() => updateMath(clip, 'b'));
+  await page.waitForFunction(() => clip.nativeWidget.querySelector('mjx-c.mjx-c1D44F'));
+  assert.equal(attempts, 2);
+});
+
 test('Firebase waits for this worker to activate, retries redundancy and loads the configured key for an existing app', async t => {
   const page = await openPage(t);
   await page.goto(origin);
