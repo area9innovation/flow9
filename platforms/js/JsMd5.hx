@@ -174,8 +174,7 @@ class JsMd5 {
 	}
 
 	function setBlockData(x : Vector<Int>, blockNumber : Int, numberOfBlocks : Int) : Void {
-		var i = 0;
-		var byteOffset = blockNumber << 6;
+		var byteOffset = blockNumber * 64;
 
 		var getByte = function (idx) {
 			if (idx < inputBytes) {
@@ -187,16 +186,18 @@ class JsMd5 {
 			}
 		};
 
-		for (i in 0...16) {
-			if ((blockNumber + 1) == numberOfBlocks && i == 14) {
-				x[i] = inputBytes << 3;
-			} else {
-				x[i] = getByte(byteOffset) 
-					| (getByte(byteOffset + 1) << 8)
-					| (getByte(byteOffset + 2) << 16)
-					| (getByte(byteOffset + 3) << 24);
-			}
+		var last = blockNumber + 1 == numberOfBlocks;
+		for (i in 0...(last ? 14 : 16)) {
+			x[i] = getByte(byteOffset)
+				| (getByte(byteOffset + 1) << 8)
+				| (getByte(byteOffset + 2) << 16)
+				| (getByte(byteOffset + 3) << 24);
 			byteOffset += 4;
+		}
+		if (last) {
+			// MD5 appends the bit length, least-significant word first.
+			x[14] = inputBytes << 3;
+			x[15] = Math.floor(inputBytes / 0x20000000);
 		}
 	}
 
@@ -212,7 +213,7 @@ class JsMd5 {
 		nextCharIndex = 0;
 		bytesStorage = 0;
 		bytesInStorage = 0;
-		var numberOfBlocks = ((inputBytes + 8) >> 6) + 1;
+		var numberOfBlocks = Math.floor((inputBytes + 8) / 64) + 1;
 		var x = new Vector<Int>(16);
 
 		var blockNumber = 0;
