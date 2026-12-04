@@ -66,6 +66,9 @@ typedef NotificationOptions = {
 
 class NotificationsSupport {
     private static var messaging : Dynamic;
+    #if (js && !flow_nodejs)
+    private static var firebaseReady : Promise<Bool>;
+    #end
     private static var globalFBRegistration : Dynamic = null;
     private static var subscribedOnBackgroundMessage : Bool = false;
 
@@ -298,29 +301,51 @@ class NotificationsSupport {
         }
     }
 
+    #if (js && !flow_nodejs)
+    private static function loadFirebase() : Promise<Bool> {
+        var sdk = "https://www.gstatic.com/firebasejs/11.9.1/";
+        var appReady = untyped window.firebase != null ? Promise.resolve(null) :
+            Util.loadJS(sdk + "firebase-app-compat.js", "", "sha384-EbGxBIYjlLqfsDcOHvhArT+tBuarzhWdi0myiClKalObDWx9b4Ta1NAUKA3dRxqy");
+        return appReady.then(function(_) {
+            if (untyped firebase.apps.some(function(app) { return app.name == "[DEFAULT]"; })) return Promise.resolve(null);
+            // The config declares top-level constants; don't execute it twice on a retry.
+            var configReady = untyped __js__("typeof firebaseConfig !== 'undefined'") ? Promise.resolve(null) :
+                Util.loadJS("js/firebase/firebase-config.js");
+            return configReady.then(function(_) {
+                untyped firebase.initializeApp(firebaseConfig);
+                return null;
+            });
+        }).then(function(_) {
+            if (untyped firebase.messaging == null) {
+                return Util.loadJS(sdk + "firebase-messaging-compat.js", "", "sha384-mliYZdOJ8sEHdJkqUHLFJuy4zl0Vm62wD/crsAwzAU/WjU3r1XBGdWUG9/C71AbP");
+            }
+            return Promise.resolve(null);
+        }).then(function(_) {
+            return Browser.navigator.serviceWorker.register('js/firebase/firebase-messaging-sw.js');
+        }).then(function(registration) {
+            var instance = untyped firebase.messaging();
+            instance.onMessage(callbackNotification);
+            globalFBRegistration = registration;
+            messaging = instance;
+            return true;
+        });
+    }
+    #end
+
     public static function initializeFBApp(onReady : Void->Void) : Void {
     #if (js && !flow_nodejs)
-        if (untyped window.firebase) {
+        if (messaging != null) {
             onReady();
-        } else {
-            var appPromise = Util.loadJS("https://www.gstatic.com/firebasejs/11.9.1/firebase-app-compat.js");
-            var configPromise = Util.loadJS("js/firebase/firebase-config.js");
-            Promise.all([appPromise, configPromise]).then(function(res) {
-                untyped __js__("firebase.initializeApp(firebaseConfig)");
-                Util.loadJS("https://www.gstatic.com/firebasejs/11.9.1/firebase-messaging-compat.js").then(function(res) {
-                    if (untyped navigator.serviceWorker) {
-                        untyped navigator.serviceWorker.register('js/firebase/firebase-messaging-sw.js').then(function(registration) {
-                            globalFBRegistration = registration;
-                            
-                            messaging = untyped firebase.messaging();
-                            messaging.onMessage(callbackNotification);
-
-                            onReady();
-                        }, function(e) {});
-                    }
-                }, function(e){});
-            }, function(e) {});
+            return;
         }
+        if (firebaseReady == null) {
+            firebaseReady = loadFirebase().catchError(function(error) {
+                firebaseReady = null;
+                trace("Firebase initialization failed: " + error);
+                return false;
+            });
+        }
+        firebaseReady.then(function(ready) { if (ready) onReady(); });
     #end
     }
 
@@ -347,10 +372,9 @@ class NotificationsSupport {
             return;
         }
 
-        messaging.getToken(untyped { 
-            vapidKey: vapidKey, 
-            serviceWorkerRegistration: globalFBRegistration 
-        }).then(function(token) {
+        var options : Dynamic = {serviceWorkerRegistration: globalFBRegistration};
+        if (untyped __js__("typeof vapidKey !== 'undefined'")) options.vapidKey = untyped vapidKey;
+        messaging.getToken(options).then(function(token) {
             if (token != null) {
                 callback(token);
             } else {

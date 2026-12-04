@@ -1,11 +1,11 @@
 import js.Browser;
-import js.lib.Set;
+import js.lib.Promise;
 
 class MathJaxClip extends NativeWidgetClip {
 
-	private static var IsLoading = false;
-	private static var scheduledForceUpdate : Set<MathJaxClip> = new Set();
-	private var laTeX : String = '';
+	private static var mathJaxReady : Promise<Bool>;
+	private static var loaded = false;
+	private var pendingLaTeX : Null<String>;
 
 	public function new(laTeX : String) {
 		super();
@@ -13,37 +13,61 @@ class MathJaxClip extends NativeWidgetClip {
 			isNativeWidget = true;
 			createNativeWidget();
 		}
-		this.laTeX = laTeX;
-		loadMathJax(
-			function () {
-				MathJaxClip.updateMathJaxClip(this, laTeX);
-			},
-			this
-		);		
+		updateMathJaxClip(this, laTeX);
 	} 
 
-	public static function loadMathJax(cb : Void -> Void, clip: MathJaxClip) {
-		if (untyped __js__("typeof window['MathJax'] === 'undefined'") && !IsLoading) {
-			IsLoading = true;
-			Util.loadJS('https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml.js', 'MathJax-script').then(function (d) {
-				cb();
-				IsLoading = false;
-				scheduledForceUpdate.forEach(function(clip : MathJaxClip, key, set) {
-					MathJaxClip.updateMathJaxClip(clip, clip.laTeX);
-				});
+	private static function loadMathJax() : Promise<Bool> {
+		if (mathJaxReady != null) return mathJaxReady;
+		var engine : Dynamic = untyped window.MathJax;
+		var existing = Browser.document.getElementById('MathJax-script');
+		var scriptReady : Promise<Dynamic>;
+		if (engine != null && engine.startup != null && engine.startup.promise != null) {
+			scriptReady = Promise.resolve(null);
+		} else if (existing != null && existing.tagName == 'SCRIPT' && Browser.document.readyState != 'complete') {
+			// A host page may already be loading its own deferred or async bundle.
+			scriptReady = new Promise(function(resolve, reject) {
+				existing.addEventListener('load', resolve, {once: true});
+				existing.addEventListener('error', reject, {once: true});
 			});
+		} else {
+			scriptReady = Util.loadJS('https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-chtml.js', 'MathJax-script',
+				'sha384-AHAnt9ZhGeHIrydA1Kp1L7FN+2UosbF7RQg6C+9Is/a7kDpQ1684C2iH2VWil6r4');
+		}
+		mathJaxReady = scriptReady.then(function(_) {
+			return untyped window.MathJax.startup.promise;
+		}).then(function(_) {
+			if (untyped window.MathJax.tex2chtmlPromise == null) throw 'MathJax CHTML is unavailable';
 			var mathjaxStyle : Dynamic = Browser.document.createElement('style');
 			mathjaxStyle.type = 'text/css';
 			var css = '.mathJax-nativeWidget * {position: unset;} ' +
 				'mjx-container[display="true"] {margin: 0 ! important} ';
 			mathjaxStyle.appendChild(Browser.document.createTextNode(css));
 			Browser.document.head.appendChild(mathjaxStyle);
-		} else if (IsLoading) {
-			scheduledForceUpdate.add(clip);
-		};
+			loaded = true;
+			return true;
+		}).catchError(function(error) {
+			mathJaxReady = null;
+			trace('MathJax initialization failed: ' + error);
+			return false;
+		});
+		return mathJaxReady;
 	}
 
 	public static function updateMathJaxClip(clip: Dynamic, latex: String) : Void {
+		var mathClip : MathJaxClip = clip;
+		if (mathClip.pendingLaTeX != null) {
+			mathClip.pendingLaTeX = latex;
+			return;
+		}
+		if (!loaded) {
+			mathClip.pendingLaTeX = latex;
+			loadMathJax().then(function(ready) {
+				var latest = mathClip.pendingLaTeX;
+				mathClip.pendingLaTeX = null;
+				if (ready) updateMathJaxClip(clip, latest);
+			});
+			return;
+		}
 		if (untyped __js__("typeof window['MathJax'] != 'undefined'") && clip.nativeWidget != null) {
 			var output = clip.nativeWidget;
 			output.innerHTML = '';
