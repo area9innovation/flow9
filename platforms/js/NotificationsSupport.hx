@@ -66,6 +66,11 @@ typedef NotificationOptions = {
 
 class NotificationsSupport {
     private static var messaging : Dynamic;
+    #if (js && !flow_nodejs)
+    private static var firebaseReady : Promise<Bool>;
+    private static var isolatedFirebaseConfig : Promise<Dynamic>;
+    private static var configuredVapidKey : String;
+    #end
     private static var globalFBRegistration : Dynamic = null;
     private static var subscribedOnBackgroundMessage : Bool = false;
 
@@ -298,29 +303,100 @@ class NotificationsSupport {
         }
     }
 
+    #if (js && !flow_nodejs)
+    private static function waitForActiveWorker(registration : js.html.ServiceWorkerRegistration) : Promise<js.html.ServiceWorkerRegistration> {
+        var worker = registration.active;
+        if (worker == null) worker = registration.waiting;
+        if (worker == null) worker = registration.installing;
+        return new Promise(function(resolve, reject) {
+            if (worker == null) {
+                reject("Firebase worker is unavailable");
+                return;
+            }
+            function check(_) {
+                if (worker.state == ACTIVATED || worker.state == REDUNDANT) {
+                    worker.removeEventListener('statechange', check);
+                    if (worker.state == ACTIVATED && registration.active == worker) resolve(registration);
+                    else reject("Firebase worker did not activate");
+                }
+            }
+            worker.addEventListener('statechange', check);
+            check(null);
+        });
+    }
+
+    // A classic config script declares two global constants. If the host already
+    // declared just one, read the deployment's other value in a separate realm.
+    private static function readIsolatedFirebaseConfig() : Promise<Dynamic> {
+        if (isolatedFirebaseConfig == null) {
+            isolatedFirebaseConfig = new Promise(function(resolve, reject) {
+                var worker = new js.html.Worker("js/firebase/firebase-config-reader.js");
+                worker.onmessage = function(event) {
+                    worker.terminate();
+                    resolve(event.data);
+                };
+                worker.onerror = function(event) {
+                    worker.terminate();
+                    reject("Could not read the Firebase configuration");
+                };
+            });
+            isolatedFirebaseConfig.catchError(function(error) { isolatedFirebaseConfig = null; return null; });
+        }
+        return isolatedFirebaseConfig;
+    }
+
+    private static function loadFirebase() : Promise<Bool> {
+        var sdk = "https://www.gstatic.com/firebasejs/11.9.1/";
+        var appReady = untyped window.firebase != null ? Promise.resolve(null) :
+            Util.loadJS(sdk + "firebase-app-compat.js", "", "sha384-EbGxBIYjlLqfsDcOHvhArT+tBuarzhWdi0myiClKalObDWx9b4Ta1NAUKA3dRxqy");
+        return appReady.then(function(_) {
+            var hasDefaultApp : Bool = untyped firebase.apps.some(function(app) { return app.name == "[DEFAULT]"; });
+            // The config declares top-level constants; don't execute it twice on a retry.
+            var hasConfig : Bool = untyped __js__("typeof firebaseConfig !== 'undefined'");
+            var hasKey : Bool = untyped __js__("typeof vapidKey !== 'undefined'");
+            if (!hasKey && hasConfig || hasKey && !hasConfig && !hasDefaultApp) {
+                return readIsolatedFirebaseConfig().then(function(local) {
+                    if (!hasKey) configuredVapidKey = local.vapidKey;
+                    if (!hasDefaultApp) untyped firebase.initializeApp(hasConfig ? firebaseConfig : local.firebaseConfig);
+                    return null;
+                });
+            }
+            var configReady = hasKey ? Promise.resolve(null) : Util.loadJS("js/firebase/firebase-config.js");
+            return configReady.then(function(_) {
+                if (!hasDefaultApp) untyped firebase.initializeApp(firebaseConfig);
+                return null;
+            });
+        }).then(function(_) {
+            if (untyped firebase.messaging == null) {
+                return Util.loadJS(sdk + "firebase-messaging-compat.js", "", "sha384-mliYZdOJ8sEHdJkqUHLFJuy4zl0Vm62wD/crsAwzAU/WjU3r1XBGdWUG9/C71AbP");
+            }
+            return Promise.resolve(null);
+        }).then(function(_) {
+            return Browser.navigator.serviceWorker.register('js/firebase/firebase-messaging-sw.js');
+        }).then(waitForActiveWorker).then(function(registration) {
+            var instance = untyped firebase.messaging();
+            instance.onMessage(callbackNotification);
+            globalFBRegistration = registration;
+            messaging = instance;
+            return true;
+        });
+    }
+    #end
+
     public static function initializeFBApp(onReady : Void->Void) : Void {
     #if (js && !flow_nodejs)
-        if (untyped window.firebase) {
+        if (messaging != null) {
             onReady();
-        } else {
-            var appPromise = Util.loadJS("https://www.gstatic.com/firebasejs/11.9.1/firebase-app-compat.js");
-            var configPromise = Util.loadJS("js/firebase/firebase-config.js");
-            Promise.all([appPromise, configPromise]).then(function(res) {
-                untyped __js__("firebase.initializeApp(firebaseConfig)");
-                Util.loadJS("https://www.gstatic.com/firebasejs/11.9.1/firebase-messaging-compat.js").then(function(res) {
-                    if (untyped navigator.serviceWorker) {
-                        untyped navigator.serviceWorker.register('js/firebase/firebase-messaging-sw.js').then(function(registration) {
-                            globalFBRegistration = registration;
-                            
-                            messaging = untyped firebase.messaging();
-                            messaging.onMessage(callbackNotification);
-
-                            onReady();
-                        }, function(e) {});
-                    }
-                }, function(e){});
-            }, function(e) {});
+            return;
         }
+        if (firebaseReady == null) {
+            firebaseReady = loadFirebase().catchError(function(error) {
+                firebaseReady = null;
+                trace("Firebase initialization failed: " + error);
+                return false;
+            });
+        }
+        firebaseReady.then(function(ready) { if (ready) onReady(); });
     #end
     }
 
@@ -347,10 +423,10 @@ class NotificationsSupport {
             return;
         }
 
-        messaging.getToken(untyped { 
-            vapidKey: vapidKey, 
-            serviceWorkerRegistration: globalFBRegistration 
-        }).then(function(token) {
+        var options : Dynamic = {serviceWorkerRegistration: globalFBRegistration};
+        if (untyped __js__("typeof vapidKey !== 'undefined'")) options.vapidKey = untyped vapidKey;
+        else if (configuredVapidKey != null) options.vapidKey = configuredVapidKey;
+        messaging.getToken(options).then(function(token) {
             if (token != null) {
                 callback(token);
             } else {

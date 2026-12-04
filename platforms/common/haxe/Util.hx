@@ -226,12 +226,20 @@ class Util
 #end
 
 #if (js && !flow_nodejs)
-	public static function loadJS(url : String, ?id : String = "") : Promise<Dynamic> {
+	public static function loadJS(url : String, ?id : String = "", ?integrity : String = "") : Promise<Dynamic> {
 		return new Promise<Dynamic>(function(resolve, reject) {
 			var script : Dynamic = Browser.document.createElement('script');
 			script.addEventListener('load', resolve);
-			script.addEventListener('error', reject);
-			script.addEventListener('abort', reject);
+			var failed = function(event) {
+				script.remove();
+				reject(event);
+			};
+			script.addEventListener('error', failed);
+			script.addEventListener('abort', failed);
+			if (integrity != "") {
+				script.integrity = integrity;
+				script.crossOrigin = 'anonymous';
+			}
 			script.src = url;
 			if (id != "") {
 				script.id = id;
