@@ -1,4 +1,5 @@
 import com.area9innovation.flow.FlowFileSystem;
+import com.area9innovation.flow.Native;
 import com.sun.net.httpserver.HttpServer;
 import java.io.File;
 import java.io.OutputStream;
@@ -29,6 +30,10 @@ public class FileNativesTest {
 			check(!first.getParent().equals(other.getParent()) && Files.size(other.toPath()) == 0, "independent empty file");
 		}
 		check(Files.readString(path).equals(content), "first file preserved");
+		// A serialized integer can contain a standalone UTF-16 code unit.
+		String serialized = Native.toBinary(0xd800);
+		Path packed = FlowFileSystem.createTempFile("number.bin", serialized).toPath();
+		check(Arrays.equals(Files.readAllBytes(packed), Native.string2utf8Bytes(serialized)), "serialized Flow content");
 		if (path.getFileSystem().supportedFileAttributeViews().contains("posix")) {
 			check(Files.getPosixFilePermissions(path).equals(PosixFilePermissions.fromString("rw-------")), "file mode");
 			check(Files.getPosixFilePermissions(path.getParent()).equals(PosixFilePermissions.fromString("rwx------")), "directory mode");
