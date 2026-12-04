@@ -226,7 +226,7 @@ class FlowFileSystem {
 
 	private static function matchesFileType(file : js.html.File, types : Array<String>) : Bool {
 		var name = file.name.toLowerCase();
-		var mime = file.type.toLowerCase().split(";")[0];
+		var mime = StringTools.trim(file.type.split(";")[0]).toLowerCase();
 		for (type in types) {
 			if (type == "") continue;
 			if (StringTools.startsWith(type, ".")) {
