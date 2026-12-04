@@ -372,71 +372,74 @@ class FlowFileSystem {
 		readFileEnc(file, readAs, "UTF8", onData, onError);
 	}
 
-	public static function readFileEnc(file : FlowFile, readAs : String, encoding: String, onData : String -> Void, onError : String -> Void) : Void {
-		if (readAs=="text" && encoding=="auto") {
-			var ENCODINGS: Array<String> = ["UTF8", "CP1252"];
-			var INVALID_CHARACTER: String = "�";
-			var aggD: Array<Array<String>> = [];
-			var aggE: Array<Array<String>> = [];
-			for (enc in ENCODINGS) {
-				function checkFinish() {
-					if (aggD.length + aggE.length == ENCODINGS.length) {
-						for (d in aggD) {
-							if (d[1].indexOf(INVALID_CHARACTER)==-1) {
-								onData(d[1]);
-								return;
-							}
-						}
-						if (aggE.length > 0) {
-							onError(aggE[0][1]);
-							return;
-						}
-						if (aggD.length > 0) {
-							onData(aggD[0][1]);
-							return;
-						}
-						onError("Something strange happened: no data nor error callbacks triggered.");
-					}
-				}
-				function onD(d: String) {aggD.push([enc, d]); checkFinish();}
-				function onE(e: String) {aggE.push([enc, e]); checkFinish();}
-				readFileEnc(file, readAs, enc, onD, onE);
-			}
-		} else {
-			#if flash
-			file.load();
-
-			file.addEventListener(flash.events.Event.COMPLETE, function (e : flash.events.Event) {
-				switch (readAs : String) {
-					case "data": onData(file.data.toString());
-					case "uri":  onData(file.data.toString()); // Data URI building is not supported in flash
-
-					// TODO add support for other encodings for flash target if needed.
-					default: onData(file.data.readUTF());
-				}
-			});
-
-			#elseif (js && !flow_nodejs)
-			var reader : js.html.FileReader = new js.html.FileReader();
-
-			reader.onerror = function (e : js.html.ProgressEvent) {
-				if (e.type == "error")
-					onError("Cannot read given file: " + reader.error.name);
-			}
-
-			reader.onloadend = function () {
-				if (reader.result != null) {
-					onData(reader.result);
-				}
-			}
-
-			switch (readAs : String) {
-				case "data": reader.readAsBinaryString(file);
-				case "uri":  reader.readAsDataURL(file);
-				default:     reader.readAsText(file, encoding);
-			}
-			#end
+	#if (js && !flow_nodejs)
+	private static function decodeAutoText(buffer : js.lib.ArrayBuffer) : String {
+		// FileReader.readAsText gives a Unicode BOM precedence over the requested encoding.
+		var bytes = new js.lib.Uint8Array(buffer);
+		if (bytes.length >= 2) {
+			if (bytes[0] == 0xFF && bytes[1] == 0xFE) return new js.html.TextDecoder("utf-16le").decode(buffer);
+			if (bytes[0] == 0xFE && bytes[1] == 0xFF) return new js.html.TextDecoder("utf-16be").decode(buffer);
 		}
+		if (bytes.length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) {
+			return new js.html.TextDecoder("utf-8").decode(buffer);
+		}
+		try {
+			return new js.html.TextDecoder("utf-8", {fatal: true}).decode(buffer);
+		} catch (e : Dynamic) {
+			return new js.html.TextDecoder("windows-1252").decode(buffer);
+		}
+	}
+	#end
+
+	public static function readFileEnc(file : FlowFile, readAs : String, encoding: String, onData : String -> Void, onError : String -> Void) : Void {
+		#if flash
+		file.load();
+
+		file.addEventListener(flash.events.Event.COMPLETE, function (e : flash.events.Event) {
+			switch (readAs : String) {
+				case "data": onData(file.data.toString());
+				case "uri":  onData(file.data.toString()); // Data URI building is not supported in flash
+
+				// TODO add support for other encodings for flash target if needed.
+				default: onData(file.data.readUTF());
+			}
+		});
+
+		#elseif (js && !flow_nodejs)
+		var autoText = readAs == "text" && encoding == "auto";
+		if (autoText && js.Syntax.typeof(js.html.TextDecoder) == "undefined") {
+			// Older browsers can only select the decoder through FileReader. Retry sequentially.
+			readFileEnc(file, "text", "UTF8", function(text) {
+				if (text.indexOf("\uFFFD") == -1) onData(text);
+				else readFileEnc(file, "text", "CP1252", onData, onError);
+			}, onError);
+			return;
+		}
+
+		var reader = new js.html.FileReader();
+		reader.onerror = function() { onError("Cannot read given file: " + reader.error.name); };
+		reader.onabort = function() { onError("File read aborted"); };
+		reader.onload = function() {
+			if (autoText) {
+				var text;
+				try {
+					text = decodeAutoText(reader.result);
+				} catch (e : Dynamic) {
+					onError(Std.string(e));
+					return;
+				}
+				onData(text);
+			} else {
+				onData(reader.result);
+			}
+		};
+		switch (readAs) {
+			case "text" if (autoText): reader.readAsArrayBuffer(file);
+			case "data": reader.readAsBinaryString(file);
+			case "uri":  reader.readAsDataURL(file);
+			default:     reader.readAsText(file, encoding);
+		}
+		#end
 	}
 
 	public static function saveFileClient(filename : String, data : Dynamic, type : String) {
