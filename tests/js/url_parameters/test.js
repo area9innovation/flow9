@@ -64,6 +64,26 @@ test('browser direct and cached lookups agree and decoded names survive forwardi
 	}
 });
 
+test('browser host field lists and URL objects retain their distinct meanings', () => {
+	const file = compile('browser', [exportsArg, 'jslibraryobject=flowParams']);
+	const params = new URLSearchParams('ui%3Atheme=dark&name=embedded');
+	for (const source of [params, 'ui:theme=dark&name=embedded']) {
+		const app = loadPage(file, '', [], source).flowParams;
+		assert.deepEqual([...app.readParameter('name')], ['embedded', 'embedded']);
+		assert.deepEqual([...app.readParameter('ui:theme')], ['dark', 'dark']);
+		assert.equal(Object.fromEntries(app.parameterPairs()).name, 'embedded');
+	}
+	const live = loadPage(file, '', [], params).flowParams;
+	params.set('name', 'A+B C');
+	assert.deepEqual([...live.readParameter('name')], ['embedded', 'A+B C']);
+	assert.equal(Object.fromEntries(live.parameterPairs()).name, 'A+B C');
+	for (const source of [new URL('ui:theme=dark&name=embedded'), 'https://example.invalid/books&name&extras', 'about:blank']) {
+		const app = loadPage(file, '', [], source).flowParams;
+		assert.deepEqual([...app.readParameter('name')], ['', '']);
+		assert.equal(app.parameterPairs().length, 0);
+	}
+});
+
 test('NW page query wins over literal startup arguments', () => {
 	const file = compile('nw', ['nwjs=1', exportsArg, 'jslibraryobject=flowParams']);
 	const app = loadPage(file, '?same=page', ['same=startup', 'other=+%20=b']).flowParams;

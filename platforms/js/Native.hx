@@ -2382,14 +2382,25 @@ Native.memoryLeakReset();
 	#end
 
 	#if (js && !flow_nodejs && !nwjs)
-	// A scheme, path or '?' before the first field delimiter denotes a URL/query reference.
-	private static var hostUrlPrefix = ~/^(?:[a-z][a-z0-9+.-]*:|[^=&]*[\/?])/i;
+	private static var hostQueryDelimiter = ~/[\/?=&]/;
+	private static var hostUrlScheme = ~/^[a-z][a-z0-9+.-]*:/i;
 	private static function browserHostQuery() : String {
 		var source : Dynamic = untyped js.Browser.window.urlParameters;
 		if (source == null) return "";
+		// URL and Location objects have a real search component, including for opaque URLs.
+		if (Std.isOfType(source.href, String) && Std.isOfType(source.search, String)) {
+			var search : String = source.search;
+			return search.substring(1);
+		}
 		var text : String = untyped String(source);
 		text = text.split("#")[0];
-		if (Std.isOfType(source, String) && !hostUrlPrefix.match(text)) return text;
+		if (!hostQueryDelimiter.match(text)) {
+			return Std.isOfType(source, String) && !hostUrlScheme.match(text) ? text : "";
+		}
+		// URLSearchParams serializes to fields. A colon in a key is data too:
+		// "ui:theme=dark&name=embedded" starts a field list before any path or query marker.
+		var first = hostQueryDelimiter.matched(0);
+		if (first == "=" || first == "&") return text;
 		var question = text.indexOf("?");
 		return question < 0 ? "" : text.substring(question + 1);
 	}
