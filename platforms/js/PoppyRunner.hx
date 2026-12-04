@@ -30,7 +30,9 @@ class PoppyRunner {
 	public static function windowsExecutable() : String {
 		#if (js && (flow_nodejs || nwjs))
 		if (js.Node.process.platform == "win32") {
-			for (dir in searchDirectories()) {
+			for (entry in searchDirectories()) {
+				// Resolve before joining a filename: on Windows "C:" is drive-relative, not "C:\\".
+				var dir = js.node.Path.resolve(entry);
 				// An actual executable found first already works with startProcess.
 				if (isFile(js.node.Path.join(dir, "flowcpp.com")) || isFile(js.node.Path.join(dir, "flowcpp.exe"))) return "";
 				if (isFile(js.node.Path.join(dir, "flowcpp.bat"))) {

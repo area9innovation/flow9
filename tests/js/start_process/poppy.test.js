@@ -59,3 +59,13 @@ test('cwd is searched first unless disabled; direct executables keep their prece
 	assert.deepEqual(compilePoppy('C:\\Work', env, ['C:\\Work\\flowcpp.exe']), [directCall]);
 	assert.deepEqual(compilePoppy('C:\\Work', env, ['C:\\Other\\flowcpp.com']), [directCall]);
 });
+
+test('a drive-only entry searches the drive cwd, while a rooted entry searches its root', () => {
+	const lookup = PATH => ({PATH, NoDefaultCurrentDirectoryInExePath: '1'});
+	assert.deepEqual(compilePoppy(bin, lookup('C:')), [runnerCall]);
+	assert.deepEqual(compilePoppy(bin, lookup('C:\\')), [directCall]);
+	assert.deepEqual(compilePoppy(path.dirname(bin), lookup('C:bin')), [runnerCall]);
+	const files = ['C:\\Work\\flowcpp.exe'];
+	assert.deepEqual(compilePoppy('C:\\Work', lookup(`C:;"${bin}"`), files), [directCall]);
+	assert.deepEqual(compilePoppy('C:\\Work', lookup(`C:\\;"${bin}"`), files), [runnerCall]);
+});
