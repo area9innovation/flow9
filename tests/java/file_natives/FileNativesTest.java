@@ -111,7 +111,44 @@ public class FileNativesTest {
 			download(url, aliased, true);
 			var updated = Files.readAttributes(file, PosixFileAttributes.class);
 			check(Arrays.equals(data, Files.readAllBytes(file)) && updated.permissions().equals(permissions) && updated.group().equals(group), "group-readable replacement");
+			for (String mode : new String[]{"-w-r-----", "-w-rw----", "r--r-----"}) {
+				checkPublisherAccess(appDir.resolve(mode + ".bin"), url, data, mode, false);
+			}
+			if (Files.isExecutable(Path.of("/usr/bin/setfacl")) && Files.isExecutable(Path.of("/usr/bin/getfacl"))) {
+				checkPublisherAccess(appDir.resolve("with-acl.bin"), url, data, "-w-r-----", true);
+			}
 		}
+	}
+
+	private static String aclCommand(String... command) throws Exception {
+		Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+		String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+		check(process.waitFor() == 0, "ACL fixture: " + output);
+		return output;
+	}
+
+	private static void checkPublisherAccess(Path file, String url, byte[] data, String mode, boolean namedAcl) throws Exception {
+		byte[] previous = "previous export".getBytes(StandardCharsets.UTF_8);
+		Files.write(file, previous);
+		var group = Files.readAttributes(file, PosixFileAttributes.class).group();
+		var permissions = PosixFilePermissions.fromString(mode);
+		try (var original = Files.newInputStream(file)) {
+			if (namedAcl) {
+				Object gid = Files.getAttribute(file, "unix:gid");
+				aclCommand("/usr/bin/setfacl", "-m", "g::---,g:" + gid + ":r--", "--", file.toString());
+			}
+			Files.setPosixFilePermissions(file, permissions);
+			String[] readAcl = {"/usr/bin/getfacl", "-acEnp", "--", file.toString()};
+			String acl = namedAcl ? aclCommand(readAcl) : "";
+			download(url, file, true);
+			var updated = Files.readAttributes(file, PosixFileAttributes.class);
+			check(updated.permissions().equals(permissions) && updated.group().equals(group), "publisher access: " + mode);
+			if (namedAcl) check(aclCommand(readAcl).equals(acl), "named-group ACL preserved");
+			check(Arrays.equals(original.readAllBytes(), previous), "old inode not truncated or rewritten");
+		}
+		// Verify the new bytes only after checking the publisher's original access policy.
+		Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
+		check(Arrays.equals(Files.readAllBytes(file), data), "complete published bytes: " + mode);
 	}
 
 	private static void checkDownloads(Path root) throws Exception {

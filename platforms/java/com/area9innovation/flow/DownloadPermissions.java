@@ -20,9 +20,13 @@ final class DownloadPermissions {
 	// descriptors, and leave the completed file private if either inode has an unrecognized policy.
 	private static final String RESTORE = """
 		import os, stat, sys
-		flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-		source = os.open(sys.argv[1], flags)
-		stage = os.open(sys.argv[2], flags)
+		flags = os.O_NOFOLLOW | os.O_NONBLOCK
+		try:
+		    source = os.open(sys.argv[1], os.O_RDONLY | flags)
+		except PermissionError:
+		    # A write-only publisher can still inspect the inode. Never truncate or write to it.
+		    source = os.open(sys.argv[1], os.O_WRONLY | flags)
+		stage = os.open(sys.argv[2], os.O_RDONLY | flags)
 		old, new = os.fstat(source), os.fstat(stage)
 		parent = os.stat(os.path.dirname(sys.argv[2]), follow_symlinks=False)
 		if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.geteuid() or parent.st_mode & 0o077:
