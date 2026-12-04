@@ -14,6 +14,8 @@ export {
 
 	wasmEncodeU32(i : int) -> [int];
 	wasmEncodeS32(val : int) -> [int];
+	// Encode raw bytes as a WebAssembly vec(byte), including its unsigned length.
+	wasmEncodeByteVector(bytes : [int]) -> [int];
 	wasmF64Const2bytes(val : WasmF64Const) -> [int];
 }
 
@@ -23,7 +25,7 @@ export {
 
 wasmModule2bytes(m : WasmModule) -> [int] {
 	section = wasmSection2bytes;
-	sections = \s -> fold(s, [], \acc, ss -> concat(acc, wasmSection2bytes(ss)));
+	sections = \s -> if (s == []) [] else mapConcat(s, wasmSection2bytes);
 	concatA([
 		[	// Magic
 			0x00, 0x61, 0x73, 0x6d,
@@ -63,18 +65,6 @@ wasmModule2bytes(m : WasmModule) -> [int] {
 // Values
 //
 
-
-
-wasmF32Const2bytes(value : WasmF32Const) -> [int] {
-	val = value.val;
-	[
-		bitAnd(val, 0xff),
-		bitAnd(bitUshr(val, 8), 0xff),
-		bitAnd(bitUshr(val, 16), 0xff),
-		bitAnd(bitUshr(val, 25), 0xff),
-	]
-}
-
 wasmF64Const2bytes(val : WasmF64Const) -> [int] {
 	fold(subrange(s2a(toBinary(flow(val.val))), 3, 4), [], \acc, b -> {
 		concat(acc, [bitAnd(b, 0xff), bitUshr(b, 8)])
@@ -82,7 +72,7 @@ wasmF64Const2bytes(val : WasmF64Const) -> [int] {
 }
 
 wasmName2bytes(name : string) -> [int] {
-	wasmEncodeArray(string2utf8(name), \val -> [val])
+	wasmEncodeByteVector(string2utf8(name))
 }
 
 //
@@ -256,7 +246,7 @@ wasmInstruction2bytes(i : WasmInstruction) -> [int] {
 	vect_m = \code, m -> concat([0xfd], mem(code, m));
 	vect = \code -> concat([0xfd], wasmEncodeU32(code));
 	switch (i) {
-		WasmUnreachable(): [0xf00];
+		WasmUnreachable(): [0x00];
 		WasmNop(): [0x01];
 		WasmBlock(type, instructions): concat3([0x02], wasmBlockType2bytes(type), wasmInstructions(instructions, 0xb));
 		WasmLoop(type, instructions): concat3([0x03], wasmBlockType2bytes(type), wasmInstructions(instructions, 0xb));
@@ -760,6 +750,10 @@ wasmBlockType2bytes(b : WasmBlockType) -> [int] {
 //
 // Helpers
 //
+
+wasmEncodeByteVector(bytes : [int]) -> [int] {
+	concat(wasmEncodeU32(length(bytes)), bytes)
+}
 
 wasmEncodeArray(a : [?], element2bytes : (?) -> [int]) -> [int] {
 	byteChunks : [[int]] = map(a, element2bytes);
