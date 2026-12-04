@@ -201,6 +201,10 @@ class JsMd5 {
 		}
 	}
 
+	function blockCount() : Int {
+		return Math.floor((inputBytes + 8) / 64) + 1;
+	}
+
 	function doEncode() : Array<Int> {
 
 		var a =  1732584193;
@@ -213,7 +217,7 @@ class JsMd5 {
 		nextCharIndex = 0;
 		bytesStorage = 0;
 		bytesInStorage = 0;
-		var numberOfBlocks = Math.floor((inputBytes + 8) / 64) + 1;
+		var numberOfBlocks = blockCount();
 		var x = new Vector<Int>(16);
 
 		var blockNumber = 0;
