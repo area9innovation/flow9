@@ -4,12 +4,13 @@ class BinaryBuffer {
 	private var bigEndian: Bool;
 	private var buffer: Array<Int>;
 
-	public function new(bigEndian, buffer: Array<Int>) {
+	public function new(bigEndian: Bool, buffer: String) {
 		this.bigEndian = bigEndian;
 		this.buffer = [];
 		this.setBuffer(buffer);
 	}
 
+	@:keep // Called from the inline JavaScript in BinaryParser.decodeFloat.
 	public function readBits(start, length) {
 		untyped __js__("//shl fix: Henri Torgemane ~1996 (compressed by Jonas Raoni)
 			    function shl(a, b){
@@ -29,7 +30,7 @@ class BinaryBuffer {
 		");
 	}
 
-	public function setBuffer(data: Array<Int>) {
+	public function setBuffer(data: String) {
 		untyped __js__("if(data){
 			for(var l, i = l = data.length, b = this.buffer = new Array(l); i; b[l - i] = data.charCodeAt(--i));
 			this.bigEndian && b.reverse();
