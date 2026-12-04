@@ -1331,14 +1331,21 @@ public class Native extends NativeHost {
 	}
 
 	public static final boolean setFileContentUTF16(String name, String data) {
-		try (OutputStream out = new BufferedOutputStream(Files.newOutputStream(Paths.get(name)))) {
-			out.write(0xFF);
-			out.write(0xFE);
+		try (OutputStream out = Files.newOutputStream(Paths.get(name))) {
+			byte[] buffer = new byte[8192];
+			buffer[0] = (byte)0xFF;
+			buffer[1] = (byte)0xFE;
+			int used = 2;
 			for (int i = 0; i < data.length(); i++) {
+				if (used == buffer.length) {
+					out.write(buffer);
+					used = 0;
+				}
 				char unit = data.charAt(i);
-				out.write(unit & 0xFF);
-				out.write(unit >>> 8);
+				buffer[used++] = (byte)unit;
+				buffer[used++] = (byte)(unit >>> 8);
 			}
+			out.write(buffer, 0, used);
 			return true;
 		} catch (IOException | InvalidPathException ex) {
 			return false;

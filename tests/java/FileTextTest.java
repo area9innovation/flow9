@@ -1,6 +1,7 @@
 import com.area9innovation.flow.Native;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -34,6 +35,16 @@ public class FileTextTest {
 			check(Native.getFileContent(path).equals(sample), "UTF-16LE round trip");
 			Files.write(file, sample.getBytes(StandardCharsets.UTF_16)); // Big-endian with BOM
 			check(Native.getFileContent(path).equals(sample), "UTF-16BE round trip");
+			for (Charset encoding : new Charset[]{StandardCharsets.UTF_16LE, StandardCharsets.UTF_16BE}) {
+				Files.write(file, "\uFEFF".getBytes(encoding));
+				check(Native.getFileContent(path).isEmpty(), encoding + " BOM only");
+				byte[] words = "\uFEFFΩ!".getBytes(encoding);
+				Files.write(file, Arrays.copyOf(words, words.length - 1));
+				check(Native.getFileContent(path).equals("Ω\uFFFD"), encoding + " trailing half-word");
+			}
+			String longText = "x".repeat(4094) + "😀" + sample.repeat(1024);
+			check(Native.setFileContentUTF16(path, longText), "write multiple chunks");
+			check(Arrays.equals(Files.readAllBytes(file), ("\uFEFF" + longText).getBytes(StandardCharsets.UTF_16LE)), "multi-chunk UTF-16LE bytes");
 
 			String isolated = "a\uD83Db\uDE00c";
 			check(Native.setFileContent(path, isolated), "write individual UTF-16 units");
