@@ -1,0 +1,45 @@
+import string;
+
+// Compile with bin/flowc1 tests/js_storage_prefix_test.flow js=storage.js and load
+// storage.js in a fresh browser page with Web Storage. Results appear in the console.
+TestStorage(name : string, put : (string, string) -> bool, get : (string, string) -> string, remove : (string) -> void);
+
+failures = ref 0;
+
+checkValue(store : TestStorage, key : string, expected : string) -> void {
+	actual = store.get(key, "<absent>");
+	if (actual != expected) {
+		failures := ^failures + 1;
+		println(store.name + " key '" + key + "': expected " + expected + ", got " + actual);
+	}
+}
+
+testPrefix(store : TestStorage, other : TestStorage) -> void {
+	prefix = "flow9-storage-test:group:";
+	matches = generate(0, 12, \i -> prefix + i2s(i));
+	keep = ["", "flow9-storage-test:group"];
+	keys = concat(matches, keep);
+	iter(keys, \key -> {
+		if (!store.put(key, store.name + key) || !other.put(key, other.name + key)) fail("Could not seed Web Storage");
+	});
+
+	store.remove(prefix + "*");
+	iter(matches, \key -> checkValue(store, key, "<absent>"));
+	iter(keep, \key -> checkValue(store, key, store.name + key));
+	iter(keys, \key -> checkValue(other, key, other.name + key));
+
+	// No matches remain. A repeated removal must leave both stores alone.
+	store.remove(prefix + "*");
+	iter(keep, \key -> checkValue(store, key, store.name + key));
+	iter(keys, \key -> checkValue(other, key, other.name + key));
+	iter(keys, \key -> { store.remove(key); other.remove(key); });
+}
+
+main() {
+	local = TestStorage("local", setKeyValue, getKeyValue, removeKeyValue);
+	session = TestStorage("session", setSessionKeyValue, getSessionKeyValue, removeSessionKeyValue);
+	testPrefix(local, session);
+	testPrefix(session, local);
+	if (^failures != 0) fail(i2s(^failures) + " storage prefix checks failed");
+	println("Storage prefix checks passed");
+}
