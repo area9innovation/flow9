@@ -17,7 +17,8 @@ runGraphicsLayers(samePixels : (Tropic, Stylesheet, Tropic) -> bool, liveErrors 
 		+ ".zeroBlue{border:0px solid blue}.active{border:inherit;border-color:blue}"
 		+ ".split{border:inherit}.split{border-color:blue}.clear{border:solid transparent}"
 		+ ".gold{border-color:gold}.g{border:5px linear-gradient(0deg,red,lime)}.b{border:5px solid blue}"
-		+ ".repaint{border:solid red;border-color:blue}.width{stroke-width:2px}");
+		+ ".repaint{border:solid red;border-color:blue}.width{stroke-width:2px}"
+		+ ".zeroGradient{border:0px linear-gradient(0deg,red,lime)}");
 	selected = TStyle(".selected");
 	item = TStyle(".item");
 	style = \name -> lookupTreeDef(css.styles, name, StyleWithSelectors(defCssStyle,makeTree())).style;
@@ -25,7 +26,12 @@ runGraphicsLayers(samePixels : (Tropic, Stylesheet, Tropic) -> bool, liveErrors 
 	choices = makeTree1("chosen", color);
 	left = setTree(choices, "left", mergeCssStyle(mergeCssStyle(reset, fg), color));
 	groups = setTree(left, "right", mergeCssStyle(reset, mergeCssStyle(fg, color)));
-	sheet = Stylesheet(setTree(css.styles, ".button", StyleWithSelectors(defCssStyle, groups)));
+	resetSources = [".purple", ".hide", ".clear", ".item"];
+	manualResets = fold(resetSources, groups, \acc, name -> {
+		source = style(name);
+		setTree(acc, name, CssStyle(source with border=[], borderMode=CssBorderReplace()));
+	});
+	sheet = Stylesheet(setTree(css.styles, ".button", StyleWithSelectors(defCssStyle, manualResets)));
 	path = [GRect(10.0,10.0,36.0,24.0)];
 	failures = ref liveErrors;
 	check = \label, layers : [TGraphicsStyle], expected : [GraphicsStyle] -> {
@@ -103,7 +109,19 @@ runGraphicsLayers(samePixels : (Tropic, Stylesheet, Tropic) -> bool, liveErrors 
 	check("reset and recolor in separate layers", [item, TStyle(".reset"), selected], [Stroke(255)]);
 	iter(["left", "right"], \group -> check("reset in merged " + group + " group", [item, TStyleWithSelector(".button", group)], [Stroke(255)]));
 	check("widthless transparent paint is not a reset", [purple, TStyle(".clear"), selected], blue3);
+	iter(resetSources, \name -> check("manual reset copied from " + name, [item, TStyleWithSelector(".button", name), selected], [Stroke(255)]));
 	limeGradient = StrokeLineGradient(270.0, [GradientPoint(0xff0000, 1.0, 0.0), GradientPoint(0x00ff00, 1.0, 1.0)]);
+	zeroGradient = TStyle(".zeroGradient");
+	line3 = TStyle(".line3");
+	red3 = [red, StrokeWidth(3.0)];
+	gradient2 = [red, limeGradient, StrokeWidth(2.0)];
+	check("paired width keeps its independent paint", [zeroGradient, line3], red3);
+	iter([StrokeWidth(2.0), TStyle(".width")], \w -> {
+		check("later paired width supersedes standalone width", [zeroGradient, w, line3], red3);
+		check("later standalone width reveals gradient", [zeroGradient, line3, w], gradient2);
+		check("paint alone does not supersede width", [zeroGradient, w, TStyle(".line")], gradient2);
+		check("superseded width does not reveal solid overlay", [zero, w, line3, selected], red3);
+	});
 	g = TStyle(".g"); b = TStyle(".b");
 	check("ordinary gradient and solid", [g, b], concat(blue5, [limeGradient]));
 	check("unused earlier color before gradient and solid", [TStyle(".gold"), g, b], concat(blue5, [limeGradient]));
@@ -129,21 +147,27 @@ main() {
 				println("Indistinguishable Qt border width controls"); quit(1);
 			}
 		});
-		// Toggle an overridden color on the same mounted dynamic shape. Compare
-		// against both paints: serialized SVG cannot establish Qt's gradient priority.
-		css = parseCss(".g{border:5px linear-gradient(0deg,red,lime)}.b{border:5px solid blue}.unused{border-color:gold}");
+		// Toggle obsolete colors and widths on the same mounted shape. SVG alone
+		// cannot establish which of the solid and gradient paints Qt used.
+		css = parseCss(".g{border:5px linear-gradient(0deg,red,lime)}.b{border:5px solid blue}.unused{border-color:gold}"
+			+ ".zero{border:0px linear-gradient(0deg,red,lime)}.line{stroke:red;stroke-width:3px}");
 		g = TStyle(".g"); b = TStyle(".b"); unused = TStyle(".unused");
 		plain = [g, b]; withUnused = [unused, g, b];
 		gradient = StrokeLineGradient(270.0, [GradientPoint(0xff0000, 1.0, 0.0), GradientPoint(0x00ff00, 1.0, 1.0)]);
 		gradientPic = pixels(TGraphics(path, [gradient, StrokeWidth(5.0)]), emptyStylesheet);
 		if (gradientPic == widthSamples[4]) { println("Indistinguishable gradient and blue controls"); quit(1); }
-		styles = make(plain); errors = ref 0;
+		red3Pic = pixels(TGraphics(path, [Stroke(0xff0000), StrokeWidth(3.0)]), emptyStylesheet);
+		gradient2Pic = pixels(TGraphics(path, [gradient, StrokeWidth(2.0)]), emptyStylesheet);
+		z = TStyle(".zero"); line = TStyle(".line"); w = StrokeWidth(2.0);
+		frames : [Pair<[TGraphicsStyle], string>] = [Pair(plain, gradientPic), Pair(withUnused, gradientPic), Pair(plain, gradientPic),
+			Pair([z, line], red3Pic), Pair([z, w, line], red3Pic), Pair([z, line, w], gradient2Pic), Pair([z, w, line], red3Pic)];
+		styles = make(frames[0].first); errors = ref 0;
 		mounted = renderForm(tropic2form(TDynamicGraphics(const(path), styles), css), const(WidthHeight(64.0,64.0)), [], []);
 		iter(mounted.clips, \c -> addChild(getStage(), c));
-		iterAsync([plain, withUnused, plain, withUnused], \layer, done, __ -> {
-			next(styles, layer);
+		iterAsync(frames, \frame, done, __ -> {
+			next(styles, frame.first);
 			timer(30, \-> {
-				if (getSnapshotBox(0,0,64,64) != gradientPic) { println("Wrong mounted gradient: " + toString(layer)); errors := ^errors + 1; }
+				if (getSnapshotBox(0,0,64,64) != frame.second) { println("Wrong mounted paint: " + toString(frame.first)); errors := ^errors + 1; }
 				done();
 			});
 		}, \-> {

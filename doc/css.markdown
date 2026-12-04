@@ -72,7 +72,9 @@ earlier width. Within a single selector, the same shorthand replaces the
 earlier border, including its width. Explicit graphics between named layers
 keep their order. A later standalone `StrokeWidth(2.0)` can make a zero-width
 border visible; otherwise that border supplies neither paint nor width to a
-separate SVG stroke. A width supplied alongside an SVG stroke belongs to it.
+separate SVG stroke. The last graphics width wins: a width supplied alongside
+an SVG stroke belongs to that stroke and supersedes any earlier standalone
+width. Paint without a width leaves the previous width in effect.
 
 Ordinary named layers contribute solid strokes and line gradients separately,
 just like explicit graphics: Qt uses the line gradient when both are present.
@@ -96,7 +98,8 @@ a parsed style preserves its mode. To **replace** the whole border on a parsed s
 	replacement = CssStyle(parsed with border=[Stroke(255)], borderMode=CssBorderReplace());
 
 Merging `replacement` over a 5px border gives a blue stroke at the default width of 1px.
-Use `border=[]` with the same mode to clear it.
+Use `border=[]` with the same mode to clear it, even when the source style
+contains a transparent color or a saved hidden width in `.svgExtra`.
 
 For SVG paint, use `cssStyleFill(style)`: `Some(0)` paints black, any other
 `Some(rgb)` paints that color, and `None()` has no fill color. The positional

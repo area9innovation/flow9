@@ -326,8 +326,10 @@ addCssDeclaration2style(
 			if (prop == "border") {
 				eitherMap(cssTerm2Border(bound, addWarning), \border -> {
 					reset = bound == CssInherit();
-					replacement = CssStyle(style with border=border, borderMode=mode(if (reset) CssBorderClears(true, true) else CssBorderReplace()),
-						svgExtra=markTransparentOverride(style.svgExtra, !reset && !hasCssStrokePaint(border)));
+					transparent = !reset && !hasCssStrokePaint(border);
+					behavior = if (transparent || reset) CssBorderClears(true, reset) else CssBorderReplace();
+					replacement = CssStyle(style with border=border, borderMode=mode(behavior),
+						svgExtra=markTransparentOverride(style.svgExtra, transparent));
 					composeFullCssBorder(style, replacement);
 				}, style);
 			} else eitherMap(cssBorderTermColor(bound, None()), \paint ->
@@ -986,7 +988,7 @@ cssBorderBehavior(mode : CssBorderMode) -> CssBorderMode {
 clearsCssBorderWidth(style : CssStyle) -> bool {
 	switch (cssBorderBaseMode(style.borderMode)) {
 		CssBorderClears(__, width): width;
-		CssBorderReplace(): style.border == [] && !hasTransparentBorder(style); // manual empty replacement
+		CssBorderReplace(): style.border == [];
 		default: false;
 	}
 }
@@ -1067,12 +1069,15 @@ resolveCssBorder(style : CssStyle, foreground : int) -> [GraphicsStyle] {
 // that draw a border whenever .border is nonempty. Restore its computed width
 // only for the cascade. An explicit manual replacement supersedes this value.
 expandHiddenBorder(style : CssStyle) -> CssStyle {
-	if (lookupTree(style.svgExtra, "border-color") != Some(CssName("transparent"))) style else
-	switch (lookupTreeDef(style.svgExtra, "border-width", CssInherit()) : CssTerm) {
+	if (lookupTree(style.svgExtra, "border-color") != Some(CssName("transparent"))) style
+	else if (style.borderMode == CssBorderReplace()) {
+		// The caller replaced the graphics, even if the source style's metadata was copied.
+		CssStyle(style with svgExtra=removeFromTree(markTransparentOverride(style.svgExtra, false), "border-width"));
+	} else switch (lookupTreeDef(style.svgExtra, "border-width", CssInherit()) : CssTerm) {
 		CssDouble(width): {
 			extra = removeFromTree(style.svgExtra, "border-width");
 			if (style.borderMode == CssBorderFromValue() && !hasCssStrokePaint(style.border) && !containsStruct(style.border, StrokeWidth(0.0))) {
-				CssStyle(style with border=concat([StrokeWidth(width)], style.border), borderMode=CssBorderReplace(), svgExtra=extra);
+				CssStyle(style with border=concat([StrokeWidth(width)], style.border), borderMode=CssBorderClears(true, false), svgExtra=extra);
 			} else CssStyle(style with svgExtra=markTransparentOverride(extra, isTransparentOverride(style)));
 		}
 		default: style;
@@ -1094,6 +1099,17 @@ independentCssStroke(style : CssStyle) -> bool {
 	style.stroke != defCssStyle.stroke || hasCssStrokePaint(style.background);
 }
 
+// Only the last graphics width matters. A positive standalone width can reveal
+// a zero CSS border; a width supplied with independent paint belongs to it.
+lastGraphicsWidthRevealsBorder(layers : [CssStyle], borderWidthLayer : int) -> bool {
+	lastWidth = lastfindi(layers, \s -> s.strokeWidth != defCssStyle.strokeWidth || containsStruct(s.background, StrokeWidth(0.0)));
+	eitherMap(lastWidth, \i -> {
+		s = layers[i];
+		width = if (s.strokeWidth != defCssStyle.strokeWidth) s.strokeWidth else extractStruct(s.background, StrokeWidth(0.0)).width;
+		i >= borderWidthLayer && !independentCssStroke(s) && width > 0.0;
+	}, false);
+}
+
 cssGraphicsBorderLayers(styles : [CssStyle], independentStroke : bool) -> [[GraphicsStyle]] {
 	layers = map(styles, expandHiddenBorder);
 	// Native graphics have separate solid and gradient paints. Full named layers
@@ -1112,16 +1128,9 @@ cssGraphicsBorderLayers(styles : [CssStyle], independentStroke : bool) -> [[Grap
 		);
 	});
 	width = extractStruct(elementAt(layers, sources.widthLayer, defCssStyle).border, StrokeWidth(1.0)).width;
-	// A standalone graphics width after a zero border width can reveal that
-	// border. A width paired with independent SVG paint belongs to that stroke.
-	zeroBorder = if (width != 0.0) false else {
-		lastWidth = fold(subrange(layers, sources.widthLayer, length(layers)), 0.0, \w, s -> {
-			if (independentCssStroke(s)) w else if (s.strokeWidth != defCssStyle.strokeWidth) s.strokeWidth
-			else extractStruct(s.background, StrokeWidth(w)).width;
-		});
-		lastWidth <= 0.0 && (sources.solidLayer >= 0 || sources.gradientLayer >= 0);
-	};
-	hidden = sources.transparent || (zeroBorder && (independentStroke || exists(layers, independentCssStroke)));
+	zeroBorder = width == 0.0 && (sources.solidLayer >= 0 || sources.gradientLayer >= 0);
+	hidden = sources.transparent || (zeroBorder && (independentStroke || exists(layers, independentCssStroke))
+		&& !lastGraphicsWidthRevealsBorder(layers, sources.widthLayer));
 	mapi(layers, \i, layer -> {
 		border = resolveCssBorder(layer, sources.foreground);
 		filter(border, \item -> switch (item : GraphicsStyle) {
