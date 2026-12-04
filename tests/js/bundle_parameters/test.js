@@ -39,12 +39,16 @@ test('bare and empty fields override defaults; bootstrap returns the first raw v
 
 test('page and script paths never supply fields; a host can pass a URL or raw query', () => {
 	const host = new URL('https://example.invalid/embedded.html?name=embedded');
-	for (const input of [host, host.href, '?name=embedded', 'name=embedded']) {
+	for (const input of [host, host.href, '?name=embedded', 'name=embedded',
+		new URLSearchParams('lang=en&name=embedded'), 'ui:theme=dark&name=embedded']) {
 		const app = load('/guides&name&extras/book.html', input);
 		assert.equal(app.scriptName, 'embedded');
 		assert.equal(typeof app.window.setLeaveWarningText, 'function');
 		assert.equal(app.getUrlParameter('name', 'scripts&name&assets/flow.js'), 'bundle');
 	}
 	assert.equal(load('', 'https://example.invalid/guides&name&extras/book.html').scriptName, 'bundle');
+	assert.equal(load('', new URL('ui:theme=dark&name=embedded')).scriptName, 'bundle');
+	assert.equal(load('').getUrlParameter('name', new URLSearchParams('name=a%2Bb%20c&name=second')), 'a%2Bb+c');
+	assert.equal(load('?name', new URLSearchParams('name=embedded')).scriptName, '');
 	assert.equal(load('', 'name=guide?part&extra=one').scriptName, 'guide?part');
 });
