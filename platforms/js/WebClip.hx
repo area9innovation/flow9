@@ -1,6 +1,8 @@
 import js.html.WheelEvent;
 import haxe.Json;
+import haxe.extern.EitherType;
 import js.Browser;
+import pixi.core.display.DisplayObject;
 import pixi.core.math.Point;
 
 using DisplayObjectHelper;
@@ -12,6 +14,8 @@ class WebClip extends NativeWidgetClip {
 	private var shrinkToFit : Dynamic = null;
 	private var noScroll : Bool = false;
 	private var passEvents : Bool = false;
+	private var acceptsFrameEvents : Bool = true;
+	private var onCrossDomainMessage : js.html.MessageEvent -> Void;
 
 	private static function isUrl(str) : Bool {
 		return ~/^(\S+[.?][^\/\s]+(\/\S+|\/|))$/g.match(str);
@@ -84,7 +88,7 @@ class WebClip extends NativeWidgetClip {
 
 		iframe.allowFullscreen = true;
 		iframe.frameBorder = "no";
-		iframe.callflow = cb; // Store for crossdomain calls
+		iframe.callflow = function(args : Array<String>) { return acceptsFrameEvents ? cb(args) : ""; };
 
 		iframe.id = nativeWidget.id + "_iframe";
 		nativeWidget.appendChild(iframe);
@@ -93,16 +97,26 @@ class WebClip extends NativeWidgetClip {
 			appendReloadBlock();
 		}
 
-		var onCrossDomainMessage : js.html.MessageEvent -> Void = null;
-		function removeCrossDomainListener() {
-			if (onCrossDomainMessage != null) {
-				Browser.window.removeEventListener('message', onCrossDomainMessage);
-				onCrossDomainMessage = null;
+		var loadedWindow : js.html.Window = null;
+		var pendingLoad = false;
+		on("removed", function() {
+			acceptsFrameEvents = false;
+			removeCrossDomainListener();
+		});
+		on("added", function() {
+			acceptsFrameEvents = true;
+			// Reparenting before the next draw can retain the document. A new browsing context gets its own load.
+			if (loadedWindow != null && loadedWindow == iframe.contentWindow) {
+				if (pendingLoad) iframe.onload();
+				else if (onCrossDomainMessage != null) Browser.window.addEventListener('message', onCrossDomainMessage);
 			}
-		}
-		on("removed", removeCrossDomainListener);
+		});
 		iframe.onload = function() {
 			removeCrossDomainListener();
+			onCrossDomainMessage = null;
+			loadedWindow = iframe.contentWindow;
+			pendingLoad = !acceptsFrameEvents;
+			if (pendingLoad || loadedWindow == null) return;
 			try {
 				var iframeDocument = iframe.contentWindow.document;
 				try {
@@ -166,11 +180,12 @@ class WebClip extends NativeWidgetClip {
 					}
 
 					ondone("OK");
+					if (!acceptsFrameEvents) return; // The load callback can close the form.
 
 					if (Platform.isIOS && (url.indexOf("flowjs") >= 0 || url.indexOf("lslti_provider") >= 0)) {
 						iframe.scrolling = "no";
 					}
-					iframe.contentWindow.callflow = cb;
+					iframe.contentWindow.callflow = iframe.callflow;
 					iframe.contentWindow.is_callflow_defined = true;
 					if (iframe.contentWindow.pushCallflowBuffer) {
 						iframe.contentWindow.pushCallflowBuffer();
@@ -178,8 +193,9 @@ class WebClip extends NativeWidgetClip {
 					if (Platform.isIOS && iframe.contentWindow.setSplashScreen != null) {
 						iframe.scrolling = "no"; // Obviousely it is flow page.
 					}
-				} catch(e : Dynamic) { Errors.report(e); ondone(e);}
+				} catch(e : Dynamic) { Errors.report(e); if (acceptsFrameEvents) ondone(e); }
 			} catch(e : Dynamic) {
+				if (!acceptsFrameEvents) return;
 				// Keep working in case of CORS error
 				onCrossDomainMessage = function(e : js.html.MessageEvent) {
 					try {
@@ -213,6 +229,18 @@ class WebClip extends NativeWidgetClip {
 				ondone("OK");
 			}
 		};
+	}
+
+	private function removeCrossDomainListener() : Void {
+		if (onCrossDomainMessage != null) Browser.window.removeEventListener('message', onCrossDomainMessage);
+	}
+
+	public override function destroy(?options : EitherType<Bool, DestroyOptions>) : Void {
+		acceptsFrameEvents = false;
+		iframe.onload = null;
+		removeCrossDomainListener();
+		onCrossDomainMessage = null;
+		super.destroy(options);
 	}
 
 	private function applyShrinkToFit() {
