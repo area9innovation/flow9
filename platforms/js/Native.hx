@@ -3629,220 +3629,57 @@ Native.memoryLeakReset();
 	static var jsonDoubleZero : Dynamic;
 	static var jsonStringEmpty : Dynamic;
 
-	// Chrome and maybe other browsers faster with for(var f in o) that with Object.getOwnPropertyNames
-	private static function object2JsonStructsCompacting(o : Dynamic, sDict : Dynamic, jsDict : Dynamic, nDict : Dynamic) : Dynamic {
+	// JSON.parse returns a tree. Native message data can also contain shared objects and cycles.
+	private static function object2JsonStructs(o : Dynamic, checkCycles : Bool) : Dynamic {
 		untyped __js__("
-		if (Array.isArray(o)) {
-			var n = o.length;
-			var a1 = Array(n);
-			for (var i=0; i<n; i++) {
-				a1[i] = Native.object2JsonStructs(o[i], sDict, jsDict, nDict);
-			}
-			var obj = { _id : Native.sidJsonArray };
-			obj[Native.sidJsonArrayVal] = a1;
-			return obj;
-		} else {
-			var t = typeof o;
-			switch (t) {
+		var frames = [];
+		var ancestors = checkCycles && typeof Set === 'function' ? new Set() : null;
+		function convert(value) {
+			switch (typeof value) {
 				case 'string':
-					if (o === '') return Native.jsonStringEmpty;
-					var obj = jsDict[o];
-					if (obj == undefined) {
-						var s = sDict[o];
-						if (s === undefined) {
-							s = o;
-							sDict[o] = s;
-						}
-						obj = { _id : Native.sidJsonString };
-						obj[Native.sidJsonStringVal] = s;
-						jsDict[o] = obj;
-					}
+					var obj = HaxeRuntime.makeEmptyStruct(Native.sidJsonString);
+					obj[Native.sidJsonStringVal] = value;
 					return obj;
 				case 'number':
-					if (o === 0.0) return Native.jsonDoubleZero;
-					var obj = nDict[o];
-					if (obj === undefined) {
-						obj = { _id : Native.sidJsonDouble };
-						obj[Native.sidJsonDoubleVal] = o;
-						nDict[o] = obj;
-					}
+					var obj = HaxeRuntime.makeEmptyStruct(Native.sidJsonDouble);
+					obj[Native.sidJsonDoubleVal] = value;
 					return obj;
-				case 'boolean': return o ? Native.jsonBoolTrue : Native.jsonBoolFalse;
-				default:
-					if(o == null) {
-						return Native.jsonNull;
-					} else {
-						var mappedFields = [];
-						for(var f in o) {
-							var a2 = Native.object2JsonStructs(o[f], sDict, jsDict, nDict);
-							var obj = { _id : Native.sidPair };
-							var cf = sDict[f];
-							if (cf === undefined) {
-								cf = f;
-								sDict[f] = cf;
-							}
-							obj[Native.sidPairFirst] = cf;
-							obj[Native.sidPairSecond] = a2;
-							mappedFields.push(obj);
-						}
-						var obj = { _id : Native.sidJsonObject};
-						obj[Native.sidJsonObjectFields] = mappedFields;
-						return obj;
-					}
+				case 'boolean': return value ? Native.jsonBoolTrue : Native.jsonBoolFalse;
 			}
-		}");
-
-		return "";
-	}
-
-	// Firefox and maybe other browsers faster with Object.getOwnPropertyNames that with for(var f in o)
-	private static function object2JsonStructsCompacting_FF(o : Dynamic, sDict : Dynamic, jsDict : Dynamic, nDict : Dynamic) : Dynamic {
-		untyped __js__("
-		if (Array.isArray(o)) {
-			var n = o.length;
-			var a1 = Array(n);
-			for (var i=0; i<n; i++) {
-				a1[i] = Native.object2JsonStructs_FF(o[i], sDict, jsDict, nDict);
+			if (value == null) return Native.jsonNull;
+			var isArray = Array.isArray(value);
+			var keys = isArray ? null : Object.keys(value);
+			var items = new Array(isArray ? value.length : keys.length);
+			var obj = HaxeRuntime.makeEmptyStruct(isArray ? Native.sidJsonArray : Native.sidJsonObject);
+			obj[isArray ? Native.sidJsonArrayVal : Native.sidJsonObjectFields] = items;
+			if (items.length) {
+				if (checkCycles) {
+					var seen = ancestors ? ancestors.has(value) : frames.some(function(frame) { return frame.input === value; });
+					if (seen) throw new Error('Cyclic JSON value');
+					if (ancestors) ancestors.add(value);
+				}
+				frames.push({ input: value, keys: keys, items: items, next: 0 });
 			}
-			var obj = { _id : Native.sidJsonArray };
-			obj[Native.sidJsonArrayVal] = a1;
 			return obj;
-		} else {
-			var t = typeof o;
-			switch (t) {
-				case 'string':
-					if (o === '') return Native.jsonStringEmpty;
-					var obj = jsDict[o];
-					if (obj == undefined) {
-						var s = sDict[o];
-						if (s === undefined) {
-							s = o;
-							sDict[o] = s;
-						}
-						obj = { _id : Native.sidJsonString };
-						obj[Native.sidJsonStringVal] = s;
-						jsDict[o] = obj;
-					}
-					return obj;
-				case 'number':
-					if (o === 0.0) return Native.jsonDoubleZero;
-					var obj = nDict[o];
-					if (obj === undefined) {
-						obj = { _id : Native.sidJsonDouble };
-						obj[Native.sidJsonDoubleVal] = o;
-						nDict[o] = obj;
-					}
-					return obj;
-				case 'boolean': return o ? Native.jsonBoolTrue : Native.jsonBoolFalse;
-				default:
-					if(o == null) {
-						return Native.jsonNull;
-					} else {
-						var mappedFields = Object.getOwnPropertyNames(o);
-						for(var i=0; i< mappedFields.length; i++) {
-							var f = mappedFields[i];
-							var cf = sDict[f];
-							if (cf === undefined) {
-								cf = f;
-								sDict[f] = cf;
-							}
-
-							var a2 = Native.object2JsonStructs_FF(o[f], sDict, jsDict, nDict);
-							var obj = { _id : Native.sidPair };
-							obj[Native.sidPairFirst] = cf;
-							obj[Native.sidPairSecond] = a2;
-							mappedFields[i] = obj;
-						}
-						var obj = { _id : Native.sidJsonObject};
-						obj[Native.sidJsonObjectFields] = mappedFields;
-						return obj;
-					}
+		}
+		var result = convert(o);
+		while (frames.length) {
+			var frame = frames[frames.length - 1];
+			var i = frame.next++;
+			if (i == frame.items.length) {
+				frames.pop();
+				if (ancestors) ancestors.delete(frame.input);
+			} else if (frame.keys == null) {
+				frame.items[i] = convert(frame.input[i]);
+			} else {
+				var key = frame.keys[i];
+				var pair = HaxeRuntime.makeEmptyStruct(Native.sidPair);
+				pair[Native.sidPairFirst] = key;
+				pair[Native.sidPairSecond] = convert(frame.input[key]);
+				frame.items[i] = pair;
 			}
-		}");
-
-		return "";
-	}
-
-	private static function object2JsonStructs(o : Dynamic) : Dynamic {
-		untyped __js__("
-		if (Array.isArray(o)) {
-			var a1 = Native.map(o,Native.object2JsonStructs);
-			var obj = { _id : Native.sidJsonArray };
-			obj[Native.sidJsonArrayVal] = a1;
-			return obj;
-		} else {
-			var t = typeof o;
-			switch (t) {
-				case 'string':
-					var obj = { _id : Native.sidJsonString };
-					obj[Native.sidJsonStringVal] = o;
-					return obj;
-				case 'number':
-					var obj = { _id : Native.sidJsonDouble };
-					obj[Native.sidJsonDoubleVal] = o;
-					return obj;
-				case 'boolean': return o ? Native.jsonBoolTrue : Native.jsonBoolFalse;
-				default:
-					if(o == null) {
-						return Native.jsonNull;
-					} else {
-						var mappedFields = [];
-						for(var f in o) {
-							var a2 = Native.object2JsonStructs(o[f]);
-							var obj = { _id : Native.sidPair };
-							obj[Native.sidPairFirst] = f;
-							obj[Native.sidPairSecond] = a2;
-							mappedFields.push(obj);
-						}
-						var obj = { _id : Native.sidJsonObject};
-						obj[Native.sidJsonObjectFields] = mappedFields;
-						return obj;
-					}
-			}
-		}");
-
-		return "";
-	}
-
-	// Firefox and maybe other browsers faster with Object.getOwnPropertyNames that with for(var f in o)
-	private static function object2JsonStructs_FF(o : Dynamic) : Dynamic {
-		untyped __js__("
-		if (Array.isArray(o)) {
-			var a1 = Native.map(o,Native.object2JsonStructs_FF);
-			var obj = { _id : Native.sidJsonArray};
-			obj[Native.sidJsonArrayVal] = a1;
-			return obj;
-		} else {
-			var t = typeof o;
-			switch (t) {
-				case 'string':
-					var obj = { _id : Native.sidJsonString };
-					obj[Native.sidJsonStringVal] = o;
-					return obj;
-				case 'number':
-					var obj = { _id : Native.sidJsonDouble };
-					obj[Native.sidJsonDoubleVal] = o;
-					return obj;
-				case 'boolean': return o ? Native.jsonBoolTrue : Native.jsonBoolFalse;
-				default:
-					if(o == null) {
-						return Native.jsonNull;
-					} else {
-						var mappedFields = Object.getOwnPropertyNames(o);
-						for(var i=0; i< mappedFields.length; i++) {
-							var f = mappedFields[i];
-							var a2 = Native.object2JsonStructs_FF(o[f]);
-							var obj = { _id : Native.sidPair };
-							obj[Native.sidPairFirst] = f;
-							obj[Native.sidPairSecond] = a2;
-							mappedFields[i] = obj;
-						}
-						var obj = { _id : Native.sidJsonObject};
-						obj[Native.sidJsonObjectFields] = mappedFields;
-						return obj;
-					}
-			}
-		}");
+		}
+		return result;");
 
 		return "";
 	}
@@ -3859,8 +3696,8 @@ Native.memoryLeakReset();
 			Native.sidJsonDouble = HaxeRuntime._structids_.get("JsonDouble");
 			Native.sidJsonDoubleVal = HaxeRuntime._structargs_.get(Native.sidJsonDouble)[0];
 
-			Native.jsonBoolTrue = HaxeRuntime.fastMakeStructValue("JsonBool", true);
-			Native.jsonBoolFalse = HaxeRuntime.fastMakeStructValue("JsonBool", false);
+			Native.jsonBoolTrue = HaxeRuntime.makeStructValue("JsonBool", [true], null);
+			Native.jsonBoolFalse = HaxeRuntime.makeStructValue("JsonBool", [false], null);
 
 			Native.sidPair = HaxeRuntime._structids_.get("Pair");
 			Native.sidPairFirst = HaxeRuntime._structargs_.get(Native.sidPair)[0];
@@ -3882,17 +3719,12 @@ Native.memoryLeakReset();
 
 		untyped __js__("
 			try {
+				var value = JSON.parse(json);
 				if (Platform.isIOS && json.length > 1024) {
-					// on IOS memory restriction is very tight so we try to not create duplicate strings if possible
-					// it might have advantages for quite long parsed string only
-					return Platform.isFirefox ?
-					Native.object2JsonStructsCompacting_FF(JSON.parse(json), {}, {}, {}) :
-					Native.object2JsonStructsCompacting(JSON.parse(json), {}, {}, {});
-				} else {
-					return Platform.isFirefox ?
-					Native.object2JsonStructs_FF(JSON.parse(json)) :
-					Native.object2JsonStructs(JSON.parse(json));
+					if (value === '') return Native.jsonStringEmpty;
+					if (value === 0) return Native.jsonDoubleZero;
 				}
+				return Native.object2JsonStructs(value, false);
 			} catch (e) {
 				return Native.jsonDoubleZero;
 			}
@@ -3907,9 +3739,7 @@ Native.memoryLeakReset();
 
 		untyped __js__("
 			try {
-				return Platform.isFirefox ?
-				Native.object2JsonStructs_FF(obj) :
-				Native.object2JsonStructs(obj);
+				return Native.object2JsonStructs(obj, true);
 			} catch (e) {
 				return Native.jsonNull;
 			}
