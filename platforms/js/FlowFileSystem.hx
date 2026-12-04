@@ -35,6 +35,7 @@ class FlowFileSystem {
 			}
 		}, false);
 		xhr.addEventListener("error", function(e : Dynamic) { onError(xhr.responseText); }, false);
+		FlowXhr.applyCredentials(xhr);
 		xhr.send("");
 	}
 

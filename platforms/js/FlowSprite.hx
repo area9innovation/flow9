@@ -151,6 +151,7 @@ class FlowSprite extends Sprite {
 				};
 
 				svgXhr.open('GET', url, true);
+				FlowXhr.applyCredentials(svgXhr);
 				svgXhr.send();
 			} else {
 				loadTexture();
@@ -431,6 +432,7 @@ class FlowSprite extends Sprite {
 				svgXhr.setRequestHeader(header[0], header[1]);
 			}
 
+			FlowXhr.applyCredentials(svgXhr);
 			svgXhr.send();
 		} else {
 			loadImageSource();

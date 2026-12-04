@@ -25,19 +25,6 @@ class HttpSupport {
 	static var defaultResponseEncoding = null;
 
 	#if (js && !flow_nodejs)
-	private static var XMLHttpRequestOverriden : Bool = false;
-	private static var CORSCredentialsEnabled = true;
-	private static function overrideXMLHttpRequest() {
-		XMLHttpRequestOverriden = true;
-
-		untyped __js__("
-			XMLHttpRequest.prototype.realSend = XMLHttpRequest.prototype.send;
-			var newSend = function(vData) { this.withCredentials = HttpSupport.CORSCredentialsEnabled; this.realSend(vData); };
-			XMLHttpRequest.prototype.send = newSend;
-		");
-	}
-
-
 	private static function isBinflow(url : String) : Bool {
 		var binflow_pos  = url.indexOf(".binflow");
 		var q_pos = url.indexOf("?");
@@ -45,9 +32,9 @@ class HttpSupport {
 	}
 
 	private static function doBinflowHttpRequest(url : String, onDataFn : String -> Void, onErrorFn : String -> Void, onProgressFn : Float -> Float -> Void, onStatusFn : Int -> Void) : Void {
-		var xhr = untyped __js__ ('new XMLHttpRequest();');
+		var xhr = new js.html.XMLHttpRequest();
 		xhr.open("GET", url, true);
-		xhr.responseType = "arraybuffer";
+		xhr.responseType = ARRAYBUFFER;
 		xhr.onload = function (oEvent) {
 			if (onStatusFn != null) onStatusFn(xhr.status);
 			if (xhr.status != 200)  { onErrorFn("HTTP error : " + xhr.status); return; }
@@ -60,13 +47,14 @@ class HttpSupport {
 		};
 		xhr.addEventListener("error", function(e : Dynamic) { onErrorFn("IO error"); }, false);
 		if (onProgressFn != null) xhr.addEventListener("progress", function(e : Dynamic) { if (e.lengthComputable) onProgressFn(e.loaded, e.total); }, false);
+		FlowXhr.applyCredentials(xhr);
 		xhr.send(null);
 	}
 
 	private static function doBinaryHttpRequest(url : String, onDataFn : String -> Void, onErrorFn : String -> Void, onProgressFn : Float -> Float -> Void, onStatusFn : Int -> Void) : Void {
-		var xhr = untyped __js__ ('new XMLHttpRequest();');
+		var xhr = new js.html.XMLHttpRequest();
 		xhr.open("GET", url, true);
-		xhr.responseType = "arraybuffer";
+		xhr.responseType = ARRAYBUFFER;
 		xhr.onload = function (oEvent) {
 			if (onStatusFn != null) onStatusFn(xhr.status);
 			if (xhr.status != 200)  { onErrorFn("HTTP error : " + xhr.status); return; }
@@ -75,11 +63,12 @@ class HttpSupport {
 		};
 		xhr.addEventListener("error", function(e : Dynamic) { onErrorFn("IO error"); }, false);
 		if (onProgressFn != null) xhr.addEventListener("progress", function(e : Dynamic) { if (e.lengthComputable) onProgressFn(e.loaded, e.total); }, false);
+		FlowXhr.applyCredentials(xhr);
 		xhr.send(null);
 	}
 
 	public static function enableCORSCredentials(enabled : Bool) : Void {
-		CORSCredentialsEnabled = enabled;
+		FlowXhr.credentialsEnabled = enabled;
 	}
 	#end
 
@@ -190,7 +179,7 @@ class HttpSupport {
 		request.end();
 		#else
 		#if js
-		if (!XMLHttpRequestOverriden) overrideXMLHttpRequest();
+		FlowXhr.httpStarted = true;
 
 		if (isBinflow(url) && Util.getParameter("arraybuffer") != "0") {
 			var query = Lambda.fold(params, function(kv, query) {
@@ -209,6 +198,9 @@ class HttpSupport {
 
 #if js
 		var http = new haxe.Http(url);
+		#if !nwjs
+		http.withCredentials = FlowXhr.credentialsEnabled;
+		#end
 		// Set up timeout
 		var checkTimeout = function() {
 			if (!handled) {
@@ -410,7 +402,7 @@ class HttpSupport {
 
 		#if js
 
-		if (!XMLHttpRequestOverriden) overrideXMLHttpRequest();
+		FlowXhr.httpStarted = true;
 
 		if (isBinflow(url) && Util.getParameter("arraybuffer") != "0") {
 			var query = Lambda.fold(params, function(kv, query) {
@@ -544,7 +536,7 @@ class HttpSupport {
 
 		#if (js && !flow_nodejs)
 		// Browser JavaScript implementation
-		if (!XMLHttpRequestOverriden) overrideXMLHttpRequest();
+		FlowXhr.httpStarted = true;
 
 		// Add required headers for streaming
 		var hasAcceptHeader = false;
@@ -626,6 +618,7 @@ class HttpSupport {
 
 		// Setup request
 		xhr.open(method, finalUrl, async);
+		if (async) FlowXhr.applyCredentials(xhr);
 
 		// Add headers
 		for (header in headers) {
@@ -987,6 +980,7 @@ class HttpSupport {
 			loader.addEventListener("error", function(e : Dynamic) { onErrorFn("IO error"); }, false);
 			loader.addEventListener("progress", function(e : Dynamic) { if (e.lengthComputable) onProgressFn(e.loaded, e.total); }, false);
 			loader.open("GET", url, true);
+			FlowXhr.applyCredentials(loader);
 			loader.send("");
 		}
 		#end
@@ -1088,6 +1082,7 @@ class HttpSupport {
 			xhr.abort();
 		}
 
+		FlowXhr.applyCredentials(xhr);
 		xhr.send(form_data);
 		#end
 
@@ -1200,6 +1195,7 @@ class HttpSupport {
 			xhr.abort();
 		}
 
+		FlowXhr.applyCredentials(xhr);
 		xhr.send(form_data);
 
 		#end
@@ -1255,6 +1251,9 @@ class HttpSupport {
 			xhr.setRequestHeader(header[0], header[1]);
 		}
 
+		#if !flow_nodejs
+		FlowXhr.applyCredentials(xhr);
+		#end
 		xhr.send(form_data);
 
 		#else
@@ -1283,4 +1282,3 @@ class HttpSupport {
 		Native.println("Default response encoding switched to '" + encodingName + "'");
 	}
 }
-

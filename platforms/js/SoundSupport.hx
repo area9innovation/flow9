@@ -120,6 +120,7 @@ class SoundSupport {
 					};
 
 					audioXhr.onerror = onerror;
+					FlowXhr.applyCredentials(audioXhr);
 					audioXhr.send(null);
 				} else {
 					audio.load();
