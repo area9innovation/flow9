@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+#MISE description="Run every test:* task, continue after a failure, and print one result line per task"
+#
+# The list is every task that `mise tasks ls` prints with a name that starts with
+# `test:`. A new executable file under mise-tasks/test joins the run without a
+# change here. The exit status is 1 when a task failed, and when there is no task.
+#
+# `mise run --continue-on-error --jobs 1 'test:**'` runs the same tasks. This task
+# adds the summary at the end: one line per task with the result and the time.
+
+set -uo pipefail
+
+TASK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source-path=SCRIPTDIR source=_helpers.sh
+source "$TASK_DIR/_helpers.sh"
+
+cd "$FLOW" || exit 1
+mapfile -t tasks < <(mise tasks ls --no-header | awk '$1 ~ /^test:/ { print $1 }')
+
+if ((${#tasks[@]} == 0)); then
+  echo "mise lists no test:* task" >&2
+  exit 1
+fi
+
+print_flowc1
+print_flowcpp
+results=()
+any_failed=0
+for task in "${tasks[@]}"; do
+  echo
+  echo "==== $task"
+  start=$SECONDS
+  if mise run "$task"; then
+    results+=("$(printf 'ok    %-28s %4ss' "$task" "$((SECONDS - start))")")
+  else
+    results+=("$(printf 'FAIL  %-28s %4ss' "$task" "$((SECONDS - start))")")
+    any_failed=1
+  fi
+done
+
+echo
+echo "==== summary"
+printf '%s\n' "${results[@]}"
+exit "$any_failed"
