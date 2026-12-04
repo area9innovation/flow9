@@ -72,12 +72,20 @@ Set the proxy's request limits to match what the application accepts. If an
 input stream exceeds a limit or a read times out, the responder closes that
 connection and accepts the next one.
 
+An invalid port or JVM setting, or a failure to bind the listener, raises an
+exception from `runFastCGIServer`. If the request callback throws a runtime
+exception, the responder reports its type, causes and stack locations on
+standard error and uses the `onError` callback to produce the response.
+Exception messages and request values are omitted from this diagnostic.
+
 Requests to http://127.0.0.1/ttt will be forwarded to the responder.
 
-To run the record I/O check from the repository root without a web server:
+To check startup, record I/O and sequential requests without a web server,
+run these commands from the repository root. The separate source and class
+paths ensure the check uses the current runtime sources even after a JAR build.
 
 ```sh
 classes=$(mktemp -d)
-javac -cp platforms/java -d "$classes" tests/java/fastcgi/FastCgiRecordTest.java
+javac -classpath "$classes" -sourcepath platforms/java -d "$classes" tests/java/fastcgi/FastCgiRecordTest.java
 java -cp "$classes" com.area9innovation.flow.FastCgiRecordTest
 ```

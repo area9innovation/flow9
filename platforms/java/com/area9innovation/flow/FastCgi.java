@@ -8,8 +8,11 @@ import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.Set;
 
 public final class FastCgi extends NativeHost {
     public static final byte REQUEST_COMPLETE = 0;
@@ -34,13 +37,14 @@ public final class FastCgi extends NativeHost {
                             maxParams, maxBody, callback, onError);
                 } catch (EOFException | SocketTimeoutException e) {
                     // The proxy closed the connection or left it idle.
-                } catch (IOException | RuntimeException e) {
+                } catch (IOException e) {
                     System.err.println("FastCGI connection closed: " + e.getMessage());
+                } catch (RuntimeException e) {
+                    reportFailure("FastCGI connection closed", e);
                 }
             }
-        } catch (IOException | IllegalArgumentException e) {
-            System.err.println("FastCGI server failed: " + e.getMessage());
-            return null;
+        } catch (IOException e) {
+            throw new UncheckedIOException("FastCGI listener failed", e);
         }
     }
 
@@ -56,7 +60,7 @@ public final class FastCgi extends NativeHost {
         throw new IllegalArgumentException(key + " must be a positive integer");
     }
 
-    private static void serveConnection(InputStream input, OutputStream output, int maxParams, int maxBody,
+    static void serveConnection(InputStream input, OutputStream output, int maxParams, int maxBody,
             Func5<String, String, String, String, String, Object[]> callback, Func0<String> onError) throws IOException {
         Request request = null;
         while (true) {
@@ -146,8 +150,21 @@ public final class FastCgi extends NativeHost {
                 return callback.invoke(params.getOrDefault("SCRIPT_NAME", ""), params.getOrDefault("REQUEST_METHOD", ""),
                         params.getOrDefault("QUERY_STRING", ""), stream.toString("UTF-8"), props);
             } catch (RuntimeException e) {
+                reportFailure("FastCGI request callback failed", e);
                 return onError.invoke();
             }
+        }
+    }
+
+    private static void reportFailure(String context, RuntimeException failure) {
+        // Exception messages can contain request data. Only report types and stack locations.
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<Throwable, Boolean>());
+        for (Throwable cause = failure; cause != null && seen.add(cause); cause = cause.getCause()) {
+            System.err.println(context + ": " + cause.getClass().getName());
+            for (StackTraceElement frame : cause.getStackTrace()) {
+                System.err.println("\tat " + frame);
+            }
+            context = "Caused by";
         }
     }
 
