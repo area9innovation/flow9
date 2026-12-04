@@ -43,12 +43,11 @@ class BinaryParser {
 		return "";
 	}
 
-	public function decodeFloat(data, precisionBits, exponentBits): Float {
+	public function decodeFloat(data: String, precisionBits: Int, exponentBits: Int): Float {
+		var b = new BinaryBuffer(this.bigEndian, data);
+		b.checkBuffer(precisionBits + exponentBits + 1);
 		untyped __js__ ("
-			var b = (((typeof js !== 'undefined' && js) ?
-                                (b = new js.BinaryBuffer(this.bigEndian, data)) :
-                                (b = new js_BinaryBuffer(this.bigEndian, data))).checkBuffer(precisionBits + exponentBits + 1), b),
-			    bias = Math.pow(2, exponentBits - 1) - 1, signal = b.readBits(precisionBits + exponentBits, 1),
+			var bias = Math.pow(2, exponentBits - 1) - 1, signal = b.readBits(precisionBits + exponentBits, 1),
 			    exponent = b.readBits(precisionBits, exponentBits), significand = 0,
 			    divisor = 2, curByte = b.buffer.length + (-precisionBits >> 3) - 1,
 			    byteValue, startBit, mask;
