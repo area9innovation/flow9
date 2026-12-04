@@ -1705,11 +1705,21 @@ Native.memoryLeakReset();
 		// NOP
 	}
 
+	#if (flow_nodejs && flow_webmodule)
+	private static inline function isHeaderWhitespace(code : Int) : Bool {
+		return code == 32 || code == 9; // SP or HTAB
+	}
+	#end
+
 	public static inline function addHttpHeader(data: String) : Void {
 		#if (flow_nodejs && flow_webmodule)
-		var headerParts  = data.split(": ");
-		if (headerParts.length == 2) {
-			untyped response.set(headerParts[0], headerParts[1]);
+		var colon = data.indexOf(":");
+		if (colon >= 0) {
+			var start = colon + 1;
+			var end = data.length;
+			while (start < end && isHeaderWhitespace(data.charCodeAt(start))) start++;
+			while (end > start && isHeaderWhitespace(data.charCodeAt(end - 1))) end--;
+			untyped response.set(data.substring(0, colon), data.substring(start, end));
 		}
 		#end
 	}
