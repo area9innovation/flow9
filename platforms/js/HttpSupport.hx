@@ -1220,6 +1220,9 @@ class HttpSupport {
 		var xhr: Dynamic = untyped __js__("new XMLHttpRequest()");
 
 		xhr.open("POST", url, true);
+		#if !flow_nodejs
+		FlowXhr.applyCredentials(xhr);
+		#end
 
 		xhr.onload = function() {
 			if (xhr.status != 200) {
@@ -1251,9 +1254,6 @@ class HttpSupport {
 			xhr.setRequestHeader(header[0], header[1]);
 		}
 
-		#if !flow_nodejs
-		FlowXhr.applyCredentials(xhr);
-		#end
 		xhr.send(form_data);
 
 		#else
