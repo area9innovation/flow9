@@ -3,12 +3,18 @@
 These types model the HTML DOM. `dom2element` converts an `EDom` to an `Element`.
 The typed DOM no longer has a built-in markup serializer.
 
-`EIFrame.sandbox` is a token list: `dom2element` preserves the `sandbox`
-attribute even when the list is empty. Enabled iframe permissions become
-attributes; disabled permissions are omitted. `src` and `srcdoc` remain data.
-A renderer must decide which sources, inline documents and permissions it
-accepts before displaying an `Element`. An application that deliberately models
-an iframe without a sandbox can use `EGeneric` with an explicit attribute list.
+`EIFrame.sandbox` is a token list. Previously, `dom2element` omitted `sandbox`
+when the string was `""`. The same `EIFrame` still compiles, but now produces
+`sandbox=""`, which applies all sandbox restrictions. Enabled iframe permission
+flags become attributes; disabled flags are omitted. `src` and `srcdoc` remain
+data. A renderer must decide which sources, inline documents and permissions it
+accepts before displaying an `Element`.
+
+To model an iframe with no `sandbox` attribute, compose the parent at the
+`Element` layer: use an `EGeneric` iframe with that attribute omitted and
+convert any typed siblings with `dom2element`. `EGeneric` is an `Element`,
+not an `EDom`, so it cannot replace an `EIFrame` inside `eBody`'s `[EDom]`
+children. There is no typed `EIFrame` value that omits the attribute.
 
 Import `formats/dom/xml` for `IXmlNode` and its constructors. `formats/dom/render`
 is a deprecated import path for those types. To convert an ordinary `XmlNode`
