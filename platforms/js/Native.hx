@@ -1707,9 +1707,11 @@ Native.memoryLeakReset();
 
 	public static inline function addHttpHeader(data: String) : Void {
 		#if (flow_nodejs && flow_webmodule)
-		var headerParts  = data.split(": ");
-		if (headerParts.length == 2) {
-			untyped response.set(headerParts[0], headerParts[1]);
+		var colon = data.indexOf(":");
+		if (colon >= 0) {
+			// Only SP and HTAB are optional whitespace in a header field value.
+			var value = ~/^[ \t]+|[ \t]+$/g.replace(data.substr(colon + 1), "");
+			untyped response.set(data.substring(0, colon), value);
 		}
 		#end
 	}
