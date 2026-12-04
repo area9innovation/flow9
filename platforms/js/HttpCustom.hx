@@ -258,7 +258,7 @@ class HttpCustom extends haxe.Http {
 		// Handled by HttpSupport.hx
 
 		#if (haxe_ver >= "4.0.0")
-			if( !Lambda.exists(headers, function(h) return h.name == "Content-Type") && method != 'GET')
+			if( !Lambda.exists(headers, function(h) return h.name.toLowerCase() == "content-type") && method != 'GET')
 				r.setRequestHeader("Content-Type","application/x-www-form-urlencoded");
 
 			for( h in headers ) {
@@ -272,7 +272,7 @@ class HttpCustom extends haxe.Http {
 				}
 			}
 		#else
-			if( !Lambda.exists(headers, function(h) return h.header == "Content-Type") && method != 'GET')
+			if( !Lambda.exists(headers, function(h) return h.header.toLowerCase() == "content-type") && method != 'GET')
 				r.setRequestHeader("Content-Type","application/x-www-form-urlencoded");
 
 			for( h in headers ) {

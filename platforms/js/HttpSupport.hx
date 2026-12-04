@@ -24,6 +24,10 @@ class HttpSupport {
 	static var defaultResponseEncoding = null;
 
 	#if js
+	private static function hasHeader(headers : Array<Array<String>>, lowerName : String) : Bool {
+		return Lambda.exists(headers, function(h) return h[0].toLowerCase() == lowerName);
+	}
+
 	private static function encodeParameters(params : Array<Array<String>>) : String {
 		return [for (p in params) StringTools.urlEncode(p[0]) + "=" + StringTools.urlEncode(p[1])].join("&");
 	}
@@ -57,10 +61,20 @@ class HttpSupport {
 	}
 
 	private static function doBinflowHttpRequest(url : String, onDataFn : String -> Void, onErrorFn : String -> Void, onProgressFn : Float -> Float -> Void, onStatusFn : Int -> Void, ?headers : Array<Array<String>>) : Void {
-		var xhr = untyped __js__ ('new XMLHttpRequest();');
-		xhr.open("GET", url, true);
-		if (headers != null) for (h in headers) xhr.setRequestHeader(h[0], h[1]);
-		xhr.responseType = "arraybuffer";
+		function setupError(e : Dynamic) {
+			if (onStatusFn != null) onStatusFn(0);
+			onErrorFn(Std.string(e));
+		}
+		var xhr : js.html.XMLHttpRequest;
+		try {
+			xhr = new js.html.XMLHttpRequest();
+			xhr.open("GET", url, true);
+			if (headers != null) for (h in headers) xhr.setRequestHeader(h[0], h[1]);
+			xhr.responseType = ARRAYBUFFER;
+		} catch (e : Dynamic) {
+			setupError(e);
+			return;
+		}
 		xhr.onload = function (oEvent) {
 			if (onStatusFn != null) onStatusFn(xhr.status);
 			if (xhr.status != 200)  { onErrorFn("HTTP error : " + xhr.status); return; }
@@ -73,7 +87,7 @@ class HttpSupport {
 		};
 		xhr.addEventListener("error", function(e : Dynamic) { onErrorFn("IO error"); }, false);
 		if (onProgressFn != null) xhr.addEventListener("progress", function(e : Dynamic) { if (e.lengthComputable) onProgressFn(e.loaded, e.total); }, false);
-		xhr.send(null);
+		try xhr.send(null) catch (e : Dynamic) setupError(e);
 	}
 
 	private static function doBinaryHttpRequest(url : String, onDataFn : String -> Void, onErrorFn : String -> Void, onProgressFn : Float -> Float -> Void, onStatusFn : Int -> Void) : Void {
@@ -107,6 +121,12 @@ class HttpSupport {
 	}
 
 	#if (js && (flow_nodejs || nwjs))
+	private static function frameDeleteBody(options : HttpsRequestOptions, headers : Array<Array<String>>, body : String) : Void {
+		if (options.method == "DELETE" && body != "" && !hasHeader(headers, "content-length") && !hasHeader(headers, "transfer-encoding")) {
+			options.headers["Content-Length"] = Std.string(js.node.Buffer.byteLength(body, "utf8"));
+		}
+	}
+
 	private static function parseUrlToNodeOptions(url : String, ?request : Dynamic = null) : HttpsRequestOptions {
 		var options = Url.parse(url);
 
@@ -150,7 +170,7 @@ class HttpSupport {
 			options.headers[pair[0]] = pair[1];
 		}
 
-		if (options.headers["Content-Type"] == null) {
+		if (!hasHeader(headers, "content-type")) {
 			options.headers["Content-Type"] = "application/x-www-form-urlencoded";
 		}
 
@@ -297,7 +317,7 @@ class HttpSupport {
 			#if !nwjs
 			http.setPostData(query);
 			#end
-			if (!Lambda.exists(headers, function(h) return h[0].toLowerCase() == "content-type"))
+			if (!hasHeader(headers, "content-type"))
 				headers = headers.concat([["Content-Type", "application/x-www-form-urlencoded"]]);
 		}
 		#else
@@ -375,7 +395,7 @@ class HttpSupport {
 			options.headers[pair[0]] = pair[1];
 		}
 
-		if (options.headers["Content-Type"] == null) {
+		if (!hasHeader(headers, "content-type")) {
 			options.headers["Content-Type"] = "application/x-www-form-urlencoded";
 		}
 
@@ -384,6 +404,7 @@ class HttpSupport {
 			if (method == "GET") options.path = appendQuery(options.path, query);
 			else data = query;
 		}
+		frameDeleteBody(options, headers, data);
 
 		var responseHandler = function(response : IncomingMessage) {
 			response.setEncoding('utf8');
@@ -745,6 +766,7 @@ class HttpSupport {
 			if (data != "") {
 				xhr.send(data);
 			} else if (params.length > 0) {
+				if (!hasHeader(headers, "content-type")) xhr.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
 				xhr.send(encodeParameters(params));
 			} else {
 				xhr.send();
@@ -807,7 +829,8 @@ class HttpSupport {
 		}
 
 		// Set default content type if not provided
-		if (options.headers["Content-Type"] == null && (method == "POST" || method == "PUT" || method == "PATCH")) {
+		if (!hasHeader(headers, "content-type") && (method == "POST" || method == "PUT" || method == "PATCH" ||
+			(method == "DELETE" && data == "" && params.length > 0))) {
 			options.headers["Content-Type"] = "application/x-www-form-urlencoded";
 		}
 
@@ -818,6 +841,7 @@ class HttpSupport {
 			if (method == "GET") options.path = appendQuery(options.path, query);
 			else payload = query;
 		}
+		frameDeleteBody(options, headers, payload);
 
 		// Track accumulated response data
 		var responseData = "";

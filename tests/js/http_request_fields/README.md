@@ -1,1 +1,3 @@
-From this directory, compile `../../../bin/flowc1 client.flow js=client.js jslibrary=sendFieldsFixture,sendSimpleFixture jslibraryobject=fieldFixture` and open `test.html` in a browser. It should display `PASS`. The public Flow wrappers use an in-memory transport. Do not commit the generated `client.js`.
+From this directory, compile `../../../bin/flowc1 client.flow js=client.js jslibrary=sendFieldsFixture,sendSimpleFixture,sendDeleteFixture,binflowHeaderFixture,fieldFixtureRunning jslibraryobject=fieldFixture` and open `test.html` in a browser. It should display `PASS`. The public Flow wrappers use an in-memory transport. Do not commit the generated `client.js`.
+
+Run `node --test delete-body.test.js` with Node 22.6+ and the Flow JS toolchain to check the bytes received by the Node HTTP parser. The test connects the real client and parser with a pair of in-memory streams, without a listening socket.
