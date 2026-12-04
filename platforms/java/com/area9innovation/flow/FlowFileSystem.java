@@ -180,28 +180,37 @@ public class FlowFileSystem extends NativeHost {
 		Path target;
 		try {
 			Path requested = Paths.get(fileName).toAbsolutePath();
-			Path tempRoot = Paths.get(System.getProperty("java.io.tmpdir")).toRealPath();
 			if (requested.getParent() == null) throw new FileConstraintException("Expected a file name");
 			Path parent = requested.getParent().toRealPath();
 			target = parent.resolve(requested.getFileName()).normalize();
 			if (!parent.equals(target.getParent())) {
 				throw new FileConstraintException("Expected a temporary destination");
 			}
-			if (!parent.equals(tempRoot) && !parent.startsWith(tempWorkspace())) {
-				String root = System.getProperty("flow.download.root");
-				if (root == null || !Paths.get(root).isAbsolute() || !parent.startsWith(Paths.get(root).toRealPath())) {
-					throw new FileConstraintException("Destination is outside the download directory");
-				}
+			if (!isDownloadDirectory(parent)) {
+				throw new FileConstraintException("Destination is outside the download directory");
 			}
 			download(new URI(url), target);
 		} catch (IOException | URISyntaxException | IllegalArgumentException | SecurityException e) {
-			// URL exceptions can include the full request URI, including its query string.
-			String reason = e instanceof FileConstraintException ? e.getMessage() : e.getClass().getSimpleName();
-			onError.invoke("Could not download the file: " + reason);
+			onError.invoke("Could not download the file: " + fileError(e));
 			return null;
 		}
 		onFile.invoke(target.toFile());
 		return null;
+	}
+
+	private static String fileError(Exception e) {
+		// URL exceptions can include the full request URI, including its query string.
+		return e instanceof FileConstraintException ? e.getMessage() : e.getClass().getSimpleName();
+	}
+
+	private static synchronized boolean isDownloadDirectory(Path parent) throws IOException {
+		String root = System.getProperty("flow.download.root");
+		if (root != null) {
+			Path configured = Paths.get(root);
+			if (configured.isAbsolute() && Files.isDirectory(configured) && parent.startsWith(configured.toRealPath())) return true;
+		}
+		if (workspace != null && parent.startsWith(workspace) && workspaceExists()) return true;
+		return parent.equals(Paths.get(System.getProperty("java.io.tmpdir")).toRealPath());
 	}
 
 	private static URI httpOrigin(URI uri) throws IOException, URISyntaxException {
@@ -249,7 +258,10 @@ public class FlowFileSystem extends NativeHost {
 				if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
 					String location = connection.getHeaderField("Location");
 					if (location == null) throw new FileConstraintException("Missing redirect location");
-					URI next = uri.resolve(location);
+					// URI.resolve drops the last path segment for a query-only reference.
+					URI next = location.startsWith("?")
+						? new URI(uri.getScheme() + "://" + uri.getRawAuthority() + uri.getRawPath() + location)
+						: uri.resolve(location);
 					if ("https".equalsIgnoreCase(uri.getScheme()) && !"https".equalsIgnoreCase(next.getScheme())) {
 						throw new FileConstraintException("Expected HTTPS redirect");
 					}
@@ -269,10 +281,12 @@ public class FlowFileSystem extends NativeHost {
 	// A single process-owned root also lets downloads recognize paths from createTempFile.
 	private static Path workspace;
 	private static UserPrincipal workspaceOwner;
+	private static boolean workspaceExists() throws IOException {
+		return workspace != null && Files.isDirectory(workspace, LinkOption.NOFOLLOW_LINKS)
+			&& (workspaceOwner == null || workspaceOwner.equals(Files.getOwner(workspace, LinkOption.NOFOLLOW_LINKS)));
+	}
 	private static synchronized Path tempWorkspace() throws IOException {
-		if (workspace != null && Files.isDirectory(workspace, LinkOption.NOFOLLOW_LINKS)) {
-			if (workspaceOwner == null || workspaceOwner.equals(Files.getOwner(workspace, LinkOption.NOFOLLOW_LINKS))) return workspace;
-		}
+		if (workspaceExists()) return workspace;
 		// The system may have cleaned an idle workspace between calls.
 		Path fresh = Files.createTempDirectory("flow-").toRealPath();
 		FileOwnerAttributeView view = Files.getFileAttributeView(fresh, FileOwnerAttributeView.class);
@@ -368,16 +382,27 @@ public class FlowFileSystem extends NativeHost {
 	}
 
 	public static Object extractZipFile(String zipFileName, String outputDir, Func0<Object> onDone, Func1<Object,String> onError) {
+		try {
+			extractZip(zipFileName, outputDir);
+		} catch (IOException | IllegalArgumentException | SecurityException e) {
+			onError.invoke("Could not extract ZIP: " + e.getMessage());
+			return null;
+		}
+		onDone.invoke();
+		return null;
+	}
+
+	private static void extractZip(String zipFileName, String outputDir) throws IOException {
 		try (ZipFile zipFile = new ZipFile(zipFileName)) {
 			long maxEntries = fileLimit("flow.zip.maxEntries", 16384);
 			long maxEntryBytes = fileLimit("flow.zip.maxEntryBytes", 256L << 20);
 			long remaining = fileLimit("flow.zip.maxBytes", 1L << 30);
-			if (zipFile.size() > maxEntries) throw new IOException("Too many ZIP entries");
+			if (zipFile.size() > maxEntries) throw new FileConstraintException("Too many ZIP entries");
 			long declared = 0;
 			Enumeration<? extends ZipEntry> entries = zipFile.entries();
 			while (entries.hasMoreElements()) {
 				long size = entries.nextElement().getSize();
-				if (size < 0 || size > maxEntryBytes || size > remaining - declared) throw new IOException("ZIP size limit exceeded");
+				if (size < 0 || size > maxEntryBytes || size > remaining - declared) throw new FileConstraintException("ZIP size limit exceeded");
 				declared += size;
 			}
 			Path destDir = new File(outputDir).getCanonicalFile().toPath();
@@ -394,12 +419,38 @@ public class FlowFileSystem extends NativeHost {
 					remaining -= writeCompleteFile(target, () -> zipFile.getInputStream(entry), entry.getSize(), Math.min(remaining, maxEntryBytes), buffer, 0);
 				}
 			}
-		} catch (IOException | IllegalArgumentException | SecurityException e) {
-			onError.invoke("Could not extract ZIP: " + e.getMessage());
+		}
+	}
+
+	public static <T> Object readDownloadedZip(String url, Func1<T,String> read, Func1<Object,T> onDone, Func1<Object,String> onError) {
+		T result;
+		try {
+			Path dir = Files.createTempDirectory("flow-zip-");
+			try {
+				Path archive = dir.resolve("archive.zip");
+				download(new URI(url), archive);
+				Path contents = Files.createDirectory(dir.resolve("contents"));
+				extractZip(archive.toString(), contents.toString());
+				result = read.invoke(contents.toString());
+			} finally {
+				// Only walk the newly allocated directory. The default walk does not follow links.
+				Files.walkFileTree(dir, new SimpleFileVisitor<Path>() {
+					@Override public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+						Files.delete(file);
+						return FileVisitResult.CONTINUE;
+					}
+					@Override public FileVisitResult postVisitDirectory(Path directory, IOException error) throws IOException {
+						if (error != null) throw error;
+						Files.delete(directory);
+						return FileVisitResult.CONTINUE;
+					}
+				});
+			}
+		} catch (IOException | URISyntaxException | RuntimeException e) {
+			onError.invoke("Could not read downloaded ZIP: " + fileError(e));
 			return null;
 		}
-
-		onDone.invoke();
+		onDone.invoke(result);
 		return null;
 	}
 }

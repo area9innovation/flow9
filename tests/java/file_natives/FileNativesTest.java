@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -120,6 +121,32 @@ public class FileNativesTest {
 		}
 	}
 
+	private static void checkConfiguredDownload(Path output) throws Exception {
+		HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
+		server.createContext("/files/", exchange -> {
+			String resource = exchange.getRequestURI().toString();
+			if (resource.equals("/files/report?initial=1")) {
+				exchange.getResponseHeaders().set("Location", "?download=1");
+				exchange.sendResponseHeaders(307, -1);
+			} else {
+				byte[] data = (resource.equals("/files/report?download=1") ? "report" : "index").getBytes(StandardCharsets.UTF_8);
+				exchange.sendResponseHeaders(200, data.length);
+				try (OutputStream out = exchange.getResponseBody()) { out.write(data); }
+			}
+			exchange.close();
+		});
+		server.start();
+		try {
+			System.setProperty("flow.download.root", output.toString());
+			Path target = output.resolve("report.txt");
+			download("http://127.0.0.1:" + server.getAddress().getPort() + "/files/report?initial=1", target, true);
+			check(Files.readString(target).equals("report"), "query-only redirect retains the path");
+		} finally {
+			System.clearProperty("flow.download.root");
+			server.stop(0);
+		}
+	}
+
 	private static void extract(Path archive, Path target, boolean success) {
 		AtomicInteger done = new AtomicInteger(), errors = new AtomicInteger();
 		FlowFileSystem.extractZipFile(archive.toString(), target.toString(), () -> {
@@ -163,11 +190,53 @@ public class FileNativesTest {
 		check(Files.readString(out.resolve(names[1])).equals("one"), "replacement on retry");
 		check(Files.readString(out.resolve(names[2])).equals("two"), "successful extraction at all limits");
 		extract(root.resolve("missing.zip"), out, false);
+		checkScopedRead(archive);
+	}
+
+	private static void checkScopedRead(Path archive) throws Exception {
+		System.clearProperty("flow.download.origins");
+		HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
+		server.createContext("/notes", exchange -> {
+			exchange.sendResponseHeaders(200, Files.size(archive));
+			try (OutputStream out = exchange.getResponseBody()) { Files.copy(archive, out); }
+		});
+		server.start();
+		String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/notes";
+		try {
+			for (boolean fail : new boolean[]{false, true}) {
+				AtomicReference<Path> scope = new AtomicReference<>();
+				AtomicInteger terminal = new AtomicInteger();
+				FlowFileSystem.readDownloadedZip(url, directory -> {
+					Path contents = Path.of(directory);
+					scope.set(contents.getParent());
+					if (fail) throw new IllegalStateException("reader unavailable");
+					return Native.getFileContent(contents.resolve("notes/one.txt").toString());
+				}, value -> {
+					check(!fail && value.equals("one") && Files.notExists(scope.get()), "released before success");
+					terminal.incrementAndGet();
+					return null;
+				}, error -> {
+					check(fail && scope.get() != null && Files.notExists(scope.get()), "released before error");
+					terminal.incrementAndGet();
+					return null;
+				});
+				check(terminal.get() == 1 && Files.exists(archive), "scoped read leaves the original archive intact");
+			}
+		} finally {
+			server.stop(0);
+		}
 	}
 
 	public static void main(String[] args) throws Exception {
+		// An explicit destination can also be tested with an unavailable JVM temp directory.
+		if (args.length == 1) {
+			checkConfiguredDownload(Path.of(args[0]).toRealPath());
+			return;
+		}
 		Path root = Path.of(System.getProperty("java.io.tmpdir")).toRealPath();
 		try (var files = Files.list(root)) { check(files.findAny().isEmpty(), "use an empty java.io.tmpdir"); }
+		checkConfiguredDownload(Files.createDirectory(root.resolve("configured")));
+		try (var files = Files.list(root)) { check(files.count() == 1, "download authorization created no temp workspace"); }
 		checkTempFiles();
 		checkDownloads(root);
 		checkArchives(root);
