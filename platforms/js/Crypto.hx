@@ -60,9 +60,34 @@ class Crypto {
 	}
 
 	public static function randomUUID() : String {
-		var crypto = untyped __js__("window.crypto");
 		try {
-			return crypto.randomUUID();
+			#if (flow_nodejs || nwjs)
+			var crypto = NodeCrypto;
+			#else
+			var crypto = js.Browser.window.crypto;
+			#end
+			if (untyped crypto.randomUUID != null) {
+				try {
+					return untyped crypto.randomUUID();
+				} catch (e : Dynamic) {
+					// The platform may still provide random bytes.
+				}
+			}
+
+			#if (flow_nodejs || nwjs)
+			var bytes = NodeCrypto.randomBytes(16);
+			#else
+			var bytes = new js.lib.Uint8Array(16);
+			crypto.getRandomValues(bytes);
+			#end
+			bytes[6] = (bytes[6] & 0x0f) | 0x40;
+			bytes[8] = (bytes[8] & 0x3f) | 0x80;
+			var uuid = new StringBuf();
+			for (i in 0...16) {
+				if (i == 4 || i == 6 || i == 8 || i == 10) uuid.add("-");
+				uuid.add(StringTools.hex(bytes[i], 2).toLowerCase());
+			}
+			return uuid.toString();
 		} catch (e : Dynamic) {
 			untyped console.warn("Crypto.randomUUID() not supported : " + e);
 			return "";
