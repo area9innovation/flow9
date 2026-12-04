@@ -47,6 +47,37 @@ but `app.sh` doesn't.
 
 Apache will expect that FastCGI server is being started independently.
 
-So, `java -jar fcgi.jar` does what we want.
+For a proxy on the same host, start the Java responder with:
 
-Then, all request to http://127.0.0.1/ttt will be forwarded to newly created FastCGI server.
+```
+java -Dflow.fastcgi.bindAddress=127.0.0.1 -jar fcgi.jar
+```
+
+The port comes from the Flow program. Omitting `flow.fastcgi.bindAddress`
+retains the default of listening on all interfaces. Only the trusted web
+server should be able to connect to this port; for a remote proxy, select
+the appropriate local interface and restrict access to the proxy in the
+network configuration.
+
+The single-threaded responder buffers each request for the Flow callback.
+The following JVM properties accept positive decimal integers:
+
+| Property | Default | Applies to |
+| --- | ---: | --- |
+| `flow.fastcgi.maxBodyBytes` | 16777216 (16 MiB) | Total bytes of request body |
+| `flow.fastcgi.maxParamsBytes` | 262144 (256 KiB) | Total encoded CGI parameter bytes per request |
+| `flow.fastcgi.readTimeoutMillis` | 60000 (60 s) | Idle time waiting for the proxy to send more data |
+
+Set the proxy's request limits to match what the application accepts. If an
+input stream exceeds a limit or a read times out, the responder closes that
+connection and accepts the next one.
+
+Requests to http://127.0.0.1/ttt will be forwarded to the responder.
+
+To run the record I/O check from the repository root without a web server:
+
+```sh
+classes=$(mktemp -d)
+javac -cp platforms/java -d "$classes" tests/java/fastcgi/FastCgiRecordTest.java
+java -cp "$classes" com.area9innovation.flow.FastCgiRecordTest
+```
