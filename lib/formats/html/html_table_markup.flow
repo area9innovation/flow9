@@ -1,0 +1,354 @@
+import formats/xml;
+
+export {
+	parseHtml2FormNodes(source : string, strategy : [XmlParsingOption]) -> [XmlNode];
+	HTMLSourceRow(cells : [XmlElement], rowsLeftInGroup : int);
+	HTMLTableContents(rows : [HTMLSourceRow], before : [XmlNode], after : [XmlNode]);
+	htmlTableContents(children : [XmlNode]) -> HTMLTableContents;
+}
+
+htmlIsRowGroup(tag : string) -> bool {
+	tag == "thead" || tag == "tbody" || tag == "tfoot"
+}
+
+htmlIsTableCell(tag : string) -> bool {
+	tag == "td" || tag == "th"
+}
+
+htmlTableLevel(tag : string) -> int {
+	if (tag == "table") 1
+	else if (htmlIsRowGroup(tag) || tag == "colgroup" || tag == "caption") 2
+	else if (tag == "tr") 3
+	else if (htmlIsTableCell(tag)) 4
+	else 0
+}
+
+// Supply implied end tags before the XML parser's mismatched-end-tag recovery.
+// Each nested table has its own short path: table, optional section, row, cell.
+// All events other than table markup pass through this step unchanged.
+htmlTableImpliedEnds(emit : (XmlTreeToken) -> void) -> (XmlTreeToken) -> void {
+	tables : ref List<[string]> = ref makeList();
+	closeFrom = \path : [string], keep -> {
+		fori(0, length(path) - keep - 1, \i -> emit(XmlElementEnd(path[length(path) - 1 - i])));
+		subrange(path, 0, keep)
+	};
+	open = \event : XmlEvent, name, attrs, empty -> {
+		tag = toLowerCase(name);
+		if (tag == "table") {
+			if (!empty) rlistPush(tables, [name]);
+			emit(event)
+		} else switch (^tables) {
+			EmptyList(): emit(event);
+			Cons(path, outer): {
+				level = htmlTableLevel(tag);
+				if (tag == "col") emit(XmlEmptyElement(name, attrs))
+				else if (level == 0) emit(event)
+				else {
+					keep = countUntil(1, length(path), \i -> {
+						ancestor = toLowerCase(path[i]);
+						htmlTableLevel(ancestor) >= level || ancestor == "colgroup" || ancestor == "caption"
+					});
+					parent = closeFrom(path, keep);
+					tables := Cons(if (empty) parent else arrayPush(parent, name), outer);
+					emit(event)
+				}
+			}
+		}
+	};
+	\event -> switch (event) {
+		XmlElementStart(name, attrs): open(event, name, attrs, false);
+		XmlEmptyElement(name, attrs): open(event, name, attrs, true);
+		XmlElementEnd(name): switch (^tables) {
+			EmptyList(): emit(event);
+			Cons(path, outer): {
+				tag = toLowerCase(name);
+				if (htmlTableLevel(tag) != 0) {
+					i = countUntil(0, length(path), \j -> toLowerCase(path[j]) == tag);
+					if (i < length(path)) {
+						remaining = closeFrom(path, i);
+						tables := if (i == 0) outer else Cons(remaining, outer)
+					}
+				} else if (tag != "col") emit(event)
+			}
+		}
+		default: emit(event);
+	}
+}
+
+// Some exports wrap table cells in div/span pairs that start in one row and end
+// in another. Only unwrap pairs crossing a structural token in the same table.
+// Inline wrappers (also those containing a nested table) keep their attributes.
+TableWrapperScope(boundaries : ref int, divs : ref List<Pair<int, int>>, spans : ref List<Pair<int, int>>);
+
+// Templates and inline SVG can contain their own markup (including HTML in a foreignObject).
+// Their rows and cells cannot close those of the surrounding table.
+visitHtmlTableTokens(tokens : [XmlTreeToken], newScope : () -> (int, XmlTreeToken) -> void) -> void {
+	visit = ref newScope();
+	parents = ref makeList();
+	iteri(tokens, \i, event -> {
+		switch (event) {
+			XmlElementStart(name, __): if (contains(["template", "svg"], toLowerCase(name))) {
+				rlistPush(parents, ^visit);
+				visit := newScope()
+			}
+			XmlElementEnd(name): if (contains(["template", "svg"], toLowerCase(name))) switch (^parents) {
+				Cons(parent, rest): { visit := parent; parents := rest }
+				EmptyList(): {};
+			}
+			default: {};
+		}
+		^visit(i, event)
+	})
+}
+
+htmlMarkCrossingWrappers(skipped : ref Set<int>) -> (int, XmlTreeToken) -> void {
+	scopes : ref List<TableWrapperScope> = ref makeList();
+	visit = \i, tag, start, empty -> {
+		if (tag == "table") {
+			if (!empty) {
+				if (start) rlistPush(scopes, TableWrapperScope(ref 0, ref makeList(), ref makeList()))
+				else scopes := tailList(^scopes)
+			}
+		} else switch (^scopes) {
+			EmptyList(): {};
+			Cons(scope, __): {
+				if (htmlTableLevel(tag) != 0) scope.boundaries := ^(scope.boundaries) + 1
+				else if (!empty && (tag == "div" || tag == "span")) {
+					stack = if (tag == "div") scope.divs else scope.spans;
+					if (start) rlistPush(stack, Pair(i, ^(scope.boundaries)))
+					else switch (^stack) {
+						EmptyList(): {};
+						Cons(open, rest): {
+							if (open.second != ^(scope.boundaries)) skipped := insertSet(insertSet(^skipped, open.first), i);
+							stack := rest
+						}
+					}
+				}
+			}
+		}
+	};
+	\i, event -> switch (event) {
+		XmlElementStart(name, __): visit(i, toLowerCase(name), true, false);
+		XmlEmptyElement(name, __): visit(i, toLowerCase(name), true, true);
+		XmlElementEnd(name): visit(i, toLowerCase(name), false, false);
+		default: {};
+	}
+}
+
+htmlNormalizeTableTokens(tokens : [XmlTreeToken]) -> [XmlTreeToken] {
+	hasTable = exists(tokens, \e -> switch (e) {
+		XmlElementStart(name, __): toLowerCase(name) == "table";
+		default: false;
+	});
+	if (!hasTable) tokens
+	else {
+		skipped = ref makeSet();
+		visitHtmlTableTokens(tokens, \ -> htmlMarkCrossingWrappers(skipped));
+		out = ref makeList();
+		append = \e -> rlistPush(out, e);
+		visitHtmlTableTokens(tokens, \ -> {
+			emit = htmlTableImpliedEnds(append);
+			\i, e -> if (!containsSet(^skipped, i)) emit(e)
+		});
+		list2array(^out)
+	}
+}
+
+// Raw text needs an exact, delimited tag name (e.g. </stylesheet> does not end <style>).
+htmlRawNameAt(source : string, start : int, tag : string) -> bool {
+	end = start + strlen(tag);
+	end < strlen(source) && toLowerCase(substring(source, start, strlen(tag))) == tag
+		&& (isHtmlTagSpace(getCharCodeAt(source, end)) || contains([">", "/"], getCharAt(source, end)))
+}
+
+htmlRawEnd(source : string, from : int, tag : string) -> int {
+	l = strlen(source);
+	start = strRangeIndexOf(source, "</", from, l);
+	if (start == -1) l
+	else if (htmlRawNameAt(source, start + 2, tag)) start
+	else htmlRawEnd(source, start + 2, tag)
+}
+
+HtmlScriptState ::= ScriptData, ScriptEscaped, ScriptDoubleEscaped;
+	ScriptData(); ScriptEscaped(); ScriptDoubleEscaped();
+
+// Only the transitions that affect where an HTML script ends. Within <!-- ... -->,
+// a <script> enters double-escaped text; its </script> returns to escaped text.
+htmlScriptEnd(source : string, from : int, state : HtmlScriptState) -> int {
+	l = strlen(source);
+	i = if (state == ScriptData()) strRangeIndexOf(source, "<", from, l) else from;
+	if (i < 0 || i >= l) l
+	else if (getCharAt(source, i) == "<") {
+		if (strContainsAt(source, i, "</") && htmlRawNameAt(source, i + 2, "script")) {
+			if (state == ScriptDoubleEscaped()) htmlScriptEnd(source, i + strlen("</script"), ScriptEscaped()) else i
+		} else if (state == ScriptEscaped() && htmlRawNameAt(source, i + 1, "script"))
+			htmlScriptEnd(source, i + strlen("<script"), ScriptDoubleEscaped())
+		else if (state == ScriptData() && strContainsAt(source, i, "<!--"))
+			htmlScriptEnd(source, i + 2, ScriptEscaped()) // the opening dashes also count for <!-->
+		else htmlScriptEnd(source, i + 1, state)
+	} else if (strContainsAt(source, i, "-->")) htmlScriptEnd(source, i + 3, ScriptData())
+	else htmlScriptEnd(source, i + 1, state)
+}
+
+htmlIsSvgIntegrationPoint(tag : string) -> bool {
+	contains(["foreignobject", "desc", "title"], tag)
+}
+
+// HTML's "parsing tokens in foreign content" rules. These start tags exit SVG even
+// without a </svg>; a font tag does so only if it carries one of the three HTML attributes.
+htmlExitsSvg(tag : string, attrs : [XmlAttribute]) -> bool {
+	contains(["b", "big", "blockquote", "body", "br", "center", "code", "dd", "div", "dl", "dt", "em", "embed",
+		"h1", "h2", "h3", "h4", "h5", "h6", "head", "hr", "i", "img", "li", "listing", "menu", "meta", "nobr", "ol",
+		"p", "pre", "ruby", "s", "small", "span", "strong", "strike", "sub", "sup", "table", "tt", "u", "ul", "var"], tag)
+		|| (tag == "font" && exists(attrs, \a -> contains(["color", "face", "size"], toLowerCase(a.key))))
+}
+
+// Keep the original spelling for the XML tree builder. The set avoids rescanning the
+// whole open path for each stray end tag. An HTML integration point separates two paths.
+HtmlSvgFrame(name : string, tag : string, openTags : Set<string>);
+
+// An explicit end includes the matching element. A breakout (no end tag) stops
+// before the nearest HTML integration point, so it does not close the outer SVG.
+htmlCloseSvg(path : List<HtmlSvgFrame>, endTag : string, close : (string) -> void) -> List<HtmlSvgFrame> {
+	switch (path) {
+		EmptyList(): path;
+		Cons(frame, rest): if (endTag == "" && htmlIsSvgIntegrationPoint(frame.tag)) path else {
+			close(frame.name);
+			if (frame.tag == endTag) rest else htmlCloseSvg(rest, endTag, close)
+		};
+	}
+}
+
+htmlTableBody(source : string, from : int, tag : string, strategy : [XmlParsingOption], fallbackTags : [string]) -> Maybe<XmlMarkupBody> {
+	if (tag == "script") Some(XmlMarkupBody(htmlScriptEnd(source, from, ScriptData()), None()))
+	else if (tag == "plaintext") Some(XmlMarkupBody(strlen(source), None()))
+	else if (contains(["style", "textarea", "title"], tag)) Some(XmlMarkupBody(htmlRawEnd(source, from, tag), None()))
+	else if (contains(["iframe", "xmp", "noembed", "noframes"], tag)) {
+		end = htmlRawEnd(source, from, tag);
+		// Flow renders parsed fallback. A repeated enclosing tag cannot have its own end
+		// within this slice (the first end bounds its ancestor).
+		children = if (contains(fallbackTags, tag)) None() else
+			Some(htmlTableTokens(substring(source, from, end - from), strategy, arrayPush(fallbackTags, tag)));
+		Some(XmlMarkupBody(end, children))
+	} else None()
+}
+
+htmlTableTokens(source : string, strategy : [XmlParsingOption], fallbackTags : [string]) -> [XmlTreeToken] {
+	svg : ref List<HtmlSvgFrame> = ref makeList();
+	tokens = collectHtmlMarkupTokens(source, strategy, \event, from, emit -> {
+		inSvg = switch (^svg) {
+			Cons(frame, __): !htmlIsSvgIntegrationPoint(frame.tag);
+			EmptyList(): false;
+		};
+		close = \name -> emit(XmlElementEnd(name), None());
+		open = \name, attrs, empty -> {
+			tag = toLowerCase(name);
+			breakout = inSvg && htmlExitsSvg(tag, attrs);
+			if (breakout) svg := htmlCloseSvg(^svg, "", close);
+			if (tag == "svg" || (inSvg && !breakout)) {
+				if (!empty) {
+					ancestors = switch (^svg) {
+						Cons(frame, __): if (inSvg) frame.openTags else makeSet();
+						EmptyList(): makeSet();
+					};
+					rlistPush(svg, HtmlSvgFrame(name, tag, insertSet(ancestors, tag)))
+				};
+				// SVG script/style contain markup, including comments and CDATA, not HTML raw text.
+				emit(event, None())
+			} else emit(event, if (empty) None() else htmlTableBody(source, from, tag, strategy, fallbackTags))
+		};
+		switch (event) {
+			XmlElementStart(name, attrs): open(name, attrs, false);
+			XmlEmptyElement(name, attrs): open(name, attrs, true);
+			XmlElementEnd(name): {
+				tag = toLowerCase(name);
+				matched = switch (^svg) {
+					Cons(frame, __): frame.tag == tag || (inSvg && containsSet(frame.openTags, tag));
+					EmptyList(): false;
+				};
+				if (matched) {
+					svg := htmlCloseSvg(^svg, tag, close)
+				} else {
+					if (inSvg && (tag == "br" || tag == "p")) svg := htmlCloseSvg(^svg, "", close);
+					// A stray </svg> after a breakout cannot close another table scope.
+					if (tag != "svg") emit(event, None())
+				}
+			}
+			default: emit(event, None());
+		}
+	});
+	htmlNormalizeTableTokens(tokens)
+}
+
+parseHtml2FormNodes(source : string, strategy : [XmlParsingOption]) -> [XmlNode] {
+	stripXmlComments(buildXmlGroups(htmlTableTokens(source, strategy, []), strategy))
+}
+
+htmlCaptionBelow(attrs : [XmlAttribute]) -> bool {
+	decls = strSplit(toLowerCase(getXmlAttribute(attrs, "style", "")), ";");
+	fold(decls, toLowerCase(getXmlAttribute(attrs, "align", "")) == "bottom", \below, decl -> {
+		parts = map(strSplit(decl, ":"), trim);
+		if (length(parts) == 2 && parts[0] == "caption-side") parts[1] == "bottom" else below
+	})
+}
+
+htmlTableContents(children : [XmlNode]) -> HTMLTableContents {
+	rows = ref makeList();
+	group : ref List<[XmlElement]> = ref makeList();
+	impliedRow : ref List<XmlElement> = ref makeList();
+	before = ref makeList();
+	after = ref makeList();
+	seenRow = ref false;
+	finishImpliedRow = \ -> {
+		if (!isEmptyList(^impliedRow)) {
+			rlistPush(group, list2array(^impliedRow));
+			impliedRow := makeList()
+		}
+	};
+	finishGroup = \ -> {
+		finishImpliedRow();
+		groupRows = list2array(^group);
+		iteri(groupRows, \i, cells -> rlistPush(rows, HTMLSourceRow(cells, length(groupRows) - i)));
+		group := makeList()
+	};
+	// Keep non-cell content and tag handlers reachable, without buying grid slots.
+	keepExtra = \node : XmlNode -> switch (node) {
+		XmlText(s): if (trim2(s, " \n\t\x0d") != "") rlistPush(before, node);
+		XmlElement(name, __, __): if (!contains(["col", "script", "style", "template"], toLowerCase(name))) rlistPush(before, node);
+	};
+	collectRow = \node : XmlNode -> switch (node) {
+		XmlElement(name, __, contents): {
+			tag = toLowerCase(name);
+			if (tag == "tr") {
+				finishImpliedRow();
+				seenRow := true;
+				cells = filtermap(contents, \child -> switch (child) {
+					XmlElement(cellTag, __, __): if (htmlIsTableCell(toLowerCase(cellTag))) Some(child) else { keepExtra(child); None() };
+					XmlText(__): { keepExtra(child); None() }
+				});
+				rlistPush(group, cells)
+			} else if (htmlIsTableCell(tag)) {
+				seenRow := true;
+				rlistPush(impliedRow, node)
+			} else keepExtra(node)
+		}
+		XmlText(__): keepExtra(node);
+	};
+	iter(children, \node -> switch (node) {
+		XmlElement(name, attrs, contents): {
+			tag = toLowerCase(name);
+			if (htmlIsRowGroup(tag)) {
+				finishGroup();
+				iter(contents, collectRow);
+				finishGroup()
+			} else if (tag == "caption" || tag == "colgroup") {
+				finishGroup();
+				if (tag == "colgroup") iter(contents, keepExtra)
+				else rlistPush(if (^seenRow || htmlCaptionBelow(attrs)) after else before, node)
+			} else collectRow(node)
+		}
+		XmlText(__): keepExtra(node);
+	});
+	finishGroup();
+	HTMLTableContents(list2array(^rows), list2array(^before), list2array(^after))
+}
