@@ -156,7 +156,8 @@ class Native {
 	public static function evaluateObjectSize(object : Dynamic) : Int {
 		var bytes = 0;
 		untyped __js__("
-			var objectList = [];
+			var seen = typeof Set === 'function' ? new Set() : null;
+			var objectList = seen ? null : [];
 			var stack = [object];
 
 			while (stack.length) {
@@ -174,10 +175,11 @@ class Native {
 				else if
 				(
 					typeof value === 'object'
-					&& objectList.indexOf( value ) === -1
+					&& (seen ? !seen.has(value) : objectList.indexOf(value) === -1)
 				)
 				{
-					objectList.push( value );
+					if (seen) seen.add(value);
+					else objectList.push(value);
 
 					if (Object.prototype.toString.call(value) != '[object Array]'){
 					   for(var key in value) bytes += 2 * key.length;
