@@ -152,8 +152,8 @@ class FlowSprite extends Sprite {
 		var query = source.indexOf("?");
 		var hash = source.indexOf("#");
 		if (query >= 0 && (hash < 0 || query < hash)) {
-			// An endpoint can serve an SVG by name, by format or by ID. Its script
-			// extension is not the image type. Bitmap filenames keep the ordinary image path.
+			// A script extension says nothing about the image. Honor an explicit SVG
+			// filename or format, but leave ordinary ID-only picture URLs to the browser.
 			var anchor = Browser.document.createAnchorElement();
 			anchor.href = source;
 			var pathType : String = untyped Utils.getUrlFileExtension(anchor.pathname);
@@ -169,7 +169,10 @@ class FlowSprite extends Sprite {
 				if (type == "svg" || type == "svg+xml") return true;
 				if (bitmapFormat(type)) bitmapHint = true;
 			}
-			return !bitmapHint;
+			if (bitmapHint || hash < 0 || hash == source.length - 1) return false;
+			// A requested SVG view can require preprocessing for snapshots. Don't start
+			// a cross-origin read based only on an ambiguous named fragment.
+			return StringTools.startsWith(source.substr(hash + 1), "svgView(") || Util.determineCrossOrigin(source) == "";
 		}
 		return untyped Utils.getUrlFileExtension(source) == "svg";
 	}
@@ -363,33 +366,18 @@ class FlowSprite extends Sprite {
 			var xhr = new js.html.XMLHttpRequest();
 			xhr.open("GET", url, true);
 			if (!Platform.isIE && !Platform.isEdge) xhr.overrideMimeType("image/svg+xml");
-			xhr.onreadystatechange = function() {
-				if (xhr.readyState == 2) {
-					// Keep bitmap bytes intact when a query hint and the response type differ.
-					var mime = imageMime(xhr);
-					if (StringTools.startsWith(mime, "image/") && mime != "image/svg+xml") xhr.responseType = ARRAYBUFFER;
-				}
-			};
-			function fallback() {
-				// Pixi would issue its own dimension XHR for an SVG filename. Other
-				// endpoints can still load as ordinary images (e.g. when CORS disallows XHR).
-				if (untyped Utils.getUrlFileExtension(url) == "svg") onError();
-				else setTextureSource(url);
-			}
 			xhr.onload = function() {
 				if (xhr.status != 0 && (xhr.status < 200 || xhr.status >= 300)) {
-					fallback();
-				} else if (xhr.responseType == ARRAYBUFFER) {
-					var data = haxe.crypto.Base64.encode(haxe.io.Bytes.ofData(xhr.response));
-					setTextureSource("data:" + imageMime(xhr) + ";base64," + data);
+					if (untyped Utils.getUrlFileExtension(url) == "svg") onError();
+					else loadOriginalTexture();
 				} else if (isSvgResponse(xhr)) {
 					svgImageUrl = svgDataUrl(xhr.responseText);
 					setTextureSource(svgImageUrl);
 				} else {
-					fallback();
+					loadOriginalTexture();
 				}
 			};
-			xhr.onerror = function() fallback();
+			xhr.onerror = function() loadOriginalTexture();
 			FlowXhr.applyCredentials(xhr);
 			xhr.send();
 		} else {
@@ -398,7 +386,24 @@ class FlowSprite extends Sprite {
 	}
 
 	private function setTextureSource(source : String) : Void {
-		texture = Texture.fromImage(source, Util.determineCrossOrigin(source) != '');
+		setPictureTexture(Texture.fromImage(source, Util.determineCrossOrigin(source) != ''));
+	}
+
+	private function loadOriginalTexture() : Void {
+		if (untyped Utils.getUrlFileExtension(url) != "svg") {
+			setTextureSource(url);
+			return;
+		}
+		// An unreadable response or a misleading SVG filename can still be an image.
+		// Give Pixi an image element instead of asking it to inspect the URL again.
+		var image = Browser.document.createImageElement();
+		if (Util.determineCrossOrigin(url) != "") image.crossOrigin = "anonymous";
+		setPictureTexture(new Texture(new BaseTexture(image)));
+		image.src = url;
+	}
+
+	private function setPictureTexture(value : Texture) : Void {
+		texture = value;
 		pushTextureToCache(texture);
 
 		if (texture.baseTexture == null || texture.baseTexture == untyped __js__("undefined")) {
@@ -447,10 +452,12 @@ class FlowSprite extends Sprite {
 		_bounds.maxY = localBounds.maxX * worldTransform.b + localBounds.maxY * worldTransform.d + worldTransform.ty;
 	}
 
+	private inline function isCurrentWidget(widget : Dynamic) : Bool {
+		return widget != null && widget == nativeWidget && !disposed && !(untyped this._destroyed) && !(untyped this.destroyed);
+	}
+
 	private function forceImageElement(?tagName : String = "img") : Void {
-		if (untyped this.destroyed || parent == null || nativeWidget == null || disposed) {
-			return;
-		}
+		if (!isCurrentWidget(nativeWidget)) return;
 
 		forceSvg = false;
 		// Keep attributes, styles and access listeners installed during the XHR.
@@ -480,14 +487,14 @@ class FlowSprite extends Sprite {
 
 		// SVG specific download. Does not use cache strategy
 		if (forceSvg) {
+			var widget = nativeWidget;
 			var svgXhr = new js.html.XMLHttpRequest();
 			if (!Platform.isIE && !Platform.isEdge)
 				svgXhr.overrideMimeType('image/svg+xml');
 
 			svgXhr.onload = function () {
-				if (untyped this.destroyed || parent == null || nativeWidget == null || disposed) {
-					return;
-				}
+				// Preloads intentionally have no parent. Only ignore a stale widget or a disposed clip.
+				if (!isCurrentWidget(widget)) return;
 
 				try {
 					if (isSvgResponse(svgXhr)) {
@@ -499,6 +506,9 @@ class FlowSprite extends Sprite {
 							untyped console.warn(warnMessage);
 							errorFn(warnMessage);
 							svgImageUrl = svgDataUrl(svg);
+						} else if (imageMime(svgXhr) != "image/svg+xml") {
+							// An <img> cannot reliably decode generic XML. Use the SVG root we verified.
+							svgImageUrl = svgDataUrl(svg);
 						}
 					}
 				} catch (e : Dynamic) {
@@ -507,7 +517,7 @@ class FlowSprite extends Sprite {
 				forceImageElement();
 			};
 			svgXhr.onerror = function() {
-				forceImageElement();
+				if (isCurrentWidget(widget)) forceImageElement();
 			};
 
 			svgXhr.open('GET', url, true);

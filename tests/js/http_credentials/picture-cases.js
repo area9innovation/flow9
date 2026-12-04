@@ -69,13 +69,16 @@ async function checkFlowPictures(f) {
   // A file hint is not authoritative: a PNG response must stay decodable and must
   // not go back through Pixi's URL-based SVG dimension request.
   const beforeBitmap = calls.length;
-  const dynamicBitmap = picture('download?file=atlas.svg');
-  const bitmapRequest = calls.at(-1);
-  bitmapRequest.contentType = 'image/png'; bitmapRequest.readyState = 2; bitmapRequest.onreadystatechange();
-  const bitmapBytes = await (await fetch(pixelPng)).arrayBuffer();
-  check(bitmapRequest.responseType, 'arraybuffer'); deliver(bitmapRequest, bitmapBytes);
-  await loaded(dynamicBitmap.texture.baseTexture.source);
-  check(dynamicBitmap.texture.width, png.texture.width); check(calls.length, beforeBitmap + 1);
+  const bitmap = URL.createObjectURL(await (await fetch(pixelPng)).blob());
+  try {
+    const url = bitmap + '#atlas.svg';
+    const dynamicBitmap = picture(url);
+    const bitmapRequest = calls.at(-1); check(bitmapRequest.url, url);
+    bitmapRequest.contentType = 'image/png'; deliver(bitmapRequest, '');
+    const image = dynamicBitmap.texture.baseTexture.source;
+    await loaded(image);
+    check(image.src, url); check(dynamicBitmap.texture.width, png.texture.width); check(calls.length, beforeBitmap + 1);
+  } finally { URL.revokeObjectURL(bitmap); }
 
   const errors = [];
   stage.addChild(f.picture('missing.SvG', false, noop, message => errors.push(message), false, '', []));
@@ -108,5 +111,18 @@ async function checkFlowPictures(f) {
     ctx.drawImage(clip.nativeWidget, 0, 0);
     check(ctx.getImageData(2, 2, 1, 1).data[0], 255);
   }
+  const detached = f.picture('file.php?format=svg#right.view', false, noop, noop, false, '', []);
+  const pending = calls.at(-1);
+  check(detached.parent, null);
+  pending.contentType = 'application/xml'; pending.responseText = xml; deliver(pending, xml);
+  await loaded(detached.nativeWidget);
+  check(detached.nativeWidget.naturalWidth, 8); stage.addChild(detached);
+  check(detached.nativeWidget.naturalHeight, 4);
+
+  const disposed = f.picture('file.php?file=unused.svg', false, noop, noop, false, '', []);
+  const late = calls.at(-1), oldWidget = disposed.nativeWidget;
+  disposed.destroy();
+  late.contentType = 'application/xml'; late.responseText = xml; deliver(late, xml);
+  check(oldWidget.hasAttribute('src'), false);
   f.pictureRenderer('canvas');
 }
