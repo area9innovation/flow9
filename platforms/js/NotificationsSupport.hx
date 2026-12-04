@@ -190,7 +190,7 @@ class NotificationsSupport {
             // Access itself can throw in a sandboxed frame. Local notifications
             // do not require this capability and must not read it at startup.
             var workers = Browser.navigator.serviceWorker;
-            if (workers != null) workers.addEventListener('message', onFirebaseBadgeMessage);
+            if (workers != null) workers.addEventListener('message', onFirebaseWorkerMessage);
             return workers;
         } catch (e:Dynamic) {
             return null;
@@ -285,8 +285,12 @@ class NotificationsSupport {
     }
 
     #if (js && !flow_nodejs)
-    private static function onFirebaseBadgeMessage(event : Dynamic) : Void {
+    private static function onFirebaseWorkerMessage(event : Dynamic) : Void {
         var msg = event.data;
+        if (msg != null && msg.action == 'flow_background_notification' && backgroundSubscription != null) {
+            backgroundSubscription.receiveMessage(event);
+            return;
+        }
         if (messaging == null || msg == null || msg.isFirebaseMessaging != true || msg.messageType != 'push-received' || msg.data == null || msg.data.badge == null) return;
         // Use the worker that delivered this message, even if a different one is now active.
         if (event.source != null && event.source.scriptURL != null &&

@@ -42,6 +42,7 @@ after(async () => {
 // with real shared IndexedDB. Only Firebase delivery and the push event are simulated.
 const workerFixture = `
   self.flowBadgeWorkerEntry = true;
+  self.registration = {scope: 'https://badge.invalid/js/firebase/'};
   self.importScripts = () => {};
   const firebaseConfig = {};
   let onBackground;
@@ -170,7 +171,12 @@ const localWorkerSdk = `
   self.importScripts = (...urls) => urls.filter(url => !url.startsWith('https://www.gstatic.com/')).forEach(url => loadLocal(url));
   let fixtureBackground;
   const firebase = { initializeApp() {}, messaging: () => ({onBackgroundMessage(cb) { fixtureBackground = cb; }}) };
+  self.addEventListener('push', event => {
+    const payload = event.data.json();
+    if (payload.fixtureBrowserPush) event.waitUntil(Promise.resolve(fixtureBackground(payload)));
+  });
   self.addEventListener('message', event => {
+    if (event.data.action === 'subscribe_on_messages') event.source.postMessage({fixtureSubscribeRequest: true});
     if (event.data.action !== 'fixture-delivery' && event.data.action !== 'fixture-background') return;
     const payload = { fcmMessageId: 'fixture', message_id: 'fixture', data: {badge: 'inc'} };
     const push = new Event('push');
@@ -343,4 +349,93 @@ test('a released subscribed page also applies a background badge forwarded by th
   await page.waitForFunction(() => !!window.lastPageIncrement);
   await page.evaluate(() => lastPageIncrement);
   assert.equal(await page.evaluate(() => getBadgeCount()), 12);
+});
+
+// Stop the worker thread without changing its version or navigating the page.
+// deliverPushMessage dispatches a browser-local push to this registration.
+async function stoppedWorkerFixture(page, origin) {
+  const cdp = await page.context().newCDPSession(page);
+  const script = await page.evaluate(() => registration.active.scriptURL);
+  function versionEvent(predicate) {
+    return new Promise(resolve => {
+      function updated({versions}) {
+        const version = versions.find(v => v.scriptURL === script && predicate(v));
+        if (version) { cdp.off('ServiceWorker.workerVersionUpdated', updated); resolve(version); }
+      }
+      cdp.on('ServiceWorker.workerVersionUpdated', updated);
+    });
+  }
+  const activated = versionEvent(v => v.status === 'activated');
+  await cdp.send('ServiceWorker.enable');
+  const {versionId, registrationId} = await activated;
+  return {
+    async stop() {
+      const stopped = versionEvent(v => v.versionId === versionId && v.runningStatus === 'stopped');
+      await cdp.send('ServiceWorker.stopWorker', {versionId});
+      await stopped;
+    },
+    push(label) {
+      const data = JSON.stringify({fixtureBrowserPush: true, messageId: label, data: {badge: 'inc', label}});
+      return cdp.send('ServiceWorker.deliverPushMessage', {origin, registrationId, data});
+    }
+  };
+}
+
+for (const oldWorker of [false, true]) {
+  test(oldWorker ? 'resubscribing after idle repairs the released worker port' : 'a background subscription survives same-version idle stop/wake', async t => {
+    const site = await messagingSite(t, {oldWorker, optedIn: !oldWorker});
+    const page = await site.open();
+    const browserWorker = await stoppedWorkerFixture(page, site.origin);
+    await page.evaluate(() => {
+      window.requests = 0;
+      navigator.serviceWorker.addEventListener('message', e => { if (e.data.fixtureSubscribeRequest) requests++; });
+      subscribe(); window.disposeFirst = disposeBackground;
+    });
+    await page.waitForFunction(() => acks === 1 && requests === 1);
+    await browserWorker.push('before idle');
+    await page.waitForFunction(() => messages.length === 1);
+    await browserWorker.stop();
+    if (!oldWorker) {
+      // No subscribe call intervenes: the push wakes the worker and reaches the original listener.
+      await browserWorker.push('wake');
+      await page.waitForFunction(() => messages.length === 2);
+    }
+    await page.evaluate(() => subscribe());
+    await page.waitForFunction(() => acks === 2 && requests === 2);
+    await page.evaluate(() => disposeFirst());
+    await browserWorker.push('after ACK');
+    await page.waitForFunction(() => messages.some(fields => fields.some(pair => pair[1] === 'after ACK')));
+    await page.evaluate(() => disposeBackground());
+    await background(page);
+    const labels = await page.evaluate(() => messages.map(fields => Object.fromEntries(fields).label));
+    assert.deepEqual(labels, oldWorker ? ['before idle', 'after ACK'] : ['before idle', 'wake', 'after ACK']);
+    assert.equal(await page.evaluate(() => errors.length), 0);
+  });
+}
+
+test('worker ACK commits only subscription metadata and cleanup removes abandoned clients', async t => {
+  const site = await messagingSite(t, {optedIn: true});
+  const first = await site.open(), second = await site.open();
+  await first.addScriptTag({url: site.origin + '/js/db-helper.js'});
+  const records = () => first.evaluate(async () => {
+    const db = await openBadgeDB();
+    return new Promise((resolve, reject) => {
+      const read = db.transaction('badge').objectStore('badge').getAll();
+      read.onsuccess = () => resolve(read.result.filter(value => value && value.subscriptionId));
+      read.onerror = () => reject(read.error);
+    });
+  });
+  for (const page of [first, second]) {
+    await page.evaluate(() => subscribe());
+    await page.waitForFunction(() => acks === 1);
+  }
+  const enrolled = await records();
+  assert.equal(enrolled.length, 2);
+  for (const record of enrolled) assert.deepEqual(Object.keys(record).sort(), ['clientId', 'delay', 'subscriptionId']);
+  await second.close(); // No disposer runs on this page.
+  await background(first);
+  assert.equal((await records()).length, 1);
+  await first.evaluate(() => disposeBackground());
+  await background(first);
+  assert.deepEqual(await records(), []);
 });
