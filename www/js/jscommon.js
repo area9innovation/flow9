@@ -173,8 +173,9 @@ function loadJSOverlay(name) {
 }
 
 var scriptName;
-if (scriptName == null) scriptName = getUrlParameter("name");
-if (scriptName == "") scriptName = getUrlParameter("name", window.urlParameters);
+if (scriptName == null || scriptName === "") {
+	scriptName = getUrlParameter("name", window.location.href, window.urlParameters);
+}
 
 var slave = getUrlParameter("slave");
 
