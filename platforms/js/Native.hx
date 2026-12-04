@@ -2383,7 +2383,6 @@ Native.memoryLeakReset();
 
 	#if (js && !flow_nodejs && !nwjs)
 	private static var hostQueryDelimiter = ~/[\/?=&]/;
-	private static var hostUrlScheme = ~/^[a-z][a-z0-9+.-]*:/i;
 	private static function browserHostQuery() : String {
 		var source : Dynamic = untyped js.Browser.window.urlParameters;
 		if (source == null) return "";
@@ -2395,7 +2394,8 @@ Native.memoryLeakReset();
 		var text : String = untyped String(source);
 		text = text.split("#")[0];
 		if (!hostQueryDelimiter.match(text)) {
-			return Std.isOfType(source, String) && !hostUrlScheme.match(text) ? text : "";
+			// A string without a delimiter is a flag, including a namespaced key such as "ui:theme".
+			return Std.isOfType(source, String) ? text : "";
 		}
 		// URLSearchParams serializes to fields. A colon in a key is data too:
 		// "ui:theme=dark&name=embedded" starts a field list before any path or query marker.

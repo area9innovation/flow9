@@ -77,11 +77,20 @@ test('browser host field lists and URL objects retain their distinct meanings', 
 	params.set('name', 'A+B C');
 	assert.deepEqual([...live.readParameter('name')], ['embedded', 'A+B C']);
 	assert.equal(Object.fromEntries(live.parameterPairs()).name, 'A+B C');
-	for (const source of [new URL('ui:theme=dark&name=embedded'), 'https://example.invalid/books&name&extras', 'about:blank']) {
+	for (const source of [new URL('ui:theme=dark&name=embedded'), 'https://example.invalid/books&name&extras', new URL('about:blank')]) {
 		const app = loadPage(file, '', [], source).flowParams;
 		assert.deepEqual([...app.readParameter('name')], ['', '']);
 		assert.equal(app.parameterPairs().length, 0);
 	}
+	for (const source of ['ui:theme', 'ui:theme=', 'ui:theme&lang=en']) {
+		const app = loadPage(file, '', [], source).flowParams;
+		assert.equal(Object.fromEntries(app.parameterPairs())['ui:theme'], '');
+	}
+	const opaque = 'mailto:reading=group@example.invalid?name=book';
+	const fields = loadPage(file, '', [], opaque).flowParams;
+	assert.deepEqual([...fields.readParameter('mailto:reading')], ['group@example.invalid?name=book', 'group@example.invalid?name=book']);
+	const url = loadPage(file, '', [], new URL(opaque)).flowParams;
+	assert.deepEqual([...url.readParameter('name')], ['book', 'book']);
 });
 
 test('NW page query wins over literal startup arguments', () => {
