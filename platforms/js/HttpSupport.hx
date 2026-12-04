@@ -157,7 +157,8 @@ class HttpSupport {
 				if (!StringTools.startsWith(path, "/")) path = "/" + path;
 				// The base contains no userinfo. Only a destination's own URL supplies auth.
 				var address = protocol + "//" + hostname + ":" + current.port + path;
-				var target = try new URL(location, address) catch (e : Dynamic) null;
+				var base = try new URL(address) catch (e : Dynamic) null;
+				var target = try base == null ? null : new URL(location, base) catch (e : Dynamic) null;
 				if (target == null || (target.protocol != "http:" && target.protocol != "https:") ||
 					(protocol == "https:" && target.protocol != "https:")) {
 					onError("Unsupported HTTP redirect destination");
@@ -168,7 +169,7 @@ class HttpSupport {
 					onError("Invalid HTTP redirect destination");
 					return;
 				}
-				var sameOrigin = protocol == next.protocol && current.hostname == next.hostname && current.port == next.port;
+				var sameOrigin = base.origin == target.origin;
 				if (!sameOrigin && ((current.method != "GET" && current.method != "HEAD") || body != "")) {
 					onError("Cannot redirect this request to a different origin");
 					return;

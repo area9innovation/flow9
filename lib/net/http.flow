@@ -412,22 +412,30 @@ httpStreamingRequestWithTimeout(
 
 	// Use native implementation when available, otherwise fallback to emulation
 	if (js) {
-		// For JavaScript, we can use the native implementation
+		pending = ref true;
+		release = \ -> {
+			pending := false;
+			runningRealtimeHTTPrequests := ^runningRealtimeHTTPrequests - 1;
+		}
 		onChunkWrapper = \chunk, loaded, total, responseHeaders -> {
-			onChunk(chunk, loaded, total, strings2KeyValues(responseHeaders));
+			if (^pending) onChunk(chunk, loaded, total, strings2KeyValues(responseHeaders));
 		}
 
 		onCompleteWrapper = \responseStatus, responseData, responseHeaders -> {
-			runningRealtimeHTTPrequests := ^runningRealtimeHTTPrequests - 1;
-			onComplete(responseStatus, responseData, strings2KeyValues(responseHeaders));
+			if (^pending) {
+				release();
+				onComplete(responseStatus, responseData, strings2KeyValues(responseHeaders));
+			}
 		}
 
 		onErrorWrapper = \error -> {
-			runningRealtimeHTTPrequests := ^runningRealtimeHTTPrequests - 1;
-			onError(error);
+			if (^pending) {
+				release();
+				onError(error);
+			}
 		}
 
-		httpStreamingRequestNative(
+		cancel = httpStreamingRequestNative(
 			fixedUrl,
 			methodName2,
 			keyValues2strings(headers2),
@@ -440,6 +448,12 @@ httpStreamingRequestWithTimeout(
 			async,
 			timeout
 		);
+		\ -> {
+			if (^pending) {
+				release();
+				cancel();
+			}
+		}
 	} else {
 		// Fallback implementation for other platforms
 		// This simulates streaming by breaking the response into chunks
