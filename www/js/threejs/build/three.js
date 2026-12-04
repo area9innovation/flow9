@@ -36738,6 +36738,7 @@
 	FileLoader.prototype = Object.assign( Object.create( Loader.prototype ), {
 
 		constructor: FileLoader,
+		flowManagerAware: true,
 
 		load: function ( url, onLoad, onProgress, onError ) {
 
@@ -36749,7 +36750,8 @@
 
 			var scope = this;
 
-			var cached = Cache.get( url );
+			var key = this.manager.flowFileCacheKey ? this.manager.flowFileCacheKey( url, this.responseType || 'text' ) : url;
+			var cached = Cache.get( key );
 
 			if ( cached !== undefined ) {
 
@@ -36769,9 +36771,9 @@
 
 			// Check if request is duplicate
 
-			if ( loading[ url ] !== undefined ) {
+			if ( loading[ key ] !== undefined ) {
 
-				loading[ url ].push( {
+				loading[ key ].push( {
 
 					onLoad: onLoad,
 					onProgress: onProgress,
@@ -36877,9 +36879,9 @@
 
 				// Initialise array for duplicate requests
 
-				loading[ url ] = [];
+				loading[ key ] = [];
 
-				loading[ url ].push( {
+				loading[ key ].push( {
 
 					onLoad: onLoad,
 					onProgress: onProgress,
@@ -36895,9 +36897,9 @@
 
 					var response = this.response;
 
-					var callbacks = loading[ url ];
+					var callbacks = loading[ key ];
 
-					delete loading[ url ];
+					delete loading[ key ];
 
 					if ( this.status === 200 || this.status === 0 ) {
 
@@ -36908,7 +36910,7 @@
 
 						// Add to cache only on HTTP success, so that we do not cache
 						// error response bodies as proper responses to requests.
-						Cache.add( url, response );
+						Cache.add( key, response );
 
 						for ( var i = 0, il = callbacks.length; i < il; i ++ ) {
 
@@ -36937,7 +36939,7 @@
 
 				request.addEventListener( 'progress', function ( event ) {
 
-					var callbacks = loading[ url ];
+					var callbacks = loading[ key ];
 
 					for ( var i = 0, il = callbacks.length; i < il; i ++ ) {
 
@@ -36950,9 +36952,9 @@
 
 				request.addEventListener( 'error', function ( event ) {
 
-					var callbacks = loading[ url ];
+					var callbacks = loading[ key ];
 
-					delete loading[ url ];
+					delete loading[ key ];
 
 					for ( var i = 0, il = callbacks.length; i < il; i ++ ) {
 
@@ -36968,9 +36970,9 @@
 
 				request.addEventListener( 'abort', function ( event ) {
 
-					var callbacks = loading[ url ];
+					var callbacks = loading[ key ];
 
-					delete loading[ url ];
+					delete loading[ key ];
 
 					for ( var i = 0, il = callbacks.length; i < il; i ++ ) {
 

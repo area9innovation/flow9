@@ -3,7 +3,10 @@
 <title>Flow XHR credentials</title>
 <pre id="result">Running…</pre>
 <script src="../../../www/js/pixi-4.8.2.min.js"></script>
-<script src="../../../www/js/threejs/build/three.min.js"></script>
+<script>
+const host = new URLSearchParams(location.search).has('host');
+document.write('<script src="' + (host ? 'host-three.js' : '../../../www/js/threejs/build/three.min.js') + '"><\/script>');
+</script>
 <script src="../../../www/js/threejs/examples/js/loaders/GLTFLoader.js"></script>
 <script>
 let pdfOptions;
@@ -25,8 +28,17 @@ window.XMLHttpRequest = RecordingXHR;
 const noop = () => {};
 const originalSend = RecordingXHR.prototype.send;
 function check(actual, expected) { if (actual !== expected) throw Error(`Expected ${expected}, got ${actual}`); }
+function deliver(xhr, response) {
+  xhr.response = response;
+  const event = new Event('load');
+  xhr.onload?.(event);
+  xhr.dispatchEvent(event);
+}
+function sceneBody(name) { return JSON.stringify({metadata: {type: 'Object'}, object: {type: 'Scene', name}}); }
 async function run() {
   const f = credentialFixture;
+  await new Promise(resolve => f.loadLibraries(resolve));
+  check(Boolean(THREE.FileLoader.prototype.flowManagerAware), !host);
   f.download('/download', noop, noop, noop);
   check(calls.at(-1).withCredentials, false);
   f.scene(null, 'first.json', noop); check(calls.at(-1).withCredentials, false);
@@ -37,21 +49,57 @@ async function run() {
     f.scene(null, `scene${++sequence}.json`, noop); check(calls.at(-1).withCredentials, enabled);
     f.gltf(null, `model${sequence}.gltf`, noop, noop); check(calls.at(-1).withCredentials, enabled);
     const model = calls.at(-1);
-    model.response = new TextEncoder().encode(JSON.stringify({asset: {version: '2.0'}, scene: 0,
+    const bytes = new TextEncoder().encode(JSON.stringify({asset: {version: '2.0'}, scene: 0,
       scenes: [{nodes: [0]}], nodes: [{mesh: 0}], meshes: [{primitives: [{attributes: {POSITION: 0}}]}],
       accessors: [{bufferView: 0, componentType: 5126, count: 1, type: 'VEC3', min: [0,0,0], max: [0,0,0]}],
       bufferViews: [{buffer: 0, byteLength: 12}], buffers: [{uri: `buffer${sequence}.bin`, byteLength: 12}]})).buffer;
-    model.dispatchEvent(new Event('load'));
+    f.enable(!enabled);
+    deliver(model, bytes);
     await new Promise(resolve => setTimeout(resolve, 0));
     check(calls.at(-1).url.endsWith(`buffer${sequence}.bin`), true);
-    check(calls.at(-1).withCredentials, enabled);
+    check(calls.at(-1).withCredentials, !enabled);
+    deliver(calls.at(-1), new ArrayBuffer(12));
+    f.enable(enabled);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const afterMixedLoad = calls.length;
+    f.gltf(null, `model${sequence}.gltf`, noop, noop);
+    check(calls.length, afterMixedLoad + 1); // A mixed-policy model must not be a parsed-cache hit.
     new THREE.ObjectLoader().load(`page${sequence}.json`, noop); check(calls.at(-1).withCredentials, false);
     new THREE.FileLoader().setWithCredentials(!enabled).load(`other${sequence}`, noop); check(calls.at(-1).withCredentials, !enabled);
     f.pdf('blob:sample', [], noop, noop); check(pdfOptions.withCredentials, enabled);
     f.pdf('https://example.test/sample.pdf', [], noop, noop); check(pdfOptions.withCredentials, true);
+    const base = document.createElement('base'); base.href = 'https://example.test/library/'; document.head.append(base);
+    f.pdf('sample.pdf', [], noop, noop); check(pdfOptions.withCredentials, location.protocol.startsWith('http') || enabled);
+    base.remove();
     f.custom('/sync', 'GET', [], [], '', 'auto', noop, false); check(calls.at(-1).credentialFlag, undefined);
     f.stream('/sync', 'GET', [], [], '', 'auto', noop, noop, noop, false, 0); check(calls.at(-1).credentialFlag, undefined);
     check(RecordingXHR.prototype.send, originalSend);
+  }
+  THREE.Cache.enabled = true;
+  for (const first of ['flow', 'page']) for (const simultaneous of [true, false]) {
+    const url = `shared-${first}-${simultaneous}.json`;
+    const second = first === 'page' ? 'flow' : 'page';
+    const results = [];
+    function start(owner) {
+      const count = calls.length;
+      const onLoad = scene => results.push([owner, scene.name]);
+      if (owner === 'flow') f.scene(null, url, onLoad);
+      else new THREE.ObjectLoader().load(url, onLoad);
+      check(calls.length, count+1);
+      const xhr = calls.at(-1); check(xhr.withCredentials, owner === 'flow');
+      return xhr;
+    }
+    const a = start(first);
+    if (!simultaneous) deliver(a, sceneBody(first));
+    const b = start(second);
+    if (simultaneous) deliver(a, sceneBody(first));
+    deliver(b, sceneBody(second));
+    check(JSON.stringify(results), JSON.stringify([[first,first],[second,second]]));
+    const count = calls.length;
+    f.scene(null, url, scene => check(scene.name, 'flow')); check(calls.length, count);
+    f.enable(false);
+    f.scene(null, url, noop); check(calls.length, count+1); check(calls.at(-1).withCredentials,false);
+    deliver(calls.at(-1), sceneBody('anonymous')); f.enable(true);
   }
 }
 run().then(() => result.textContent = 'PASS', error => result.textContent = 'FAIL: '+error);

@@ -398,9 +398,11 @@ class RenderSupport3D {
 	public static function load3DGLTFObject(stage : ThreeJSStage, url : String, onLoad : Array<Dynamic> -> Dynamic -> Array<Dynamic> -> Array<Dynamic> -> Dynamic -> Void, onError : String -> Void) : Void -> Void {
 		var manager = ThreeJSStage.getLoadingManager();
 		var loadingCache : Map<String, Dynamic> = untyped manager.cache;
+		var cacheKey = FlowThreeFiles.cacheKey(url, "gltf");
+		var credentialVersion = FlowXhr.credentialVersion;
 
-		if (LOADING_CACHE_ENABLED && loadingCache.exists(url)) {
-			var gltf = loadingCache[url];
+		if (LOADING_CACHE_ENABLED && loadingCache.exists(cacheKey)) {
+			var gltf = loadingCache[cacheKey];
 
 			onLoad(
 				gltf.animations, // Array<THREE.AnimationClip>
@@ -414,7 +416,7 @@ class RenderSupport3D {
 		} else {
 			var cancelled = false;
 			var loader : Dynamic = js.Syntax.code("new THREE.GLTFLoader({0})", manager);
-			loader.load(
+			FlowThreeFiles.loadGltf(loader,
 				url,
 				function (gltf : Dynamic) {
 					if (!cancelled) {
@@ -422,10 +424,10 @@ class RenderSupport3D {
 							gltf.scene = gltf.scene.children[0];
 						}
 
-						if (LOADING_CACHE_ENABLED) {
-							loadingCache.set(url, gltf);
-							gltf.cacheId = url;
-							gltf.scene.cacheId = url;
+						if (LOADING_CACHE_ENABLED && credentialVersion == FlowXhr.credentialVersion) {
+							loadingCache.set(cacheKey, gltf);
+							gltf.cacheId = cacheKey;
+							gltf.scene.cacheId = cacheKey;
 						}
 
 						onLoad(
@@ -437,7 +439,6 @@ class RenderSupport3D {
 						);
 					}
 				},
-				function() {},
 				function(e) {
 					if (!cancelled) {
 						onError(e);
@@ -454,20 +455,21 @@ class RenderSupport3D {
 	public static function load3DScene(stage : ThreeJSStage, url : String, onLoad : Dynamic -> Void) : Void {
 		var manager = ThreeJSStage.getLoadingManager();
 		var loadingCache : Map<String, Dynamic> = untyped manager.cache;
+		var cacheKey = FlowThreeFiles.cacheKey(url, "scene");
 
-		if (LOADING_CACHE_ENABLED && loadingCache.exists(url)) {
-			onLoad(loadingCache[url]);
+		if (LOADING_CACHE_ENABLED && loadingCache.exists(cacheKey)) {
+			onLoad(loadingCache[cacheKey]);
 		} else {
 			var onLoadFn = function(obj : Dynamic) {
 				if (LOADING_CACHE_ENABLED) {
-					loadingCache.set(url, obj);
-					obj.cacheId = url;
+					loadingCache.set(cacheKey, obj);
+					obj.cacheId = cacheKey;
 				}
 
 				onLoad(obj);
 			}
 
-			new ObjectLoader(manager).load(url, onLoadFn);
+			FlowThreeFiles.loadScene(new ObjectLoader(manager), url, onLoadFn);
 		}
 	}
 

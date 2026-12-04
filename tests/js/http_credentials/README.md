@@ -3,3 +3,5 @@ From the repository root, compile the browser fixture, then open `tests/js/http_
 ```sh
 haxe -cp tests/js/http_credentials -cp platforms/js -cp platforms/common/haxe -lib pixijs -lib threejs -lib format -lib perf.js -D jsruntime -D js-classic -D no-deprecation-warnings -dce full -main CredentialExports -js tests/js/http_credentials/client.js
 ```
+
+For the host-preloaded path, place an unmodified compatible Three.js r119 build in `tests/js/http_credentials/host-three.js` and open `test.html?host`. For example, `git show 48589a34a:www/js/threejs/build/three.min.js > tests/js/http_credentials/host-three.js` extracts the repository's distribution before the manager hook. Both modes should pass, including concurrent and completed page/Flow loads of the same URL. Keep the generated files local.

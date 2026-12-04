@@ -28,7 +28,7 @@ class PDF {
 	public static function getPdfDocument(url : String, headers : Array<Array<String>>, onOK : Dynamic -> Void, onError : String -> Void) {
 		try {
 			// PDF.js fetches HTTP(S) documents and uses XHR for other URL schemes.
-			var protocol = new js.html.URL(url, Browser.document.baseURI).protocol;
+			var protocol = new js.html.URL(url, Browser.location.href).protocol;
 			var credentials = protocol == "http:" || protocol == "https:" || !FlowXhr.httpStarted || FlowXhr.credentialsEnabled;
 			var promise : Promise<Dynamic> = pdfjsLib.getDocument({ url: url, httpHeaders: Object.fromEntries(headers), withCredentials: credentials }).promise;
 			promise.then(onOK).catchError((e) -> onError(e.name + "\n" + e.message + "\n" + e.stack));
