@@ -117,6 +117,15 @@ const nestedNodes = function(count, inner) {
 const sampleLeaf = leaf(2, 'alpha', 1.5, false);
 const sampleNode = node('root', [sampleLeaf, [1.5, 'beta']], ref(7.5));
 
+test('struct names at the short and long string boundary round trip', function() {
+	for (const length of [65535, 65536]) {
+		const id = length;
+		HaxeRuntime.initStruct(id, 'S'.repeat(length), [], []);
+		const value = { _id: id };
+		assert.deepStrictEqual(deserialise(encode(value)), value);
+	}
+});
+
 // Compares the decoded value through the runtime's own recursive printer and writer. Node's
 // deepStrictEqual would overflow first: it takes about three frames per level of nesting.
 const checkDecoded = function(words, expected, littleEndian) {
