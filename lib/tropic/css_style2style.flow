@@ -97,11 +97,6 @@ getGraphicStyleFromCss(style : CssStyle) -> [GraphicsStyle] {
     graphicStyleWithBorder(style, border);
 }
 
-independentCssStroke(style : CssStyle) -> bool {
-    style.stroke != defCssStyle.stroke || containsStruct(style.background, Stroke(0))
-        || containsStruct(style.background, StrokeLineGradient(0.0, []));
-}
-
 graphicStyleWithBorder(style : CssStyle, border : [GraphicsStyle]) -> [GraphicsStyle] {
     addBackgroundFill = \cs -> 
         if (style.backgroundFill != defCssStyle.backgroundFill) arrayPush(cs, Fill(style.backgroundFill))
@@ -131,17 +126,14 @@ graphicStyleWithBorder(style : CssStyle, border : [GraphicsStyle]) -> [GraphicsS
 resolveTGraphicsStyles(styles : [TGraphicsStyle], sheet : Stylesheet) -> [TGraphicsStyle] {
     if (!exists(styles, \s -> switch (s : TGraphicsStyle) { TCssStyle(): true; default: false; })) styles else {
         css = map(styles, \s -> switch (s : TGraphicsStyle) {
-            GraphicsStyle(): defCssStyle;
+            // An explicit operation occupies its own layer outside the CSS border.
+            // The projection sees its paint/width and emits it at the same index.
+            GraphicsStyle(): CssStyle(defCssStyle with background=[s]);
             TStyle(__): convertTStyle(sheet, s, \css -> css, defCssStyle);
             TStyleWithSelector(__, __): convertTStyleWithSelector(sheet, s, \css -> css, defCssStyle);
         });
-        independentStroke = exists(css, independentCssStroke) || containsStruct(styles, Stroke(0))
-            || containsStruct(styles, StrokeLineGradient(0.0, []));
-        borders = cssGraphicsBorderLayers(css, independentStroke);
-        mapiConcat(styles, \i, s -> switch (s : TGraphicsStyle) {
-            TCssStyle(): graphicStyleWithBorder(css[i], borders[i]);
-            GraphicsStyle(): [s];
-        });
+        borders = cssGraphicsBorderLayers(css, false);
+        mapiConcat(css, \i, layer -> graphicStyleWithBorder(layer, borders[i]));
     }
 }
 

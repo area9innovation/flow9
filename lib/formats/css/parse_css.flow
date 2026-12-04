@@ -15,8 +15,9 @@ export {
 	mergeCssStyle(orig : CssStyle, new : CssStyle) -> CssStyle;
 	// Resolve the border portion of ordered graphics layers, keeping width and
 	// paint at their source positions so interleaved graphics keep their order.
-	// independentStroke indicates that the shape has another stroke paint.
+	// independentStroke indicates another stroke paint outside these layers.
 	cssGraphicsBorderLayers(styles : [CssStyle], independentStroke : bool) -> [[GraphicsStyle]];
+	independentCssStroke(style : CssStyle) -> bool;
 	cssMarginWidth2double(margin : CssMarginWidth) -> double;
 	getCssStyleParaLineAlignmentFromString(cssVal : string) -> CssStyleParaLineAlignment;
 }
@@ -323,8 +324,12 @@ addCssDeclaration2style(
 			bound = bindCssCurrentColor(source, style.color);
 			mode = \behavior -> if (bound == source) behavior else CssBorderCurrentColor(behavior, d.expr);
 			if (prop == "border") {
-				eitherMap(cssTerm2Border(bound, addWarning), \border -> CssStyle(style with border=border, borderMode=mode(CssBorderReplace()),
-					svgExtra=markTransparentOverride(style.svgExtra, !hasCssStrokePaint(border) && containsStruct(border, StrokeWidth(0.0)))), style);
+				eitherMap(cssTerm2Border(bound, addWarning), \border -> {
+					reset = bound == CssInherit();
+					replacement = CssStyle(style with border=border, borderMode=mode(if (reset) CssBorderClears(true, true) else CssBorderReplace()),
+						svgExtra=markTransparentOverride(style.svgExtra, !reset && !hasCssStrokePaint(border)));
+					composeFullCssBorder(style, replacement);
+				}, style);
 			} else eitherMap(cssBorderTermColor(bound, None()), \paint ->
 				overlayCssBorderColor(style, solidBorderStroke(paint), mode(CssBorderColorOnly()), paint.alpha == 0.0), style);
 		}, style);
@@ -966,10 +971,48 @@ markTransparentOverride(extra : Tree<string, CssTerm>, active : bool) -> Tree<st
 	else if (lookupTree(extra, "border-color") == Some(CssName("transparent"))) removeFromTree(extra, "border-color") else extra;
 }
 
-cssBorderBehavior(mode : CssBorderMode) -> CssBorderMode {
+cssBorderBaseMode(mode : CssBorderMode) -> CssBorderMode {
 	switch (mode) {
 		CssBorderCurrentColor(behavior, __): behavior;
 		default: mode;
+	}
+}
+
+cssBorderBehavior(mode : CssBorderMode) -> CssBorderMode {
+	base = cssBorderBaseMode(mode);
+	if (isSameStructType(base, CssBorderClears(false, false))) CssBorderReplace() else base;
+}
+
+clearsCssBorderWidth(style : CssStyle) -> bool {
+	switch (cssBorderBaseMode(style.borderMode)) {
+		CssBorderClears(__, width): width;
+		CssBorderReplace(): style.border == [] && !hasTransparentBorder(style); // manual empty replacement
+		default: false;
+	}
+}
+
+clearsCssBorderPaint(style : CssStyle) -> bool {
+	switch (cssBorderBaseMode(style.borderMode)) {
+		CssBorderClears(paint, __): paint || hasTransparentBorder(style);
+		CssBorderColorOnly(): hasCssStrokePaint(style.border) || isTransparentOverride(style);
+		default: hasTransparentBorder(style) || clearsCssBorderWidth(style);
+	}
+}
+
+// Declarations in a CSS style are cascaded before it is used as a graphics layer.
+// Retain clears that still apply to the incoming named stack, even after repainting.
+composeFullCssBorder(earlier : CssStyle, later : CssStyle) -> CssStyle {
+	// Inside the cascade a full widthless shorthand also discards a previously
+	// supplied CSS width, unlike the concatenation of two separate TStyle layers.
+	paint = clearsCssBorderPaint(earlier);
+	width = !containsStruct(later.border, StrokeWidth(0.0)) && (containsStruct(earlier.border, StrokeWidth(0.0)) || clearsCssBorderWidth(earlier));
+	if (!paint && !width) later else {
+		clear = CssBorderClears(paint || clearsCssBorderPaint(later), width || clearsCssBorderWidth(later));
+		mode = switch (later.borderMode) {
+			CssBorderCurrentColor(__, source): CssBorderCurrentColor(clear, source);
+			default: clear;
+		};
+		CssStyle(later with borderMode=mode);
 	}
 }
 
@@ -985,14 +1028,14 @@ overlayCssBorderColor(style : CssStyle, color : [GraphicsStyle], paintMode : Css
 			svgExtra=markTransparentOverride(style.svgExtra, keepTransparent));
 	} else if (transparent) {
 		// Suppress the paint, not the width or any independent stroke opacity.
-		CssStyle(style with border=concat(withoutCssStrokePaint(style.border), color), borderMode=CssBorderReplace(),
-			svgExtra=markTransparentOverride(style.svgExtra, containsStruct(style.border, StrokeWidth(0.0))));
+		CssStyle(style with border=concat(withoutCssStrokePaint(style.border), color), borderMode=CssBorderClears(true, clearsCssBorderWidth(style)),
+			svgExtra=markTransparentOverride(style.svgExtra, true));
 	} else if (!containsStruct(color, Stroke(0))) {
 		CssStyle(style with border=concat(style.border, color));
 	} else {
 		// The native renderer applies any line gradient after the solid stroke.
 		border = removeAllStructs(style.border, StrokeLineGradient(0.0, []));
-		behavior = cssBorderBehavior(style.borderMode);
+		behavior = CssBorderClears(true, clearsCssBorderWidth(style));
 		mode = switch (paintMode) {
 			CssBorderCurrentColor(__, source): CssBorderCurrentColor(behavior, source);
 			default: behavior;
@@ -1045,48 +1088,46 @@ storeHiddenBorderWidth(style : CssStyle) -> CssStyle {
 	}
 }
 
-CssBorderSources(widthLayer : int, paintLayer : int, foreground : int);
+CssBorderSources(widthLayer : int, solidLayer : int, gradientLayer : int, transparent : bool, foreground : int);
 
-isCssBorderReset(style : CssStyle) -> bool {
-	style.border == [] && cssBorderBehavior(style.borderMode) == CssBorderReplace();
+independentCssStroke(style : CssStyle) -> bool {
+	style.stroke != defCssStyle.stroke || hasCssStrokePaint(style.background);
 }
 
 cssGraphicsBorderLayers(styles : [CssStyle], independentStroke : bool) -> [[GraphicsStyle]] {
-	// Keep ordinary, self-contained graphics layers verbatim. Only a dependent
-	// paint, a reset, or a zero width competing with another stroke needs resolution.
-	dependent = exists(styles, \s -> switch (s.borderMode) {
-		CssBorderColorOnly(): true;
-		CssBorderCurrentColor(__, __): true;
-		default: hasTransparentBorder(s) || isCssBorderReset(s)
-			|| (independentStroke && extractStruct(s.border, StrokeWidth(1.0)).width == 0.0 && hasCssStrokePaint(s.border));
-	});
-	if (dependent) projectCssBorderLayers(styles, independentStroke) else map(styles, \s -> s.border);
-}
-
-projectCssBorderLayers(styles : [CssStyle], independentStroke : bool) -> [[GraphicsStyle]] {
 	layers = map(styles, expandHiddenBorder);
-	// These are graphics layers, each with its CSS declarations already cascaded.
-	// A paint without StrokeWidth leaves the previous width at its source. An
-	// empty replacement (e.g. border:inherit) explicitly clears that source.
-	sources = foldi(layers, CssBorderSources(-1, -1, defCssStyle.color), \i, acc, layer -> {
-		full = !isUnspecifiedCssBorder(layer) && cssBorderBehavior(layer.borderMode) != CssBorderColorOnly();
+	// Native graphics have separate solid and gradient paints. Full named layers
+	// contribute to those same slots; a color override or reset clears both CSS
+	// paints. Keep each surviving operation at its position among explicit graphics.
+	sources = foldi(layers, CssBorderSources(-1, -1, -1, false, defCssStyle.color), \i, acc, layer -> {
+		clear = clearsCssBorderPaint(layer);
+		solid = containsStruct(layer.border, Stroke(0));
+		gradient = containsStruct(layer.border, StrokeLineGradient(0.0, []));
 		CssBorderSources(
-			if (isCssBorderReset(layer)) -1 else if (containsStruct(layer.border, StrokeWidth(0.0))) i else acc.widthLayer,
-			if (full || hasCssStrokePaint(layer.border) || isTransparentOverride(layer)) i else acc.paintLayer,
+			if (containsStruct(layer.border, StrokeWidth(0.0))) i else if (clearsCssBorderWidth(layer)) -1 else acc.widthLayer,
+			if (solid) i else if (clear) -1 else acc.solidLayer,
+			if (gradient) i else if (clear) -1 else acc.gradientLayer,
+			if (clear) hasTransparentBorder(layer) else acc.transparent && !solid && !gradient,
 			if (layer.color != defCssStyle.color) layer.color else acc.foreground
 		);
 	});
 	width = extractStruct(elementAt(layers, sources.widthLayer, defCssStyle).border, StrokeWidth(1.0)).width;
-	paintLayer = elementAt(layers, sources.paintLayer, defCssStyle);
-	// Neither a transparent CSS border nor a zero-width one can supply the
-	// paint or width of an independent SVG/graphics stroke.
-	hidden = hasTransparentBorder(paintLayer) || (width == 0.0 && independentStroke && hasCssStrokePaint(paintLayer.border));
+	// A standalone graphics width after a zero border width can reveal that
+	// border. A width paired with independent SVG paint belongs to that stroke.
+	zeroBorder = if (width != 0.0) false else {
+		lastWidth = fold(subrange(layers, sources.widthLayer, length(layers)), 0.0, \w, s -> {
+			if (independentCssStroke(s)) w else if (s.strokeWidth != defCssStyle.strokeWidth) s.strokeWidth
+			else extractStruct(s.background, StrokeWidth(w)).width;
+		});
+		lastWidth <= 0.0 && (sources.solidLayer >= 0 || sources.gradientLayer >= 0);
+	};
+	hidden = sources.transparent || (zeroBorder && (independentStroke || exists(layers, independentCssStroke)));
 	mapi(layers, \i, layer -> {
-		border = if (i == sources.paintLayer && !hidden) resolveCssBorder(layer, sources.foreground) else layer.border;
-		if (!hidden && i == sources.paintLayer && i == sources.widthLayer) border else filter(border, \item -> switch (item : GraphicsStyle) {
+		border = resolveCssBorder(layer, sources.foreground);
+		filter(border, \item -> switch (item : GraphicsStyle) {
 			StrokeWidth(__): !hidden && i == sources.widthLayer;
-			Stroke(__): !hidden && i == sources.paintLayer;
-			StrokeLineGradient(__, __): !hidden && i == sources.paintLayer;
+			Stroke(__): !hidden && i == sources.solidLayer;
+			StrokeLineGradient(__, __): !hidden && i == sources.gradientLayer;
 			default: true;
 		});
 	});
@@ -1098,7 +1139,7 @@ mergeCssStyle(earlier : CssStyle, later : CssStyle) -> CssStyle {
 	foreground = if (new.color == defCssStyle.color) orig.color else new.color;
 	borderStyle = if (isUnspecifiedCssBorder(new)) orig
 		else if (cssBorderBehavior(new.borderMode) == CssBorderColorOnly()) overlayCssBorderColor(orig, new.border, new.borderMode, isTransparentOverride(new))
-		else new;
+		else composeFullCssBorder(orig, new);
 	extra = markTransparentOverride(mergeTree(orig.svgExtra, new.svgExtra), hasTransparentBorder(borderStyle));
 	newFillSource = lookupTree(new.svgExtra, "fill");
 	fillStyle = if (new.fill == defCssStyle.fill && isNone(newFillSource)) orig else new;

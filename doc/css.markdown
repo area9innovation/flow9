@@ -50,8 +50,9 @@ Here is an example:
 | `borderMode` | Effect on the earlier border |
 | --- | --- |
 | `CssBorderFromValue()` (the `defCssStyle` default) | Replace it if a border value is present (renderable graphics or a stored hidden width); otherwise keep it. |
-| `CssBorderReplace()` | Replace it, even with `[]`. This also resets a stored width; the parser uses it for `border:inherit`. |
+| `CssBorderReplace()` | Replace it, even with `[]`. A manual empty replacement resets the stored width. |
 | `CssBorderColorOnly()` | Apply the `border-color` stroke and keep the earlier width. |
+| `CssBorderClears(paint, width)` | Full replacement that remembers which properties to clear on earlier named graphics. `border:inherit` clears both; a subsequent color keeps the width reset. |
 | `CssBorderCurrentColor(mode, source)` | Use the wrapped merge mode and resolve `currentColor` against the merged `.color` (black when unspecified). The parser keeps the original border term so a later foreground change also updates gradient stops. |
 
 `border:5px solid transparent` emits neither a stroke nor a `StrokeWidth`.
@@ -64,14 +65,21 @@ Two explicit colors invalidate the shorthand. A signed border number must
 have one attached sign: `-0e1` is valid, while `-+0e1` and `- 0` are not.
 
 When named `TStyle` layers are used on graphics, the border width stays at the
-layer that supplied it and its paint comes from the last applicable border
-declaration. For example, `.item{border:5px solid transparent}` followed by
+layer that supplied it. For example, `.item{border:5px solid transparent}` followed by
 `.selected{border-color:blue}` draws blue at 5px. A separate named layer with
 `border:solid blue` supplies paint but no graphics width, so it also uses the
 earlier width. Within a single selector, the same shorthand replaces the
 earlier border, including its width. Explicit graphics between named layers
-keep their order. A zero-width border does not supply paint or width to a
-separate SVG stroke.
+keep their order. A later standalone `StrokeWidth(2.0)` can make a zero-width
+border visible; otherwise that border supplies neither paint nor width to a
+separate SVG stroke. A width supplied alongside an SVG stroke belongs to it.
+
+Ordinary named layers contribute solid strokes and line gradients separately,
+just like explicit graphics: Qt uses the line gradient when both are present.
+`border-color` replaces earlier named paints of either kind. `border:inherit`
+clears those paints **and** the stored named width, including when a color is
+applied in the same selector. A widthless transparent paint only hides the
+border; a later color can still use the earlier width.
 `border-color:transparent` removes the existing solid or gradient paint while
 retaining the width and any independent stroke opacity. A later color can then
 paint at that width. An independently parsed transparent longhand records its
@@ -103,7 +111,7 @@ set **both** the numeric fill and its presence marker:
 
 This replaces an existing nonblack or `currentColor` fill and remains black
 after a subsequent foreground merge. Exhaustive switches on `CssBorderMode`
-should handle the `CssBorderCurrentColor(mode, source)` case.
+should handle `CssBorderClears(paint, width)` and `CssBorderCurrentColor(mode, source)`.
 
 ### Reading raw CSS terms
 
