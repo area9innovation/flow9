@@ -3606,25 +3606,15 @@ Native.memoryLeakReset();
 	}
 
 	#if js
-	// we will create flow objects using several "sid"
-	// they obtained from HaxeRuntime._structids_ / HaxeRuntime._structargs_
-	// so we cache them in order to not make local vars (they would increase load on GC)
-	static var sidJsonArray : Int;
-	static var sidJsonArrayVal : String;
-	static var sidJsonString : Int;
-	static var sidJsonStringVal : String;
-	static var sidJsonDouble : Int;
-	static var sidJsonDoubleVal : String;
+	static var makeJsonArray : Dynamic;
+	static var makeJsonString : Dynamic;
+	static var makeJsonDouble : Dynamic;
+	static var makeJsonPair : Dynamic;
+	static var makeJsonObject : Dynamic;
 
 	static var jsonBoolTrue : Dynamic;
 	static var jsonBoolFalse : Dynamic;
 	static var jsonNull : Dynamic;
-
-	static var sidPair : Int;
-	static var sidPairFirst : String;
-	static var sidPairSecond : String;
-	static var sidJsonObject : Int;
-	static var sidJsonObjectFields : String;
 
 	static var jsonDoubleZero : Dynamic;
 	static var jsonStringEmpty : Dynamic;
@@ -3633,34 +3623,44 @@ Native.memoryLeakReset();
 	private static function object2JsonStructs(o : Dynamic, checkCycles : Bool) : Dynamic {
 		untyped __js__("
 		var frames = [];
-		var ancestors = checkCycles && typeof Set === 'function' ? new Set() : null;
+		var ancestors = null;
+		var shallowDepth = 8;
+		var IdentitySet = typeof Set === 'function' ? Set : typeof WeakSet === 'function' ? WeakSet : null;
 		function convert(value) {
 			switch (typeof value) {
-				case 'string':
-					var obj = HaxeRuntime.makeEmptyStruct(Native.sidJsonString);
-					obj[Native.sidJsonStringVal] = value;
-					return obj;
-				case 'number':
-					var obj = HaxeRuntime.makeEmptyStruct(Native.sidJsonDouble);
-					obj[Native.sidJsonDoubleVal] = value;
-					return obj;
+				case 'string': return Native.makeJsonString(value);
+				case 'number': return Native.makeJsonDouble(value);
 				case 'boolean': return value ? Native.jsonBoolTrue : Native.jsonBoolFalse;
 			}
 			if (value == null) return Native.jsonNull;
 			var isArray = Array.isArray(value);
 			var keys = isArray ? null : Object.keys(value);
 			var items = new Array(isArray ? value.length : keys.length);
-			var obj = HaxeRuntime.makeEmptyStruct(isArray ? Native.sidJsonArray : Native.sidJsonObject);
-			obj[isArray ? Native.sidJsonArrayVal : Native.sidJsonObjectFields] = items;
 			if (items.length) {
 				if (checkCycles) {
-					var seen = ancestors ? ancestors.has(value) : frames.some(function(frame) { return frame.input === value; });
-					if (seen) throw new Error('Cyclic JSON value');
-					if (ancestors) ancestors.add(value);
+					var depth = frames.length;
+					if (!ancestors && depth < shallowDepth) {
+						for (var i = 0; i < depth; i++) {
+							if (frames[i].input === value) throw new Error('Cyclic JSON value');
+						}
+					} else if (IdentitySet) {
+						if (!ancestors) {
+							ancestors = new IdentitySet();
+							for (var i = 0; i < depth; i++) ancestors.add(frames[i].input);
+						}
+						if (ancestors.has(value)) throw new Error('Cyclic JSON value');
+						ancestors.add(value);
+					} else {
+						// Without a Set or WeakSet, use a checkpoint on this path at doubling depths.
+						// A cycle eventually revisits the checkpoint before the next doubling.
+						var checkpoint = shallowDepth;
+						while (checkpoint * 2 <= depth) checkpoint *= 2;
+						if (frames[checkpoint - 1].input === value) throw new Error('Cyclic JSON value');
+					}
 				}
 				frames.push({ input: value, keys: keys, items: items, next: 0 });
 			}
-			return obj;
+			return isArray ? Native.makeJsonArray(items) : Native.makeJsonObject(items);
 		}
 		var result = convert(o);
 		while (frames.length) {
@@ -3673,10 +3673,7 @@ Native.memoryLeakReset();
 				frame.items[i] = convert(frame.input[i]);
 			} else {
 				var key = frame.keys[i];
-				var pair = HaxeRuntime.makeEmptyStruct(Native.sidPair);
-				pair[Native.sidPairFirst] = key;
-				pair[Native.sidPairSecond] = convert(frame.input[key]);
-				frame.items[i] = pair;
+				frame.items[i] = Native.makeJsonPair(key, convert(frame.input[key]));
 			}
 		}
 		return result;");
@@ -3684,27 +3681,33 @@ Native.memoryLeakReset();
 		return "";
 	}
 
+	private static function jsonStructConstructor(name : String) : Dynamic {
+		var id = HaxeRuntime._structids_.get(name);
+		#if readable
+		// The readable constructor registered by initStruct uses name; Flow switches on _name.
+		var fields = HaxeRuntime._structargs_.get(id);
+		return function(first : Dynamic, ?second : Dynamic) : Dynamic {
+			var obj = HaxeRuntime.makeEmptyStruct(id);
+			Reflect.setField(obj, fields[0], first);
+			if (fields.length == 2) Reflect.setField(obj, fields[1], second);
+			return obj;
+		};
+		#else
+		return HaxeRuntime._structconstruct_.get(id);
+		#end
+	}
+
 	private static var parseJsonFirstCall = true;
 	private static inline function ensureJsonParserInitialized() : Void {
 		if (parseJsonFirstCall) {
-			Native.sidJsonArray = HaxeRuntime._structids_.get("JsonArray");
-			Native.sidJsonArrayVal = HaxeRuntime._structargs_.get(Native.sidJsonArray)[0];
-
-			Native.sidJsonString = HaxeRuntime._structids_.get("JsonString");
-			Native.sidJsonStringVal = HaxeRuntime._structargs_.get(Native.sidJsonString)[0];
-
-			Native.sidJsonDouble = HaxeRuntime._structids_.get("JsonDouble");
-			Native.sidJsonDoubleVal = HaxeRuntime._structargs_.get(Native.sidJsonDouble)[0];
+			Native.makeJsonArray = jsonStructConstructor("JsonArray");
+			Native.makeJsonString = jsonStructConstructor("JsonString");
+			Native.makeJsonDouble = jsonStructConstructor("JsonDouble");
+			Native.makeJsonPair = jsonStructConstructor("Pair");
+			Native.makeJsonObject = jsonStructConstructor("JsonObject");
 
 			Native.jsonBoolTrue = HaxeRuntime.makeStructValue("JsonBool", [true], null);
 			Native.jsonBoolFalse = HaxeRuntime.makeStructValue("JsonBool", [false], null);
-
-			Native.sidPair = HaxeRuntime._structids_.get("Pair");
-			Native.sidPairFirst = HaxeRuntime._structargs_.get(Native.sidPair)[0];
-			Native.sidPairSecond = HaxeRuntime._structargs_.get(Native.sidPair)[1];
-
-			Native.sidJsonObject = HaxeRuntime._structids_.get("JsonObject");
-			Native.sidJsonObjectFields = HaxeRuntime._structargs_.get(Native.sidJsonObject)[0];
 
 			Native.jsonNull = HaxeRuntime.makeStructValue("JsonNull",[],null);
 
