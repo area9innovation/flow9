@@ -2910,10 +2910,22 @@ Native.memoryLeakReset();
 
 	public static function startProcess(command : String, args : Array<String>, cwd : String, stdIn : String, onExit : Int -> String -> String -> Void) : Bool {
 		#if (js && (flow_nodejs || nwjs))
-			// TODO: Handle stdIn
-			ChildProcess.exec(command + " " + args.join(" "), {cwd:cwd}, function(error, stdout:Dynamic, stderr:Dynamic) {
-				onExit(error.code, stdout, stderr);
-			});
+			var child = try {
+				ChildProcess.execFile(command, args, {cwd: cwd}, function(error, stdout:Dynamic, stderr:Dynamic) {
+					var code = 0;
+					if (error != null) {
+						// Match the Qt status for a signal or a failure without an exit code.
+						code = error.signal != null ? -100 : Std.isOfType(error.code, Int) ? error.code : -200;
+					}
+					onExit(code, stdout, stderr);
+				});
+			} catch (e : Dynamic) {
+				onExit(-200, "", Std.string(e));
+				return false;
+			}
+			// A child may exit before consuming its input. execFile reports its final status.
+			child.stdin.on("error", function(_) {});
+			child.stdin.end(stdIn);
 		#else
 		// throw "Not implemented for this target: startProcess";
 		#end
