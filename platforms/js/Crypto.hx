@@ -8,51 +8,30 @@ class Crypto {
 	public static function encodeSHA256(input : String, callback : String -> Void) : Void {
 		#if (js && (flow_nodejs || nwjs))
 		// Node.js implementation using built-in crypto module
+		var result : String;
 		try {
-			var crypto = NodeCrypto;
-			var hash = crypto.createHash('sha256');
+			var hash = NodeCrypto.createHash('sha256');
 			hash.update(input, 'utf8');
-			var result = hash.digest('hex');
-			callback(result);
+			result = hash.digest('hex');
 		} catch (e : Dynamic) {
-			callback("Error: " + Std.string(e));
+			result = "Error: " + Std.string(e);
 		}
+		callback(result);
 		#elseif js
 		// Browser implementation using Web Crypto API
+		var promise : js.lib.Promise<Dynamic>;
 		try {
-			// Check if crypto.subtle is available
-			var crypto = untyped __js__("window.crypto");
-			if (crypto == null || crypto.subtle == null) {
-				callback("Error: Web Crypto API not available");
-				return;
-			}
-
-			// Convert string to UTF-8 bytes
-			var encoder = untyped __js__("new TextEncoder()");
-			var data = encoder.encode(input);
-
-			// Use Web Crypto API to compute SHA-256
-			var promise = crypto.subtle.digest('SHA-256', data);
-
-			untyped __js__("
-				promise.then(function(hashBuffer) {
-					// Convert ArrayBuffer to hex string
-					var hashArray = new Uint8Array(hashBuffer);
-					var hashHex = '';
-
-					for (var i = 0; i < hashArray.length; i++) {
-						var hex = hashArray[i].toString(16).padStart(2, '0');
-						hashHex += hex;
-					}
-
-					callback(hashHex);
-				}).catch(function(error) {
-					callback('Error: ' + error.toString());
-				});
-			");
+			var crypto = js.Browser.window.crypto;
+			if (crypto == null || crypto.subtle == null) throw "Web Crypto API not available";
+			var data = new js.html.TextEncoder().encode(input);
+			promise = crypto.subtle.digest('SHA-256', data);
 		} catch (e : Dynamic) {
 			callback("Error: " + Std.string(e));
+			return;
 		}
+		promise.then(function(buffer) {
+			return haxe.io.Bytes.ofData(buffer).toHex();
+		}).then(callback, function(e) { callback("Error: " + Std.string(e)); });
 		#else
 		// Fallback for other platforms
 		callback("Error: SHA256 not implemented for this platform");
