@@ -63,7 +63,7 @@ function getBadgeCount() {
 
 			request.onsuccess = function() {
 				var value = request.result;
-				resolve(typeof value === 'number' ? value : 0);
+				resolve(Number.isFinite(value) ? Math.max(0, Math.min(0x7fffffff, Math.floor(value))) : 0);
 			};
 
 			request.onerror = function() {
@@ -76,7 +76,7 @@ function getBadgeCount() {
 }
 
 function setBadgeCount(count) {
-	var badgeCount = Math.max(0, count);
+	var badgeCount = Math.max(0, Math.min(0x7fffffff, count));
 
 	return openBadgeDB().then(function(db) {
 		return new Promise(function(resolve, reject) {
@@ -113,9 +113,22 @@ function incrementBadgeCount() {
 	});
 }
 
+function applyNotificationBadge(value) {
+	if (value === 'inc') return incrementBadgeCount();
+	if (typeof value === 'string') {
+		value = value.trim();
+		if (!/^[+-]?\d+$/.test(value)) return Promise.resolve();
+		value = Number(value);
+	}
+	// Flow exposes the count as a signed 32-bit integer.
+	if (!Number.isInteger(value) || value < -0x80000000 || value > 0x7fffffff) return Promise.resolve();
+	return setBadgeCount(value);
+}
+
 if (typeof self !== 'undefined') {
 	self.getBadgeCount = getBadgeCount;
 	self.setBadgeCount = setBadgeCount;
 	self.clearBadgeCount = clearBadgeCount;
 	self.incrementBadgeCount = incrementBadgeCount;
+	self.applyNotificationBadge = applyNotificationBadge;
 }

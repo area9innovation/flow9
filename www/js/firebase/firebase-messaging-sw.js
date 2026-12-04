@@ -109,26 +109,10 @@ messaging.onBackgroundMessage(function(payload) {
   sendMessageToClient.fn({ action: "notification", payload });
 
   // Handle badge from payload using IndexedDB
-  if (payload.data && payload.data.badge) {
-    var badgeValue = payload.data.badge;
-
-    if (badgeValue === 'inc') {
-      return incrementBadgeCount()
-        .then(function() {
-          return getBadgeCount();
-        })
-        .catch(function(err) {
-          logMessage('Failed to increment badge', err);
-        });
-    } else {
-      var badgeNum = parseInt(badgeValue, 10);
-      if (!isNaN(badgeNum)) {
-        return setBadgeCount(badgeNum)
-          .catch(function(err) {
-            logMessage('Failed to set badge', err);
-          });
-      }
-    }
+  if (payload.data && payload.data.badge != null) {
+    return applyNotificationBadge(payload.data.badge).catch(function(err) {
+      logMessage('Failed to apply notification badge', err);
+    });
   }
 });
 

@@ -257,25 +257,26 @@ class NotificationsSupport {
         #end
     }
 
-    private static function callbackNotification(payload : Dynamic) : Void {
+    private static function callbackNotification(payload : Dynamic, updateBadge : Bool = true) : Void {
         var data : Array<Array<String>> = [];
         if (payload.data) {
             var payloadData : Dynamic = payload.data;
 
             // Handle badge property if exists
-            if (Reflect.hasField(payloadData, "badge")) {
+            #if (js && !flow_nodejs)
+            if (updateBadge && Reflect.hasField(payloadData, "badge")) {
                 var badgeValue = Reflect.field(payloadData, "badge");
-                var badgeStr = Std.string(badgeValue);
-
-                if (badgeStr == "inc") {
-                    incrementBadgeCount();
-                } else {
-                    var badgeNum = Std.parseInt(badgeStr);
-                    if (badgeNum != null) {
-                        setBadgeCount(badgeNum);
+                ensureDbHelper(function() {
+                    try {
+                        untyped window.applyNotificationBadge(badgeValue).then(null, function(e) {
+                            trace("Error applying notification badge: " + e);
+                        });
+                    } catch (e:Dynamic) {
+                        trace("Error applying notification badge: " + e);
                     }
-                }
+                });
             }
+            #end
 
             // Use Reflect to iterate over JavaScript object properties
             for (key in Reflect.fields(payloadData)) {
@@ -424,7 +425,8 @@ class NotificationsSupport {
                         registerResultEnt = true;
                     } else if (event.data.action == "notification") {
                         if (subscribedOnBackgroundMessage) {
-                            callbackNotification(event.data.payload);
+                            // The messaging worker updates the shared badge when it receives the message.
+                            callbackNotification(event.data.payload, false);
                         }
                     } else {
                         trace("Unsupported responce");
