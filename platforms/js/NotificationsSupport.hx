@@ -68,6 +68,8 @@ class NotificationsSupport {
     private static var messaging : Dynamic;
     #if (js && !flow_nodejs)
     private static var firebaseReady : Promise<Bool>;
+    private static var isolatedFirebaseConfig : Promise<Dynamic>;
+    private static var configuredVapidKey : String;
     #end
     private static var globalFBRegistration : Dynamic = null;
     private static var subscribedOnBackgroundMessage : Bool = false;
@@ -323,6 +325,26 @@ class NotificationsSupport {
         });
     }
 
+    // A classic config script declares two global constants. If the host already
+    // declared just one, read the deployment's other value in a separate realm.
+    private static function readIsolatedFirebaseConfig() : Promise<Dynamic> {
+        if (isolatedFirebaseConfig == null) {
+            isolatedFirebaseConfig = new Promise(function(resolve, reject) {
+                var worker = new js.html.Worker("js/firebase/firebase-config-reader.js");
+                worker.onmessage = function(event) {
+                    worker.terminate();
+                    resolve(event.data);
+                };
+                worker.onerror = function(event) {
+                    worker.terminate();
+                    reject("Could not read the Firebase configuration");
+                };
+            });
+            isolatedFirebaseConfig.catchError(function(error) { isolatedFirebaseConfig = null; return null; });
+        }
+        return isolatedFirebaseConfig;
+    }
+
     private static function loadFirebase() : Promise<Bool> {
         var sdk = "https://www.gstatic.com/firebasejs/11.9.1/";
         var appReady = untyped window.firebase != null ? Promise.resolve(null) :
@@ -332,8 +354,14 @@ class NotificationsSupport {
             // The config declares top-level constants; don't execute it twice on a retry.
             var hasConfig : Bool = untyped __js__("typeof firebaseConfig !== 'undefined'");
             var hasKey : Bool = untyped __js__("typeof vapidKey !== 'undefined'");
-            var configReady = hasConfig || (hasDefaultApp && hasKey) ? Promise.resolve(null) :
-                Util.loadJS("js/firebase/firebase-config.js");
+            if (!hasKey && hasConfig || hasKey && !hasConfig && !hasDefaultApp) {
+                return readIsolatedFirebaseConfig().then(function(local) {
+                    if (!hasKey) configuredVapidKey = local.vapidKey;
+                    if (!hasDefaultApp) untyped firebase.initializeApp(hasConfig ? firebaseConfig : local.firebaseConfig);
+                    return null;
+                });
+            }
+            var configReady = hasKey ? Promise.resolve(null) : Util.loadJS("js/firebase/firebase-config.js");
             return configReady.then(function(_) {
                 if (!hasDefaultApp) untyped firebase.initializeApp(firebaseConfig);
                 return null;
@@ -397,6 +425,7 @@ class NotificationsSupport {
 
         var options : Dynamic = {serviceWorkerRegistration: globalFBRegistration};
         if (untyped __js__("typeof vapidKey !== 'undefined'")) options.vapidKey = untyped vapidKey;
+        else if (configuredVapidKey != null) options.vapidKey = configuredVapidKey;
         messaging.getToken(options).then(function(token) {
             if (token != null) {
                 callback(token);

@@ -29,7 +29,8 @@ before(async () => {
   const assets = {
     '/page.js': fs.readFileSync(js),
     '/js/firebase/firebase-messaging-sw.js': worker,
-    '/js/firebase/firebase-config.js': `const firebaseConfig = {}; const vapidKey = 'configured-test-key'; window.configLoads++;`,
+    '/js/firebase/firebase-config.js': `const firebaseConfig = { projectId: 'site-project' }; const vapidKey = 'configured-test-key'; if (typeof window !== 'undefined') window.configLoads++;`,
+    '/js/firebase/firebase-config-reader.js': fs.readFileSync(path.join(root, 'www/js/firebase/firebase-config-reader.js')),
     '/host-math.js': math
   };
   server = http.createServer((req, res) => {
@@ -93,6 +94,44 @@ test('an edit retries the same host source after its error preceded Flow startup
   assert.equal(await page.locator('#MathJax-script').evaluate(tag => tag.nonce), 'host');
 });
 
+test('a slow successful host script renders the latest live clip once after the recovery deadline', async t => {
+  const page = await openPage(t);
+  await page.goto(origin);
+  await page.clock.install();
+  let captured, requests = 0;
+  const pending = new Promise(resolve => { captured = resolve; });
+  await page.route('**/host-math.js', route => { requests++; captured(route); });
+  await page.evaluate(() => {
+    const script = document.createElement('script');
+    script.id = 'MathJax-script'; script.src = '/host-math.js'; document.head.appendChild(script);
+    window.clip = makeMath('a'); updateMath(clip, 'b');
+    window.disposed = makeMath('gone'); disposed.destroyed = true;
+  });
+  const route = await pending;
+  await page.clock.fastForward(31000);
+  await route.fulfill({ contentType: 'application/javascript', body: math });
+  await page.waitForFunction(() => clip.nativeWidget.querySelector('mjx-c.mjx-c1D44F')); // italic b
+  assert.equal(await page.locator('mjx-container').count(), 1);
+  assert.equal(await page.evaluate(() => disposed.nativeWidget.childElementCount), 0);
+  assert.equal(requests, 1);
+});
+
+test('a host error before the first clip retries without losing an edit', async t => {
+  const page = await openPage(t);
+  await page.goto(origin);
+  let attempts = 0;
+  await page.route('**/host-math.js', route => ++attempts === 1 ? route.abort() : route.fulfill({ contentType: 'application/javascript', body: math }));
+  await page.evaluate(() => new Promise(resolve => {
+    const script = document.createElement('script');
+    script.id = 'MathJax-script'; script.src = '/host-math.js'; script.nonce = 'host';
+    script.onerror = resolve; document.head.appendChild(script);
+  }));
+  await page.evaluate(() => { window.clip = makeMath('a'); updateMath(clip, 'b'); });
+  await page.waitForSelector('mjx-container');
+  assert.equal(attempts, 2);
+  assert.equal(await page.locator('#MathJax-script').evaluate(tag => tag.nonce), 'host');
+});
+
 test('Firebase waits for this worker to activate, retries redundancy and loads the configured key for an existing app', async t => {
   const page = await openPage(t);
   await page.goto(origin);
@@ -128,3 +167,22 @@ test('Firebase waits for this worker to activate, retries redundancy and loads t
   assert.deepEqual(await page.evaluate(() => [ready, configLoads, registration.active.state]), [2, 1, 'activated']);
   assert.equal(await page.evaluate(() => new Promise(getToken)), 'configured-test-key');
 });
+
+for (const hostKey of [false, true]) {
+  test(`preinitialized default app keeps host options and uses the ${hostKey ? 'host' : 'site'} VAPID key`, async t => {
+    const page = await openPage(t);
+    await page.goto(origin);
+    await page.addScriptTag({ content: `const firebaseConfig = { projectId: 'host-project' }; ${hostKey ? "const vapidKey = 'host-key';" : ''}` });
+    await page.evaluate(() => {
+      window.firebase = { apps: [{name: '[DEFAULT]'}], initializeApp() { throw new Error('unexpected reinitialization'); },
+        messaging: () => ({onMessage() {}, getToken: async options => options.vapidKey}) };
+      const active = Object.assign(new EventTarget(), {state: 'activated'});
+      navigator.serviceWorker.register = async () => ({active});
+      window.readyCount = 0; initFirebase(() => readyCount++); initFirebase(() => readyCount++);
+    });
+    await page.waitForFunction(() => readyCount === 2);
+    assert.equal(await page.evaluate(() => new Promise(getToken)), hostKey ? 'host-key' : 'configured-test-key');
+    assert.equal(await page.evaluate(() => firebaseConfig.projectId), 'host-project');
+    assert.equal(await page.evaluate(() => typeof vapidKey !== 'undefined'), hostKey);
+  });
+}

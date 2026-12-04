@@ -6,7 +6,19 @@ class MathJaxClip extends NativeWidgetClip {
 	private static var mathJaxReady : Promise<Bool>;
 	private static var loaded = false;
 	private static var failedHostScript : js.html.ScriptElement;
+	private static var hostScriptAtStartup : js.html.Element;
 	private var pendingLaTeX : Null<String>;
+
+	public static function __init__() {
+		if (untyped __js__("typeof document !== 'undefined'")) {
+			hostScriptAtStartup = Browser.document.getElementById('MathJax-script');
+			// Resource errors do not bubble. Remember errors even before the first clip.
+			Browser.document.addEventListener('error', function(event) {
+				var script : js.html.ScriptElement = cast event.target;
+				if (script.tagName == 'SCRIPT' && script.id == 'MathJax-script') failedHostScript = script;
+			}, true);
+		}
+	}
 
 	public function new(laTeX : String) {
 		super();
@@ -17,40 +29,51 @@ class MathJaxClip extends NativeWidgetClip {
 		updateMathJaxClip(this, laTeX);
 	} 
 
-	private static function waitForHostScript(script : js.html.ScriptElement) : Promise<Dynamic> {
-		var previous = script;
-		if (script == failedHostScript) {
-			// Retain the host's URL, nonce, integrity and other script attributes on retry.
-			script = Browser.document.createScriptElement();
-			for (attribute in previous.attributes) script.setAttribute(attribute.name, attribute.value);
-			if (untyped previous.nonce) untyped script.nonce = previous.nonce;
-		}
+	private static function waitForHostScript(original : js.html.ScriptElement) : Promise<Dynamic> {
 		return new Promise(function(resolve, reject) {
-			var timeout = 0;
-			function finish(_) {
-				Browser.window.clearTimeout(timeout);
-				script.removeEventListener('load', finish);
-				script.removeEventListener('error', finish);
-				Browser.window.removeEventListener('load', finish);
+			var current = original;
+			var stopRecovery = function() {};
+			function finish(event : js.html.Event) {
 				var engine : Dynamic = untyped window.MathJax;
-				if (engine != null && engine.startup != null && engine.startup.promise != null) {
+				var ready = engine != null && engine.startup != null && engine.startup.promise != null;
+				if (!ready && event.target != current) return;
+				stopRecovery();
+				original.removeEventListener('load', finish);
+				original.removeEventListener('error', finish);
+				current.removeEventListener('load', finish);
+				current.removeEventListener('error', finish);
+				if (ready) {
 					failedHostScript = null;
 					resolve(null);
 				} else {
-					failedHostScript = script;
+					failedHostScript = current;
 					reject('Host MathJax script did not initialize');
 				}
 			}
-			script.addEventListener('load', finish);
-			script.addEventListener('error', finish);
-			// A tag may already have emitted error before Flow saw it. Window load
-			// covers parser-inserted scripts; bound the late-insertion case too.
-			if (script != previous) {
-				previous.parentNode.replaceChild(script, previous);
-			} else if (Browser.document.readyState != 'complete') {
-				Browser.window.addEventListener('load', finish);
-			} else {
-				timeout = Browser.window.setTimeout(function() { finish(null); }, 30000);
+			function retry(_) {
+				stopRecovery();
+				if (original.parentNode == null) { reject('Host MathJax script was removed'); return; }
+				current = Browser.document.createScriptElement();
+				for (attribute in original.attributes) current.setAttribute(attribute.name, attribute.value);
+				if (untyped original.nonce) untyped current.nonce = original.nonce;
+				current.addEventListener('load', finish);
+				current.addEventListener('error', finish);
+				original.parentNode.replaceChild(current, original);
+			}
+			original.addEventListener('load', finish);
+			original.addEventListener('error', finish);
+			if (original == failedHostScript) {
+				retry(null);
+			} else if (original == hostScriptAtStartup) {
+				// Only a tag predating our error listener can have an unknown outcome.
+				// Retry it once, retaining the waiters and the host's script attributes.
+				if (Browser.document.readyState != 'complete') {
+					Browser.window.addEventListener('load', retry);
+					stopRecovery = function() { Browser.window.removeEventListener('load', retry); };
+				} else {
+					var timer = Browser.window.setTimeout(function() { retry(null); }, 30000);
+					stopRecovery = function() { Browser.window.clearTimeout(timer); };
+				}
 			}
 		});
 	}
@@ -89,6 +112,7 @@ class MathJaxClip extends NativeWidgetClip {
 	}
 
 	public static function updateMathJaxClip(clip: Dynamic, latex: String) : Void {
+		if (clip.destroyed || clip.nativeWidget == null) return;
 		var mathClip : MathJaxClip = clip;
 		if (mathClip.pendingLaTeX != null) {
 			mathClip.pendingLaTeX = latex;
@@ -109,11 +133,12 @@ class MathJaxClip extends NativeWidgetClip {
 			untyped __js__ ("window['MathJax'].texReset()");
 			var options = untyped __js__ ("window['MathJax'].getMetricsFor(output)");
 			untyped __js__ ("MathJax.tex2chtmlPromise(latex, options).then(function (node) {
+				if (clip.destroyed || clip.nativeWidget !== output) return;
 				output.appendChild(node);
 				window['MathJax'].startup.document.clear();
 				window['MathJax'].startup.document.updateDocument();
 				setTimeout(function() {
-					clip.updateMathJaxSize();
+					if (!clip.destroyed && clip.nativeWidget === output) clip.updateMathJaxSize();
 				}, 0);
 			})");
 			output.classList.add("mathJax-nativeWidget");
