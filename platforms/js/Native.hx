@@ -2915,7 +2915,9 @@ Native.memoryLeakReset();
 					var code = 0;
 					if (error != null) {
 						// Match the Qt status for a signal or a failure without an exit code.
-						code = error.signal != null ? -100 : Std.isOfType(error.code, Int) ? error.code : -200;
+						if (error.signal != null) code = -100;
+						else if (js.Syntax.typeof(error.code) == "number") code = error.code | 0;
+						else code = -200;
 					}
 					onExit(code, stdout, stderr);
 				});
@@ -2924,8 +2926,10 @@ Native.memoryLeakReset();
 				return false;
 			}
 			// A child may exit before consuming its input. execFile reports its final status.
-			child.stdin.on("error", function(_) {});
-			child.stdin.end(stdIn);
+			if (child.stdin != null) {
+				child.stdin.on("error", function(_) {});
+				child.stdin.end(stdIn);
+			}
 		#else
 		// throw "Not implemented for this target: startProcess";
 		#end
