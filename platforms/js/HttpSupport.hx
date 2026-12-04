@@ -128,7 +128,16 @@ class HttpSupport {
 
 	// Follow the redirects supported by each native using a single cancellable request chain.
 	private static function sendNodeRequest(options : HttpsRequestOptions, body : String, follow302 : Bool,
-		onResponse : IncomingMessage -> Void, onError : String -> Void) : Void -> Void {
+		onResponse : IncomingMessage -> Float -> Void, onError : String -> Void) : Void -> Void {
+		var limit = 0.0;
+		var setting = js.Node.process.env["FLOW_HTTP_MAX_RESPONSE_BYTES"];
+		if (setting != null && setting != "") {
+			limit = Std.parseFloat(setting);
+			if (~/[^0-9]/.match(setting) || !Math.isFinite(limit) || limit > 9007199254740991.0) {
+				onError("Invalid FLOW_HTTP_MAX_RESPONSE_BYTES");
+				return function() {};
+			}
+		}
 		var active : ClientRequest = null;
 		var hops = 0;
 		function send(current : HttpsRequestOptions) {
@@ -142,7 +151,7 @@ class HttpSupport {
 				var location : String = untyped response.headers.location;
 				if (location == null || (response.statusCode != 301 && !(follow302 && response.statusCode == 302))) {
 					received = true;
-					onResponse(response);
+					onResponse(response, limit);
 					return;
 				}
 
@@ -234,10 +243,10 @@ class HttpSupport {
 
 		queryString = queryString.substr(0, queryString.length - 1);
 
-		var responseHandler = function(response : IncomingMessage) {
+		var responseHandler = function(response : IncomingMessage, limit : Float) {
 			onStatusFn(response.statusCode);
 
-			readNodeText(response, null, function(rawData) {
+			readNodeText(response, limit, null, function(rawData) {
 				if (response.statusCode >= 200 && response.statusCode < 400)
 					onDataFn(rawData);
 				else
@@ -408,13 +417,13 @@ class HttpSupport {
 			data = queryString;
 		}
 
-		var responseHandler = function(response : IncomingMessage) {
+		var responseHandler = function(response : IncomingMessage, limit : Float) {
 			var responseHeaders : Array<Array<String>> = new Array();
 			for (key in response.headers.keys()) {
 				responseHeaders.push([key, response.headers[key]]);
 			}
 
-			readNodeText(response, null,
+			readNodeText(response, limit, null,
 				function(text) onResponseFn(response.statusCode, text, responseHeaders),
 				function(error) onResponseFn(0, error, responseHeaders));
 		};
@@ -842,7 +851,7 @@ class HttpSupport {
 		}
 
 		// Handle the response
-		var responseHandler = function(response : IncomingMessage) {
+		var responseHandler = function(response : IncomingMessage, limit : Float) {
 			// Extract headers
 			var responseHeaders : Array<Array<String>> = [];
 			var headersObj = response.headers;
@@ -855,7 +864,7 @@ class HttpSupport {
 			}
 
 			// Process data chunks as they arrive
-			readNodeText(response, function(chunk, loaded) {
+			readNodeText(response, limit, function(chunk, loaded) {
 				if (!isCompleted) {
 					// Reset the timeout timer since we received data
 					resetTimeout();
@@ -926,7 +935,7 @@ class HttpSupport {
 	}
 
 	#if (js && (flow_nodejs || nwjs))
-	private static function readNodeText(response : IncomingMessage, onChunk : String -> Int -> Void,
+	private static function readNodeText(response : IncomingMessage, limit : Float, onChunk : String -> Int -> Void,
 		onComplete : String -> Void, onError : String -> Void) : Void {
 		var finished = false;
 		var text = "";
@@ -941,19 +950,14 @@ class HttpSupport {
 		}
 		response.on('error', function(error) fail(Std.string(error)));
 
-		var setting = js.Node.process.env["FLOW_HTTP_MAX_RESPONSE_BYTES"];
-		var limit = 0.0;
-		if (setting != null && setting != "") {
-			limit = Std.parseFloat(setting);
-			if (~/[^0-9]/.match(setting) || !Math.isFinite(limit) || limit > 9007199254740991.0) {
-				fail("Invalid FLOW_HTTP_MAX_RESPONSE_BYTES");
-				return;
-			}
-		}
-		function append(chunk : String) {
-			if (chunk == "") return;
-			try text += chunk catch (e : Dynamic) {
-				fail("HTTP response exceeds the maximum string length");
+		function decode(bytes : Null<Buffer>) {
+			var chunk : String;
+			try {
+				chunk = bytes == null ? decoder.end() : decoder.write(bytes);
+				if (chunk == "") return;
+				text += chunk;
+			} catch (e : Dynamic) {
+				fail("Could not decode or store HTTP response text");
 				return;
 			}
 			if (onChunk != null) onChunk(chunk, text.length);
@@ -962,10 +966,10 @@ class HttpSupport {
 			if (finished) return;
 			received += bytes.length;
 			if (limit > 0 && received > limit) fail("HTTP response exceeds the configured byte limit");
-			else append(decoder.write(bytes));
+			else decode(bytes);
 		}).on('end', function(_) {
 			if (finished) return;
-			append(decoder.end());
+			decode(null);
 			if (!finished) {
 				finished = true;
 				onComplete(text);
