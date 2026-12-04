@@ -1,0 +1,58 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Flow HTTP request fields</title>
+<pre id="result">Running…</pre>
+<script src="client.js"></script>
+<script>
+class RecordingXHR {
+  constructor() { this.headers = []; }
+  open(method, url) { this.method = method; this.url = url; }
+  setRequestHeader(key, value) { this.headers.push([key, value]); }
+  addEventListener() {}
+  send(body) {
+    this.body = body ?? null; window.sent = this;
+    this.response = new ArrayBuffer(0); this.responseText = ''; this.status = 200; this.readyState = 4;
+    this.onreadystatechange?.();
+	this.onload?.();
+  }
+  getAllResponseHeaders() { return ''; }
+}
+const RealXHR = window.XMLHttpRequest;
+window.XMLHttpRequest = RecordingXHR;
+try {
+  function check(url, method, streaming, raw, update, expectedUrl, expectedBody, binary = false, payload = 'raw=one&two') {
+    window.sent = null;
+    fieldFixture.sendFieldsFixture(url, method, streaming, raw, update, payload);
+    const {method: verb, url: actualUrl, body, headers, responseType} = window.sent;
+    const conditions = headers.filter(([k]) => k.toLowerCase() === 'if-match');
+    if (verb !== method || actualUrl !== expectedUrl || body !== expectedBody ||
+        JSON.stringify(conditions) !== JSON.stringify([['iF-mAtCh', 'sample']]) ||
+        (binary && responseType !== 'arraybuffer')) throw Error(JSON.stringify(window.sent));
+  }
+  const q = 'tag=one&tag=two&a%20b=%25%2B';
+  check('/list?old=1#toc', 'GET', false, false, false, '/list?old=1&'+q+'#toc', null);
+  check('/form', 'POST', false, false, false, '/form', q);
+  check('/form', 'POST', false, true, true, '/form', 'raw=one&two');
+  check('/form', 'POST', false, true, true, '/form', null, false, '');
+  check('/file.binflow', 'GET', false, false, false, '/file.binflow?'+q, null, true);
+  check('/file.binflow', 'PATCH', false, true, false, '/file.binflow', 'raw=one&two');
+  check('/stream', 'DELETE', true, true, false, '/stream', 'raw=one&two');
+  check('/stream', 'DELETE', true, false, false, '/stream', q);
+  fieldFixture.sendSimpleFixture('/list?old=1#toc', false);
+  if (sent.url !== '/list?old=1&tag=one&tag=two#toc' || sent.body !== null) throw Error('simple GET');
+  fieldFixture.sendSimpleFixture('/form', true);
+  if (sent.url !== '/form' || sent.body !== 'tag=one&tag=two') throw Error('simple POST');
+  for (const [raw, headers, expected] of [[false, [], 'application/x-www-form-urlencoded'],
+      [false, [['content-type', 'application/custom']], 'application/custom'], [true, [], undefined]]) {
+    fieldFixture.sendDeleteFixture(raw, true, headers, () => {});
+    const types = sent.headers.filter(([k]) => k.toLowerCase() === 'content-type').map(h => h[1]);
+    if (JSON.stringify(types) !== JSON.stringify(expected ? [expected] : [])) throw Error('streaming content type: '+types);
+  }
+  window.XMLHttpRequest = RealXHR;
+  const before = fieldFixture.fieldFixtureRunning();
+  const statuses = [];
+  fieldFixture.binflowHeaderFixture(s => statuses.push(s));
+  if (JSON.stringify(statuses) !== '[0]' || fieldFixture.fieldFixtureRunning() !== before) throw Error('binflow header failure');
+  result.textContent = 'PASS';
+} catch (e) { result.textContent = 'FAIL: '+e; }
+</script>

@@ -216,7 +216,7 @@ class HttpCustom extends haxe.Http {
 		var uri = postData;
 		if( uri != null && method == 'GET' )
 			method = 'POST';
-		else for( p in params ) {
+		if (uri == null) for( p in params ) {
 			if( uri == null )
 				uri = "";
 			else
@@ -231,8 +231,7 @@ class HttpCustom extends haxe.Http {
 			if( method != 'GET')
 				r.open(method, url, async);
 			else if( uri != null ) {
-				var question = url.split("?").length <= 1;
-				r.open("GET",url+(if( question ) "?" else "&")+uri,async);
+				r.open("GET", HttpSupport.appendQuery(url, uri), async);
 				uri = null;
 			} else
 				r.open("GET",url,async);
@@ -259,7 +258,7 @@ class HttpCustom extends haxe.Http {
 		// Handled by HttpSupport.hx
 
 		#if (haxe_ver >= "4.0.0")
-			if( !Lambda.exists(headers, function(h) return h.name == "Content-Type") && method != 'GET')
+			if( !Lambda.exists(headers, function(h) return h.name.toLowerCase() == "content-type") && method != 'GET')
 				r.setRequestHeader("Content-Type","application/x-www-form-urlencoded");
 
 			for( h in headers ) {
@@ -273,7 +272,7 @@ class HttpCustom extends haxe.Http {
 				}
 			}
 		#else
-			if( !Lambda.exists(headers, function(h) return h.header == "Content-Type") && method != 'GET')
+			if( !Lambda.exists(headers, function(h) return h.header.toLowerCase() == "content-type") && method != 'GET')
 				r.setRequestHeader("Content-Type","application/x-www-form-urlencoded");
 
 			for( h in headers ) {
