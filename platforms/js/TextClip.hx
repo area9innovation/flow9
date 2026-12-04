@@ -605,7 +605,9 @@ class TextClip extends NativeWidgetClip {
 					var transform = DisplayObjectHelper.getNativeWidgetTransform(this);
 					var top = DisplayObjectHelper.round(transform.ty);
 					baselineWidget.style.height = '${Math.round(style.fontProperties.fontSize + lineHeightGap + top)}px';
-					textBackgroundWidget.style.top = '${Math.round(getTextMargin() + lineHeightGap + top)}px';
+					if (textBackgroundWidget != null) {
+						textBackgroundWidget.style.top = '${Math.round(getTextMargin() + lineHeightGap + top)}px';
+					}
 					nativeWidget.style.top = 0;
 				} else {
 					baselineWidget.style.height = '${Math.round(style.fontProperties.fontSize + getLineHeightGap())}px';
@@ -1975,7 +1977,15 @@ class TextClip extends NativeWidgetClip {
 
 		updateNativeWidgetStyle();
 
-		var cacheKey = nativeWidget.textContent + '\n${nativeWidget.style.fontSize}\n${nativeWidget.style.fontWeight}';
+		// Non-input escaped text is a direct text node; the background copy lives in a span.
+		var visibleText = "";
+		var children : js.html.NodeList = nativeWidget.childNodes;
+		for (child in children) {
+			if (child.nodeType == js.html.Node.TEXT_NODE) {
+				visibleText += child.textContent;
+			}
+		}
+		var cacheKey = visibleText + '\n${nativeWidget.style.fontSize}\n${nativeWidget.style.fontWeight}';
 		var cachedMetrics = metricsCache.get(cacheKey);
 		if (cachedMetrics != null) {
 			metrics.width = cachedMetrics.width;
@@ -1999,7 +2009,7 @@ class TextClip extends NativeWidgetClip {
 			measureElement.style.width = 'max-content';
 		}
 
-		measureElement.textContent = nativeWidget.textContent;
+		measureElement.textContent = visibleText;
 
 		measureRange.selectNodeContents(measureElement);
 		if (measureRange.getBoundingClientRect != null) {

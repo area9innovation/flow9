@@ -1,6 +1,15 @@
 # DOM structures
 
-These are typed version of the HTML DOM types in browsers.
+These types model the HTML DOM. `dom2element` converts an `EDom` to an `Element`.
+The typed DOM no longer has a built-in markup serializer.
+
+Import `formats/dom/xml` for `IXmlNode` and its constructors. `formats/dom/render`
+is a deprecated import path for those types. To convert an ordinary `XmlNode`
+to `IXmlNode`, use `xml2ixml` from `formats/dom/conversion/xml2string`.
+
+`formats/dom/assign` provides `materialRAssign` for assigning a `Material` to
+an HTML stage and `removeHtmlRValue` for removing a path from it. It also
+continues to expose `xml2ixml` through its imports.
 
 After having used these, it turns out they are really verbose and not that helpful.
 
@@ -13,9 +22,6 @@ TODO:
 - Complete the types and conversions
 
 - Add FRP version for interactives
-
-- Add "efficient" updating function for rendering with some FRP
-  or lvalue-based approach: Done. See assign.flow.
 
 - Add default constructors for each element to make code easier
 
