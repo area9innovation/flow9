@@ -138,9 +138,13 @@ public class FlowFileSystem extends NativeHost {
     }
 
     public static String fileName(Object file) {
-		if (file instanceof UnavailableTempFile) return "";
-		File _file = (File)file;
-		return _file.getAbsolutePath();
+		try {
+			String path = ((File)file).getAbsolutePath();
+			Paths.get(path); // An absolute File derived from an unavailable handle is no longer its subclass.
+			return path;
+		} catch (InvalidPathException e) {
+			return "";
+		}
     }
 
     public static Object readFile(Object file, String as, Func1<Object,String> onData, Func1<Object, String> onError) {
@@ -176,26 +180,30 @@ public class FlowFileSystem extends NativeHost {
 		return Math.round(d) * 1000;
 	}
 	public static Object makeFileByBlobUrl(String url, String fileName, Func1<Object,Object> onFile, Func1<Object,String> onError) {
-		Path target;
 		try {
 			if (fileName.isEmpty()) throw new FileConstraintException("No download destination available");
 			Path requested = Paths.get(fileName).toAbsolutePath();
 			if (requested.getParent() == null) throw new FileConstraintException("Expected a file name");
 			Path parent = requested.getParent().toRealPath();
-			target = parent.resolve(requested.getFileName()).normalize();
+			Path target = parent.resolve(requested.getFileName()).normalize();
 			if (!parent.equals(target.getParent())) {
 				throw new FileConstraintException("Expected a temporary destination");
 			}
 			if (!isDownloadDirectory(parent)) {
 				throw new FileConstraintException("Destination is outside the download directory");
 			}
-			boolean publishNew = !NamedTempFiles.checkFileIfPresent(target) && NamedTempFiles.isSharedDirectory(parent);
-			download(new URI(url), target, publishNew);
+			Publication publication = Publication.REPLACE;
+			if (NamedTempFiles.checkFileIfPresent(target)) {
+				if (DownloadPermissions.hasSharedMode(target)) publication = Publication.PRESERVE_ACCESS;
+			} else if (NamedTempFiles.isSharedDirectory(parent)) {
+				publication = Publication.CREATE_NEW;
+			}
+			download(new URI(url), target, publication);
 		} catch (IOException | URISyntaxException | IllegalArgumentException | SecurityException | UnsupportedOperationException e) {
 			onError.invoke("Could not download the file: " + fileError(e));
 			return null;
 		}
-		onFile.invoke(target.toFile());
+		onFile.invoke(new File(fileName));
 		return null;
 	}
 
@@ -244,7 +252,7 @@ public class FlowFileSystem extends NativeHost {
 		return allowed;
 	}
 
-	private static void download(URI uri, Path target, boolean publishNew) throws IOException, URISyntaxException {
+	private static void download(URI uri, Path target, Publication publication) throws IOException, URISyntaxException {
 		Set<URI> allowed = downloadOrigins(uri);
 		long limit = fileLimit("flow.download.maxBytes", 1L << 30);
 		long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(10);
@@ -270,7 +278,7 @@ public class FlowFileSystem extends NativeHost {
 					continue;
 				}
 				if (status < 200 || status >= 300 || status == 206) throw new FileConstraintException("Unexpected HTTP status: " + status);
-				writeCompleteFile(target, connection::getInputStream, connection.getContentLengthLong(), limit, new byte[32768], deadline, publishNew);
+				writeCompleteFile(target, connection::getInputStream, connection.getContentLengthLong(), limit, new byte[32768], deadline, publication);
 				return;
 			} finally {
 				connection.disconnect();
@@ -304,7 +312,7 @@ public class FlowFileSystem extends NativeHost {
 			} else {
 				NamedTempFiles.checkFileIfPresent(file);
 				byte[] bytes = Native.string2utf8Bytes(content);
-				writeCompleteFile(file, () -> new ByteArrayInputStream(bytes), bytes.length, bytes.length, new byte[32768], 0, false);
+				writeCompleteFile(file, () -> new ByteArrayInputStream(bytes), bytes.length, bytes.length, new byte[32768], 0, Publication.REPLACE);
 			}
 			return file.toFile();
 		} catch (IOException | InvalidPathException | SecurityException | UnsupportedOperationException e) {
@@ -340,8 +348,10 @@ public class FlowFileSystem extends NativeHost {
 		InputStream open() throws IOException;
 	}
 
+	private enum Publication { REPLACE, CREATE_NEW, PRESERVE_ACCESS }
+
 	// Commit a single complete file. The caller supplies a stable destination directory.
-	private static long writeCompleteFile(Path target, InputSource source, long expected, long limit, byte[] buffer, long deadline, boolean publishNew) throws IOException {
+	private static long writeCompleteFile(Path target, InputSource source, long expected, long limit, byte[] buffer, long deadline, Publication publication) throws IOException {
 		if (expected > limit) throw new FileConstraintException("File size limit exceeded");
 		if (expected >= 0) limit = expected;
 		try {
@@ -351,7 +361,20 @@ public class FlowFileSystem extends NativeHost {
 		} catch (NoSuchFileException absent) {
 			// New destination.
 		}
-		Path stage = target.resolveSibling(".flow-" + UUID.randomUUID());
+		if (publication == Publication.PRESERVE_ACCESS) {
+			// Apply the final mode only after the transfer finishes, inside an inaccessible directory.
+			Path dir = Files.createTempDirectory(target.getParent(), ".flow-", PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+			try {
+				return writeAndPublish(dir.resolve("data"), target, source, expected, limit, buffer, deadline, publication);
+			} finally {
+				// Failure to remove an empty staging directory must not undo the reported publication.
+				try { Files.deleteIfExists(dir); } catch (IOException | SecurityException ignored) { }
+			}
+		}
+		return writeAndPublish(target.resolveSibling(".flow-" + UUID.randomUUID()), target, source, expected, limit, buffer, deadline, publication);
+	}
+
+	private static long writeAndPublish(Path stage, Path target, InputSource source, long expected, long limit, byte[] buffer, long deadline, Publication publication) throws IOException {
 		OutputStream stream = openNewPrivateFile(stage);
 		long written = 0;
 		try {
@@ -366,11 +389,15 @@ public class FlowFileSystem extends NativeHost {
 			}
 			if (expected >= 0 && expected != written) throw new FileConstraintException("File length did not match");
 			if (deadline != 0 && System.nanoTime() - deadline >= 0) throw new FileConstraintException("Download timed out");
-			if (publishNew) {
+			if (publication == Publication.CREATE_NEW) {
 				// Another user may have created the destination during a download into shared temp storage.
 				Files.createLink(target, stage);
 				Files.delete(stage);
 			} else {
+				if (publication == Publication.PRESERVE_ACCESS) {
+					try { DownloadPermissions.apply(target, stage); }
+					catch (IOException e) { throw new FileConstraintException("Could not preserve download permissions"); }
+				}
 				Files.move(stage, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
 			}
 		} catch (IOException | RuntimeException e) {
@@ -415,7 +442,7 @@ public class FlowFileSystem extends NativeHost {
 					Files.createDirectories(target);
 				} else {
 					Files.createDirectories(target.getParent());
-					remaining -= writeCompleteFile(target, () -> zipFile.getInputStream(entry), entry.getSize(), Math.min(remaining, maxEntryBytes), buffer, 0, false);
+					remaining -= writeCompleteFile(target, () -> zipFile.getInputStream(entry), entry.getSize(), Math.min(remaining, maxEntryBytes), buffer, 0, Publication.REPLACE);
 				}
 			}
 		}
@@ -427,7 +454,7 @@ public class FlowFileSystem extends NativeHost {
 			Path dir = Files.createTempDirectory("flow-zip-");
 			try {
 				Path archive = dir.resolve("archive.zip");
-				download(new URI(url), archive, false);
+				download(new URI(url), archive, Publication.REPLACE);
 				Path contents = Files.createDirectory(dir.resolve("contents"));
 				extractZip(archive.toString(), contents.toString());
 				result = read.invoke(contents.toString());

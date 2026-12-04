@@ -13,8 +13,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.ZipEntry;
@@ -82,6 +84,36 @@ public class FileNativesTest {
 		check(done.get() == (success ? 1 : 0) && errors.get() == (success ? 0 : 1), "download callbacks");
 	}
 
+	private static void checkExplicitDestinations(Path root, Path appDir, String url, byte[] data) throws Exception {
+		Path file = appDir.resolve("shared.bin");
+		Path cwd = Path.of("").toAbsolutePath();
+		// The JVM temp directory can be on a different Windows drive from the checkout.
+		Path supplied = cwd.getRoot().equals(file.getRoot()) ? cwd.relativize(file) : file;
+		download(url, supplied, true);
+		check(Arrays.equals(data, Files.readAllBytes(file)), "supplied relative destination");
+		if (!file.getFileSystem().supportedFileAttributeViews().contains("posix")) return;
+		check(Files.getPosixFilePermissions(file).equals(PosixFilePermissions.fromString("rw-------")), "new explicit download stays private");
+		Path alias = Files.createSymbolicLink(root.resolve("export-alias"), appDir);
+		System.setProperty("flow.download.root", alias.toString());
+		Path aliased = alias.resolve(file.getFileName());
+		download(url, aliased, true);
+		check(Files.isSameFile(aliased, file), "alias selects the authorized file");
+		if ("Linux".equals(System.getProperty("os.name")) && Files.isExecutable(Path.of("/usr/bin/python3")) &&
+				Set.of("ext4", "tmpfs").contains(Files.getFileStore(file).type())) {
+			var group = Files.readAttributes(file, PosixFileAttributes.class).group();
+			var permissions = PosixFilePermissions.fromString("rw-r-----");
+			Files.setPosixFilePermissions(file, permissions);
+			Files.writeString(file, "previous");
+			System.setProperty("flow.download.maxBytes", "4");
+			download(url, aliased, false);
+			check(Files.readString(file).equals("previous") && Files.getPosixFilePermissions(file).equals(permissions), "failed download preserved access and bytes");
+			System.clearProperty("flow.download.maxBytes");
+			download(url, aliased, true);
+			var updated = Files.readAttributes(file, PosixFileAttributes.class);
+			check(Arrays.equals(data, Files.readAllBytes(file)) && updated.permissions().equals(permissions) && updated.group().equals(group), "group-readable replacement");
+		}
+	}
+
 	private static void checkDownloads(Path root) throws Exception {
 		byte[] data = new byte[]{0, 1, 2, 3, -1};
 		HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
@@ -146,6 +178,7 @@ public class FileNativesTest {
 			download(origin + "/data", export, false);
 			System.setProperty("flow.download.root", appDir.toString());
 			System.setProperty("flow.download.origins", origin);
+			checkExplicitDestinations(root, appDir, origin + "/data", data);
 			download(origin + "/data", export, true);
 			download(origin + "/mirror", export, false);
 			check(mirrorRequests.get() == 0, "redirect checked before request");
@@ -287,11 +320,13 @@ public class FileNativesTest {
 				throw new AssertionError("an unavailable file must not resolve to a filesystem path");
 			} catch (InvalidPathException expected) {
 			}
-			AtomicInteger errors = new AtomicInteger();
-			FlowFileSystem.makeFileByBlobUrl("unused", FlowFileSystem.fileName(file), f -> { throw new AssertionError("unexpected file"); },
-				message -> { check(message.contains("destination"), "destination error"); errors.incrementAndGet(); return null; });
-			check(errors.get() == 1, "failed allocation reaches error callback");
 			for (File upload : new File[]{file, file.getAbsoluteFile()}) {
+				String path = FlowFileSystem.fileName(upload);
+				check(path.isEmpty(), "unavailable filename, including absolute File");
+				AtomicInteger errors = new AtomicInteger();
+				FlowFileSystem.makeFileByBlobUrl("unused", path, f -> { throw new AssertionError("unexpected file"); },
+					message -> { check(message.contains("destination"), "destination error"); errors.incrementAndGet(); return null; });
+				check(errors.get() == 1, "failed allocation reaches error callback");
 				AtomicInteger uploadErrors = new AtomicInteger();
 				HttpSupport.uploadNativeFile(upload, "unused", new Object[0], new Object[0],
 					() -> { throw new AssertionError("unexpected upload"); }, value -> { throw new AssertionError("unexpected data"); },
