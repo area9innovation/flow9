@@ -44,6 +44,17 @@ class HttpSupport {
 		return  binflow_pos > 0 && (q_pos > 0 ? binflow_pos < q_pos : true);
 	}
 
+	public static function parseResponseHeaders(raw : String) : Array<Array<String>> {
+		var result = [];
+		if (raw != null) for (line in raw.split("\r\n")) {
+			var colon = line.indexOf(":");
+			if (colon <= 0) continue;
+			var name = StringTools.trim(line.substr(0, colon));
+			if (name != "") result.push([name, StringTools.trim(line.substr(colon + 1))]);
+		}
+		return result;
+	}
+
 	private static function doBinflowHttpRequest(url : String, onDataFn : String -> Void, onErrorFn : String -> Void, onProgressFn : Float -> Float -> Void, onStatusFn : Int -> Void) : Void {
 		var xhr = untyped __js__ ('new XMLHttpRequest();');
 		xhr.open("GET", url, true);
@@ -643,30 +654,7 @@ class HttpSupport {
 				try {
 					// Extract response headers once available (readyState >= 2)
 					if (xhr.readyState >= 2 && responseHeaders.length == 0) {
-						var headerStr = xhr.getAllResponseHeaders();
-						if (headerStr != null) {
-							var headerLines = headerStr.split("\r\n");
-							// Safe iteration through headerLines (it's an Array<String>, so iteration is safe)
-							for (i in 0...headerLines.length) {
-								var line = headerLines[i];
-								if (line != null && line != "") {
-									var parts = line.split(":");
-									if (parts.length >= 2) {
-										var headerName = StringTools.trim(parts[0]);
-										// Instead of using parts.slice, manually extract the value portion
-										var valueIndex = line.indexOf(":");
-										var headerValue = "";
-										if (valueIndex >= 0 && valueIndex + 1 < line.length) {
-											headerValue = StringTools.trim(line.substr(valueIndex + 1));
-										}
-
-										if (headerName != "") {
-											responseHeaders.push([headerName, headerValue]);
-										}
-									}
-								}
-							}
-						}
+						responseHeaders = parseResponseHeaders(xhr.getAllResponseHeaders());
 					}
 
 					// Process data when available (readyState >= 3)
@@ -1283,4 +1271,3 @@ class HttpSupport {
 		Native.println("Default response encoding switched to '" + encodingName + "'");
 	}
 }
-
