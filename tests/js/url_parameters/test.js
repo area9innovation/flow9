@@ -21,12 +21,12 @@ function compile(target, args, source = 'parameters.flow') {
 
 const exportsArg = 'jslibrary=readParameter,parameterPairs,changeCached';
 
-function loadPage(file, query, argv = []) {
+function loadPage(file, query, argv = [], hostQuery = '?host=embedded&same=host') {
 	const url = new URL('https://example.invalid/app' + query);
 	const page = {
 		flowParams: null,
 		location: { href: url.href, search: url.search },
-		urlParameters: '?host=embedded&same=host',
+		urlParameters: hostQuery,
 		navigator: { userAgent: 'test', platform: 'Linux' }, matchMedia: () => ({ matches: false }),
 		localStorage: { getItem: key => key === 'local-url-parameters' ? '{"book":"local","same":"stored"}' : null },
 		console, process,
@@ -35,27 +35,38 @@ function loadPage(file, query, argv = []) {
 	page.window = page;
 	page.global = page;
 	vm.runInNewContext(fs.readFileSync(file, 'utf8'), page);
-	return page.flowParams;
+	return page;
 }
 
 test('browser direct and cached lookups agree and decoded names survive forwarding', () => {
 	const file = compile('browser', [exportsArg, 'jslibraryobject=flowParams']);
-	const app = loadPage(file, '?part%2Bnumber=a%2Bb=c&notes=line%091&same=old&same=&bare');
+	const page = loadPage(file, '?part%2Bnumber=a%2Bb=c&notes=line%091&same=old&same=&bare');
+	const app = page.flowParams;
 	assert.deepEqual([...app.readParameter('same')], ['', '']);
 	assert.deepEqual([...app.readParameter('host')], ['embedded', 'embedded']);
 	assert.deepEqual([...app.readParameter('book')], ['local', '']);
 	assert.deepEqual([...app.readParameter('part+number')], ['a+b=c', 'a+b=c']);
 	const serializer = require(compile('writer', ['nodejs=1', 'jslibrary=forward'], 'forward.flow'));
-	const forwarded = loadPage(file, serializer.forward(app.parameterPairs()));
+	const forwarded = loadPage(file, serializer.forward(app.parameterPairs())).flowParams;
 	assert.deepEqual([...forwarded.readParameter('part+number')], ['a+b=c', 'a+b=c']);
 	assert.deepEqual([...forwarded.readParameter('notes')], ['line\t1', 'line\t1']);
 	app.changeCached('host', 'changed');
 	assert.deepEqual([...app.readParameter('host')], ['changed', 'embedded']);
+	page.urlParameters = 'lang=en&topic=Are+you+ready?&theme=light';
+	assert.deepEqual([...app.readParameter('topic')], ['', 'Are you ready?']);
+	assert.equal(Object.fromEntries(app.parameterPairs()).lang, 'en');
+	for (const host of ['https://example.invalid/guides&name&extras/book.html', new URL('https://example.invalid/book?topic=book')]) {
+		page.urlParameters = host;
+		const pairs = Object.fromEntries(app.parameterPairs());
+		assert.equal(Object.hasOwn(pairs, 'name'), false);
+		assert.equal(Object.hasOwn(pairs, String(host)), false);
+		assert.deepEqual([...app.readParameter('topic')], ['', typeof host === 'string' ? '' : 'book']);
+	}
 });
 
 test('NW page query wins over literal startup arguments', () => {
 	const file = compile('nw', ['nwjs=1', exportsArg, 'jslibraryobject=flowParams']);
-	const app = loadPage(file, '?same=page', ['same=startup', 'other=+%20=b']);
+	const app = loadPage(file, '?same=page', ['same=startup', 'other=+%20=b']).flowParams;
 	assert.deepEqual([...app.readParameter('same')], ['page', 'page']);
 	assert.deepEqual([...app.readParameter('other')], ['+%20=b', '+%20=b']);
 });

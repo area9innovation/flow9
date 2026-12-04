@@ -2381,6 +2381,20 @@ Native.memoryLeakReset();
 	}
 	#end
 
+	#if (js && !flow_nodejs && !nwjs)
+	// A scheme, path or '?' before the first field delimiter denotes a URL/query reference.
+	private static var hostUrlPrefix = ~/^(?:[a-z][a-z0-9+.-]*:|[^=&]*[\/?])/i;
+	private static function browserHostQuery() : String {
+		var source : Dynamic = untyped js.Browser.window.urlParameters;
+		if (source == null) return "";
+		var text : String = untyped String(source);
+		text = text.split("#")[0];
+		if (Std.isOfType(source, String) && !hostUrlPrefix.match(text)) return text;
+		var question = text.indexOf("?");
+		return question < 0 ? "" : text.substring(question + 1);
+	}
+	#end
+
 	public static function getAllUrlParameters() : Array<Array<String>> {
 		var parameters : Map<String, String> = new Map();
 
@@ -2405,12 +2419,7 @@ Native.memoryLeakReset();
 			addParameters(parameters, nw.Gui.app.argv, false);
 			#else
 			// Embedded browser hosts may supply a fallback query separately from location.
-			var hostQuery : Dynamic = untyped js.Browser.window.urlParameters;
-			if (Std.isOfType(hostQuery, String)) {
-				var query : String = hostQuery;
-				query = query.split("#")[0];
-				addParameters(parameters, query.substring(query.indexOf("?") + 1).split("&"), true);
-			}
+			addParameters(parameters, browserHostQuery().split("&"), true);
 			#end
 			addParameters(parameters, js.Browser.window.location.search.substring(1).split("&"), true);
 			#end
