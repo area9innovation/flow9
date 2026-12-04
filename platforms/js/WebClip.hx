@@ -93,7 +93,16 @@ class WebClip extends NativeWidgetClip {
 			appendReloadBlock();
 		}
 
+		var onCrossDomainMessage : js.html.MessageEvent -> Void = null;
+		function removeCrossDomainListener() {
+			if (onCrossDomainMessage != null) {
+				Browser.window.removeEventListener('message', onCrossDomainMessage);
+				onCrossDomainMessage = null;
+			}
+		}
+		on("removed", removeCrossDomainListener);
 		iframe.onload = function() {
+			removeCrossDomainListener();
 			try {
 				var iframeDocument = iframe.contentWindow.document;
 				try {
@@ -172,15 +181,16 @@ class WebClip extends NativeWidgetClip {
 				} catch(e : Dynamic) { Errors.report(e); ondone(e);}
 			} catch(e : Dynamic) {
 				// Keep working in case of CORS error
-				function onCrossDomainMessage(e : Dynamic) {
+				onCrossDomainMessage = function(e : js.html.MessageEvent) {
 					try {
-						if (iframe.contentWindow == e.source) {
+						if (e.source != null && iframe.contentWindow == e.source) {
 							var message = Json.parse(e.data);
+							if (message == null || !Std.isOfType(message.args, Array)) return;
 							if (message.operation == "callflow") {
 								cb(message.args);
-							} else if (message.operation == "wheel" && message.args.length > 0) {
+							} else if (message.operation == "wheel" && (noScroll || passEvents) && message.args.length > 0) {
 								RenderSupport.provideEvent(new WheelEvent("wheel", Json.parse(message.args[0])));
-							} else if ((message.operation == "pointermove" || message.operation == "pointerdown" || message.operation == "pointerup") && message.args.length > 0) {
+							} else if (passEvents && (message.operation == "pointermove" || message.operation == "pointerdown" || message.operation == "pointerup") && message.args.length > 0) {
 								var pos0 = Util.getPointerEventPosition(Json.parse(message.args[0]));
 								var iframeBoundingRect = iframe.getBoundingClientRect();
 								var pos = new Point(
@@ -200,9 +210,6 @@ class WebClip extends NativeWidgetClip {
 					} catch(e : Dynamic) { Errors.report(e); }
 				}
 				Browser.window.addEventListener('message', onCrossDomainMessage);
-				once("removed", function() {
-					Browser.window.removeEventListener('message', onCrossDomainMessage);
-				});
 				ondone("OK");
 			}
 		};
