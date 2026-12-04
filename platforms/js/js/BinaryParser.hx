@@ -63,6 +63,7 @@ class BinaryParser {
 		return 0.0;
 	}
 
+	@:keep // Called from the inline JavaScript in encodeFloat.
 	public function warn(msg){
 		if(this.allowExceptions)
 			untyped __js__("throw new Error(msg);");

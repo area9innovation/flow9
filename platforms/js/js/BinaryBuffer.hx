@@ -10,6 +10,7 @@ class BinaryBuffer {
 		this.setBuffer(buffer);
 	}
 
+	@:keep // Called from the inline JavaScript in BinaryParser.decodeFloat.
 	public function readBits(start, length) {
 		untyped __js__("//shl fix: Henri Torgemane ~1996 (compressed by Jonas Raoni)
 			    function shl(a, b){
