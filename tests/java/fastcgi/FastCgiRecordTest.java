@@ -6,7 +6,11 @@ import java.io.DataOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Scanner;
 import java.util.concurrent.TimeUnit;
 
@@ -44,9 +48,13 @@ public final class FastCgiRecordTest {
         params.writeBytes(value);
     }
 
-    private static void writeGet(ByteArrayOutputStream input, String path, boolean keepConnection) throws IOException {
+    private static void beginRequest(ByteArrayOutputStream input, boolean keepConnection) throws IOException {
         byte[] begin = {0, 1, (byte) (keepConnection ? 1 : 0), 0, 0, 0, 0, 0};
         new FastCgiMessage(FastCgiMessage.BEGIN_REQUEST, 1, begin).write(input);
+    }
+
+    private static void writeGet(ByteArrayOutputStream input, String path, boolean keepConnection) throws IOException {
+        beginRequest(input, keepConnection);
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         DataOutputStream params = new DataOutputStream(bytes);
         writeParam(params, "REQUEST_METHOD", "GET");
@@ -55,6 +63,52 @@ public final class FastCgiRecordTest {
         new FastCgiMessage((byte) FastCgiMessage.PARAMETERS, 1, bytes.toByteArray()).write(input);
         new FastCgiMessage((byte) FastCgiMessage.PARAMETERS, 1).write(input);
         new FastCgiMessage(FastCgiMessage.STDIN, 1).write(input);
+    }
+
+    private static void writeStream(ByteArrayOutputStream input, byte type, byte[] data, int splitAt) throws IOException {
+        if (splitAt > 0) {
+            new FastCgiMessage(type, 1, Arrays.copyOf(data, splitAt)).write(input);
+            data = Arrays.copyOfRange(data, splitAt, data.length);
+        }
+        new FastCgiMessage(type, 1, data).write(input);
+        new FastCgiMessage(type, 1).write(input);
+    }
+
+    private static void checkFragmentedPost() throws Exception {
+        String text = "A cup of caf\u00e9";
+        byte[] bodyBytes = text.getBytes(StandardCharsets.UTF_8);
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put("SCRIPT_NAME", "/order");
+        params.put("REQUEST_METHOD", "POST");
+        params.put("CONTENT_LENGTH", Integer.toString(bodyBytes.length));
+        params.put("QUERY_STRING", "blend=breakfast");
+        ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+        DataOutputStream pairs = new DataOutputStream(encoded);
+        for (Map.Entry<String, String> param : params.entrySet()) writeParam(pairs, param.getKey(), param.getValue());
+        byte[] paramBytes = encoded.toByteArray();
+
+        for (boolean fragmented : new boolean[] {false, true}) {
+            ByteArrayOutputStream request = new ByteArrayOutputStream();
+            beginRequest(request, false);
+            // Split inside the final CGI value and between the two UTF-8 bytes of the final letter.
+            writeStream(request, (byte) FastCgiMessage.PARAMETERS, paramBytes, fragmented ? paramBytes.length - 3 : 0);
+            writeStream(request, FastCgiMessage.STDIN, bodyBytes, fragmented ? bodyBytes.length - 1 : 0);
+            ByteArrayOutputStream response = new ByteArrayOutputStream();
+            FastCgi.serveConnection(new ByteArrayInputStream(request.toByteArray()), response, 1024, 1024,
+                    (path, method, query, body, props) -> {
+                        Map<String, String> received = new HashMap<>();
+                        for (Object prop : props) {
+                            String[] pair = (String[]) prop;
+                            received.put(pair[0], pair[1]);
+                        }
+                        if (!params.equals(received) || !path.equals("/order") || !method.equals("POST") ||
+                                !query.equals("blend=breakfast") || !body.equals(text)) {
+                            throw new AssertionError("Wrong POST callback arguments (fragmented=" + fragmented + ")");
+                        }
+                        return "received";
+                    }, () -> { throw new AssertionError("Unexpected POST fallback"); });
+            checkResponse(new ByteArrayInputStream(response.toByteArray()), "received");
+        }
     }
 
     private static void checkResponse(ByteArrayInputStream output, String expected) throws IOException {
@@ -138,6 +192,7 @@ public final class FastCgiRecordTest {
         checkStartupFailure("-1", "1024", "port");
         checkStartupFailure("0", "0", "flow.fastcgi.maxBodyBytes must be a positive integer");
         checkResponder();
+        checkFragmentedPost();
         byte[] source = new byte[65538];
         for (int i = 0; i < source.length; i++) source[i] = (byte) i;
         roundTrip(Arrays.copyOf(source, 65535), 0, 65535);
