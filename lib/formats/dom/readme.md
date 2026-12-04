@@ -7,9 +7,11 @@ Import `formats/dom/xml` for `IXmlNode` and its constructors. `formats/dom/rende
 is a deprecated import path for those types. To convert an ordinary `XmlNode`
 to `IXmlNode`, use `xml2ixml` from `formats/dom/conversion/xml2string`.
 
-`formats/dom/assign` provides `materialRAssign` for assigning a `Material` to
-an HTML stage and `removeHtmlRValue` for removing a path from it. It also
-continues to expose `xml2ixml` through its imports.
+`formats/dom/assign` is a compatibility import for the Material, reducer and
+XML APIs. Its path-based `materialRAssign` and `removeHtmlRValue` functions
+have been removed. To place a Material in an HTML stage, create a container
+with a class inside that stage and pass the class to `assignClip`, as in
+[`test_html_stage.flow`](../../material/tests/test_html_stage.flow).
 
 After having used these, it turns out they are really verbose and not that helpful.
 
