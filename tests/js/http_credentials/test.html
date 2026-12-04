@@ -1,0 +1,58 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Flow XHR credentials</title>
+<pre id="result">Running…</pre>
+<script src="../../../www/js/pixi-4.8.2.min.js"></script>
+<script src="../../../www/js/threejs/build/three.min.js"></script>
+<script src="../../../www/js/threejs/examples/js/loaders/GLTFLoader.js"></script>
+<script>
+let pdfOptions;
+window.testPdfLibrary = {getDocument(options) { pdfOptions = options; return {promise: Promise.resolve({})}; }};
+</script>
+<script src="client.js"></script>
+<script>
+const calls = [];
+class RecordingXHR extends EventTarget {
+  open(method, url, async) { this.url = url; this.async = async; this.status = 200; }
+  get withCredentials() { return this.credentialFlag || false; }
+  set withCredentials(value) { if (!this.async) throw Error('Synchronous XHR credential assignment'); this.credentialFlag = value; }
+  overrideMimeType() {}
+  getAllResponseHeaders() { return ''; }
+  setRequestHeader() {}
+  send() { calls.push(this); this.responseText = ''; this.readyState = 4; this.onreadystatechange?.(); }
+}
+window.XMLHttpRequest = RecordingXHR;
+const noop = () => {};
+const originalSend = RecordingXHR.prototype.send;
+function check(actual, expected) { if (actual !== expected) throw Error(`Expected ${expected}, got ${actual}`); }
+async function run() {
+  const f = credentialFixture;
+  f.download('/download', noop, noop, noop);
+  check(calls.at(-1).withCredentials, false);
+  f.scene(null, 'first.json', noop); check(calls.at(-1).withCredentials, false);
+  let sequence = 0;
+  for (const enabled of [true, false, true]) {
+    f.enable(enabled);
+    f.custom('/http', 'GET', [], [], '', 'auto', noop, true); check(calls.at(-1).withCredentials, enabled);
+    f.scene(null, `scene${++sequence}.json`, noop); check(calls.at(-1).withCredentials, enabled);
+    f.gltf(null, `model${sequence}.gltf`, noop, noop); check(calls.at(-1).withCredentials, enabled);
+    const model = calls.at(-1);
+    model.response = new TextEncoder().encode(JSON.stringify({asset: {version: '2.0'}, scene: 0,
+      scenes: [{nodes: [0]}], nodes: [{mesh: 0}], meshes: [{primitives: [{attributes: {POSITION: 0}}]}],
+      accessors: [{bufferView: 0, componentType: 5126, count: 1, type: 'VEC3', min: [0,0,0], max: [0,0,0]}],
+      bufferViews: [{buffer: 0, byteLength: 12}], buffers: [{uri: `buffer${sequence}.bin`, byteLength: 12}]})).buffer;
+    model.dispatchEvent(new Event('load'));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    check(calls.at(-1).url.endsWith(`buffer${sequence}.bin`), true);
+    check(calls.at(-1).withCredentials, enabled);
+    new THREE.ObjectLoader().load(`page${sequence}.json`, noop); check(calls.at(-1).withCredentials, false);
+    new THREE.FileLoader().setWithCredentials(!enabled).load(`other${sequence}`, noop); check(calls.at(-1).withCredentials, !enabled);
+    f.pdf('blob:sample', [], noop, noop); check(pdfOptions.withCredentials, enabled);
+    f.pdf('https://example.test/sample.pdf', [], noop, noop); check(pdfOptions.withCredentials, true);
+    f.custom('/sync', 'GET', [], [], '', 'auto', noop, false); check(calls.at(-1).credentialFlag, undefined);
+    f.stream('/sync', 'GET', [], [], '', 'auto', noop, noop, noop, false, 0); check(calls.at(-1).credentialFlag, undefined);
+    check(RecordingXHR.prototype.send, originalSend);
+  }
+}
+run().then(() => result.textContent = 'PASS', error => result.textContent = 'FAIL: '+error);
+</script>

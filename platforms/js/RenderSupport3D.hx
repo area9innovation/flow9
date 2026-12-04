@@ -396,7 +396,8 @@ class RenderSupport3D {
 	}
 
 	public static function load3DGLTFObject(stage : ThreeJSStage, url : String, onLoad : Array<Dynamic> -> Dynamic -> Array<Dynamic> -> Array<Dynamic> -> Dynamic -> Void, onError : String -> Void) : Void -> Void {
-		var loadingCache : Map<String, Dynamic> = untyped ThreeJSStage.loadingManager == null ? [] : ThreeJSStage.loadingManager.cache;
+		var manager = ThreeJSStage.getLoadingManager();
+		var loadingCache : Map<String, Dynamic> = untyped manager.cache;
 
 		if (LOADING_CACHE_ENABLED && loadingCache.exists(url)) {
 			var gltf = loadingCache[url];
@@ -412,7 +413,7 @@ class RenderSupport3D {
 			return function() {};
 		} else {
 			var cancelled = false;
-			var loader : Dynamic = untyped __js__("new THREE.GLTFLoader(ThreeJSStage.loadingManager)");
+			var loader : Dynamic = js.Syntax.code("new THREE.GLTFLoader({0})", manager);
 			loader.load(
 				url,
 				function (gltf : Dynamic) {
@@ -451,7 +452,8 @@ class RenderSupport3D {
 	}
 
 	public static function load3DScene(stage : ThreeJSStage, url : String, onLoad : Dynamic -> Void) : Void {
-		var loadingCache : Map<String, Dynamic> = untyped ThreeJSStage.loadingManager == null ? [] : ThreeJSStage.loadingManager.cache;
+		var manager = ThreeJSStage.getLoadingManager();
+		var loadingCache : Map<String, Dynamic> = untyped manager.cache;
 
 		if (LOADING_CACHE_ENABLED && loadingCache.exists(url)) {
 			onLoad(loadingCache[url]);
@@ -465,7 +467,7 @@ class RenderSupport3D {
 				onLoad(obj);
 			}
 
-			new ObjectLoader(ThreeJSStage.loadingManager).load(url, onLoadFn);
+			new ObjectLoader(manager).load(url, onLoadFn);
 		}
 	}
 

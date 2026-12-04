@@ -36986,6 +36986,7 @@
 
 				if ( this.responseType !== undefined ) { request.responseType = this.responseType; }
 				if ( this.withCredentials !== undefined ) { request.withCredentials = this.withCredentials; }
+				if ( typeof this.manager.flowConfigureFileRequest === 'function' ) this.manager.flowConfigureFileRequest( request );
 
 				if ( request.overrideMimeType ) { request.overrideMimeType( this.mimeType !== undefined ? this.mimeType : 'text/plain' ); }
 

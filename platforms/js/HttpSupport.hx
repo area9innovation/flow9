@@ -32,9 +32,9 @@ class HttpSupport {
 	}
 
 	private static function doBinflowHttpRequest(url : String, onDataFn : String -> Void, onErrorFn : String -> Void, onProgressFn : Float -> Float -> Void, onStatusFn : Int -> Void) : Void {
-		var xhr = new js.html.XMLHttpRequest();
+		var xhr = untyped __js__ ('new XMLHttpRequest();');
 		xhr.open("GET", url, true);
-		xhr.responseType = ARRAYBUFFER;
+		xhr.responseType = "arraybuffer";
 		xhr.onload = function (oEvent) {
 			if (onStatusFn != null) onStatusFn(xhr.status);
 			if (xhr.status != 200)  { onErrorFn("HTTP error : " + xhr.status); return; }
@@ -47,7 +47,7 @@ class HttpSupport {
 		};
 		xhr.addEventListener("error", function(e : Dynamic) { onErrorFn("IO error"); }, false);
 		if (onProgressFn != null) xhr.addEventListener("progress", function(e : Dynamic) { if (e.lengthComputable) onProgressFn(e.loaded, e.total); }, false);
-		FlowXhr.applyCredentials(xhr);
+		FlowXhr.applyCredentials(cast xhr);
 		xhr.send(null);
 	}
 
@@ -198,9 +198,6 @@ class HttpSupport {
 
 #if js
 		var http = new haxe.Http(url);
-		#if !nwjs
-		http.withCredentials = FlowXhr.credentialsEnabled;
-		#end
 		// Set up timeout
 		var checkTimeout = function() {
 			if (!handled) {
@@ -285,6 +282,7 @@ class HttpSupport {
 
 		#if (js && !nwjs)
 		http.async = true;
+		http.withCredentials = FlowXhr.credentialsEnabled;
 		#end
 
 		http.request(post);
