@@ -302,17 +302,40 @@ class NotificationsSupport {
     }
 
     #if (js && !flow_nodejs)
+    private static function waitForActiveWorker(registration : js.html.ServiceWorkerRegistration) : Promise<js.html.ServiceWorkerRegistration> {
+        var worker = registration.active;
+        if (worker == null) worker = registration.waiting;
+        if (worker == null) worker = registration.installing;
+        return new Promise(function(resolve, reject) {
+            if (worker == null) {
+                reject("Firebase worker is unavailable");
+                return;
+            }
+            function check(_) {
+                if (worker.state == ACTIVATED || worker.state == REDUNDANT) {
+                    worker.removeEventListener('statechange', check);
+                    if (worker.state == ACTIVATED && registration.active == worker) resolve(registration);
+                    else reject("Firebase worker did not activate");
+                }
+            }
+            worker.addEventListener('statechange', check);
+            check(null);
+        });
+    }
+
     private static function loadFirebase() : Promise<Bool> {
         var sdk = "https://www.gstatic.com/firebasejs/11.9.1/";
         var appReady = untyped window.firebase != null ? Promise.resolve(null) :
             Util.loadJS(sdk + "firebase-app-compat.js", "", "sha384-EbGxBIYjlLqfsDcOHvhArT+tBuarzhWdi0myiClKalObDWx9b4Ta1NAUKA3dRxqy");
         return appReady.then(function(_) {
-            if (untyped firebase.apps.some(function(app) { return app.name == "[DEFAULT]"; })) return Promise.resolve(null);
+            var hasDefaultApp : Bool = untyped firebase.apps.some(function(app) { return app.name == "[DEFAULT]"; });
             // The config declares top-level constants; don't execute it twice on a retry.
-            var configReady = untyped __js__("typeof firebaseConfig !== 'undefined'") ? Promise.resolve(null) :
+            var hasConfig : Bool = untyped __js__("typeof firebaseConfig !== 'undefined'");
+            var hasKey : Bool = untyped __js__("typeof vapidKey !== 'undefined'");
+            var configReady = hasConfig || (hasDefaultApp && hasKey) ? Promise.resolve(null) :
                 Util.loadJS("js/firebase/firebase-config.js");
             return configReady.then(function(_) {
-                untyped firebase.initializeApp(firebaseConfig);
+                if (!hasDefaultApp) untyped firebase.initializeApp(firebaseConfig);
                 return null;
             });
         }).then(function(_) {
@@ -322,7 +345,7 @@ class NotificationsSupport {
             return Promise.resolve(null);
         }).then(function(_) {
             return Browser.navigator.serviceWorker.register('js/firebase/firebase-messaging-sw.js');
-        }).then(function(registration) {
+        }).then(waitForActiveWorker).then(function(registration) {
             var instance = untyped firebase.messaging();
             instance.onMessage(callbackNotification);
             globalFBRegistration = registration;

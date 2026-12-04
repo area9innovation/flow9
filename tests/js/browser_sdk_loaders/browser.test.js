@@ -1,0 +1,130 @@
+// With Haxe, Playwright and Chrome: node --test tests/js/browser_sdk_loaders/browser.test.js
+// Only loopback fixture assets are served. No Firebase account or push delivery is used.
+const { before, after, test } = require('node:test');
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const { chromium } = require('playwright');
+
+const root = path.resolve(__dirname, '../../..');
+const math = fs.readFileSync(path.join(root, 'www/js/mathjax/tex-chtml.js'));
+const worker = `
+  let finish;
+  const install = new Promise((resolve, reject) => { finish = ok => ok ? resolve() : reject('test install failure'); });
+  self.addEventListener('install', event => event.waitUntil(install));
+  self.addEventListener('message', event => {
+    if (typeof event.data === 'boolean') finish(event.data);
+    if (event.data.action === 'subscribe_on_messages') event.ports[0].postMessage({action: event.data.action, status: 'OK'});
+  });`;
+
+let browser, server, origin, scratch;
+before(async () => {
+  scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'sdk-loaders-'));
+  const js = path.join(scratch, 'page.js');
+  execFileSync('haxe', ['-cp', 'platforms/js', '-cp', 'platforms/common/haxe', '-cp', __dirname, '-main', 'LoaderPage', '-js', js],
+    { cwd: root, stdio: 'pipe' });
+  const assets = {
+    '/page.js': fs.readFileSync(js),
+    '/js/firebase/firebase-messaging-sw.js': worker,
+    '/js/firebase/firebase-config.js': `const firebaseConfig = {}; const vapidKey = 'configured-test-key'; window.configLoads++;`,
+    '/host-math.js': math
+  };
+  server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    res.setHeader('Cache-Control', 'no-store');
+    if (url.pathname === '/') {
+      res.setHeader('Content-Type', 'text/html');
+      res.setHeader('Content-Security-Policy', "script-src 'self' 'unsafe-inline'");
+      const hostFirst = url.searchParams.has('failedHost');
+      res.end('<!doctype html><body>' + (hostFirst ? '<script id="MathJax-script" nonce="host" src="/host-math.js"></script>' : '') +
+        '<script src="/page.js"></script>' + (hostFirst ? '<script>window.clip = makeMath("x");</script>' : ''));
+    } else if (Object.hasOwn(assets, url.pathname)) {
+      res.setHeader('Content-Type', 'application/javascript');
+      res.end(assets[url.pathname]);
+    } else {
+      res.writeHead(404).end();
+    }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  origin = `http://127.0.0.1:${server.address().port}`;
+  browser = await chromium.launch({ channel: 'chrome' });
+});
+after(async () => {
+  if (browser) await browser.close();
+  if (server) await new Promise(resolve => server.close(resolve));
+  if (scratch) fs.rmSync(scratch, { recursive: true, force: true });
+});
+
+async function openPage(t) {
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  page.setDefaultTimeout(8000);
+  await page.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+  return page;
+}
+
+test('a host MathJax tag inserted after page load owns the pending clips', async t => {
+  const page = await openPage(t);
+  await page.goto(origin);
+  let captured;
+  const pending = new Promise(resolve => { captured = resolve; });
+  await page.route('**/host-math.js', route => captured(route));
+  await page.evaluate(() => {
+    const script = document.createElement('script');
+    script.id = 'MathJax-script'; script.src = '/host-math.js'; document.head.appendChild(script);
+    window.clip = makeMath('first'); updateMath(clip, 'latest'); makeMath('other');
+  });
+  await (await pending).fulfill({ contentType: 'application/javascript', body: math });
+  await page.waitForFunction(() => document.querySelectorAll('mjx-container').length === 2);
+  assert.deepEqual(await page.locator('#MathJax-script').evaluateAll(tags => tags.map(t => t.getAttribute('src'))), ['/host-math.js']);
+});
+
+test('an edit retries the same host source after its error preceded Flow startup', async t => {
+  const page = await openPage(t);
+  let attempts = 0;
+  await page.route('**/host-math.js', route => ++attempts === 1 ? route.abort() : route.fulfill({ contentType: 'application/javascript', body: math }));
+  await page.goto(origin + '/?failedHost');
+  await page.evaluate(() => updateMath(clip, 'retry'));
+  await page.waitForSelector('mjx-container');
+  assert.equal(attempts, 2);
+  assert.equal(await page.locator('#MathJax-script').evaluate(tag => tag.nonce), 'host');
+});
+
+test('Firebase waits for this worker to activate, retries redundancy and loads the configured key for an existing app', async t => {
+  const page = await openPage(t);
+  await page.goto(origin);
+  await page.evaluate(() => {
+    window.configLoads = 0; window.ready = 0; window.subscribed = 0; window.registrations = 0;
+    const register = navigator.serviceWorker.register.bind(navigator.serviceWorker);
+    navigator.serviceWorker.register = async url => {
+      const registration = await register(url);
+      window.registration = registration; registrations++;
+      return registration;
+    };
+    window.firebase = {
+      apps: [{name: '[DEFAULT]'}],
+      initializeApp() { throw new Error('default app is already initialized'); },
+      messaging: () => ({onMessage() {}, getToken: async options => options.vapidKey})
+    };
+    window.start = () => initFirebase(() => {
+      ready++;
+      subscribeBackground(10, () => subscribed++, msg => { throw new Error(msg); });
+    });
+    start(); start();
+  });
+  await page.waitForFunction(() => window.registration?.installing);
+  assert.equal(await page.evaluate(() => ready), 0);
+  const failed = page.waitForEvent('console', { predicate: msg => msg.text().includes('Firebase initialization failed') });
+  await page.evaluate(() => registration.installing.postMessage(false));
+  await failed;
+  await page.evaluate(() => { start(); start(); });
+  await page.waitForFunction(() => registrations === 2 && registration.installing);
+  assert.equal(await page.evaluate(() => ready), 0);
+  await page.evaluate(() => registration.installing.postMessage(true));
+  await page.waitForFunction(() => subscribed === 2);
+  assert.deepEqual(await page.evaluate(() => [ready, configLoads, registration.active.state]), [2, 1, 'activated']);
+  assert.equal(await page.evaluate(() => new Promise(getToken)), 'configured-test-key');
+});

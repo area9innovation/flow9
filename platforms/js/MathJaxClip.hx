@@ -5,6 +5,7 @@ class MathJaxClip extends NativeWidgetClip {
 
 	private static var mathJaxReady : Promise<Bool>;
 	private static var loaded = false;
+	private static var failedHostScript : js.html.ScriptElement;
 	private var pendingLaTeX : Null<String>;
 
 	public function new(laTeX : String) {
@@ -16,6 +17,44 @@ class MathJaxClip extends NativeWidgetClip {
 		updateMathJaxClip(this, laTeX);
 	} 
 
+	private static function waitForHostScript(script : js.html.ScriptElement) : Promise<Dynamic> {
+		var previous = script;
+		if (script == failedHostScript) {
+			// Retain the host's URL, nonce, integrity and other script attributes on retry.
+			script = Browser.document.createScriptElement();
+			for (attribute in previous.attributes) script.setAttribute(attribute.name, attribute.value);
+			if (untyped previous.nonce) untyped script.nonce = previous.nonce;
+		}
+		return new Promise(function(resolve, reject) {
+			var timeout = 0;
+			function finish(_) {
+				Browser.window.clearTimeout(timeout);
+				script.removeEventListener('load', finish);
+				script.removeEventListener('error', finish);
+				Browser.window.removeEventListener('load', finish);
+				var engine : Dynamic = untyped window.MathJax;
+				if (engine != null && engine.startup != null && engine.startup.promise != null) {
+					failedHostScript = null;
+					resolve(null);
+				} else {
+					failedHostScript = script;
+					reject('Host MathJax script did not initialize');
+				}
+			}
+			script.addEventListener('load', finish);
+			script.addEventListener('error', finish);
+			// A tag may already have emitted error before Flow saw it. Window load
+			// covers parser-inserted scripts; bound the late-insertion case too.
+			if (script != previous) {
+				previous.parentNode.replaceChild(script, previous);
+			} else if (Browser.document.readyState != 'complete') {
+				Browser.window.addEventListener('load', finish);
+			} else {
+				timeout = Browser.window.setTimeout(function() { finish(null); }, 30000);
+			}
+		});
+	}
+
 	private static function loadMathJax() : Promise<Bool> {
 		if (mathJaxReady != null) return mathJaxReady;
 		var engine : Dynamic = untyped window.MathJax;
@@ -23,12 +62,8 @@ class MathJaxClip extends NativeWidgetClip {
 		var scriptReady : Promise<Dynamic>;
 		if (engine != null && engine.startup != null && engine.startup.promise != null) {
 			scriptReady = Promise.resolve(null);
-		} else if (existing != null && existing.tagName == 'SCRIPT' && Browser.document.readyState != 'complete') {
-			// A host page may already be loading its own deferred or async bundle.
-			scriptReady = new Promise(function(resolve, reject) {
-				existing.addEventListener('load', resolve, {once: true});
-				existing.addEventListener('error', reject, {once: true});
-			});
+		} else if (existing != null && existing.tagName == 'SCRIPT') {
+			scriptReady = waitForHostScript(cast existing);
 		} else {
 			scriptReady = Util.loadJS('https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-chtml.js', 'MathJax-script',
 				'sha384-AHAnt9ZhGeHIrydA1Kp1L7FN+2UosbF7RQg6C+9Is/a7kDpQ1684C2iH2VWil6r4');
