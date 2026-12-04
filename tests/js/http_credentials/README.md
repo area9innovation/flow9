@@ -9,3 +9,5 @@ For the host-preloaded path, place an unmodified compatible Three.js r119 build 
 The fixture selects the classic OBJ/MTL path and uses small triangle, DXT1 DDS and PVRTC PVR fixtures. It verifies both request orders, cached and overlapping material/mesh or texture loads, cubemap faces, and changes to the credential setting before texture dispatch or between material and mesh reads.
 
 The canvas picture cases compare Flow-created and page-created Pixi textures in Chrome. They cover case-insensitive SVG filenames, queries, SVG view fragments, and inline images with and without the legacy filename marker.
+
+`tests/js/svg_picture.test.js` checks the compiled Flow picture app with intercepted image responses. Its atlas cases compare HTML image pixels, decoded stage snapshot pixels and the canvas texture for named and functional SVG views, including query endpoints. The bitmap controls also check which requests use ordinary image loading.

@@ -81,7 +81,7 @@ class FlowSprite extends Sprite {
 		if (this.isHTMLRenderer()) {
 			// Some SVGs embed raster images with the old data:img MIME prefix.
 			// Check those before handing the image to Chrome's image decoder.
-			forceSvg = Platform.isChrome && hasSvgExtension(url);
+			forceSvg = Platform.isChrome && shouldInspectSvg(url);
 			this.initNativeWidget("img");
 		} else {
 			once("removed", onSpriteRemoved);
@@ -139,15 +139,65 @@ class FlowSprite extends Sprite {
 		return false;
 	}
 
-	private static function hasSvgExtension(source : String) : Bool {
-		// Pixi handles inline data itself. Flow also supports an explicit #picture.svg
-		// marker on inline images that require its SVG preprocessing.
+	private static function bitmapFormat(type : String) : Bool {
+		return type != null && ~/^(apng|avif|bmp|gif|ico|jfif|jpe?g|jxl|png|tiff?|webp)$/i.match(type);
+	}
+
+	private static function shouldInspectSvg(source : String) : Bool {
+		// Pixi handles bare inline data itself. Separate a view (or the legacy
+		// #picture.svg marker) from the payload before Pixi tries to decode it.
 		if (~/^\s*data:/i.match(source)) {
-			var hash = source.indexOf("#");
-			if (hash < 0 || !~/^\s*data:image\/svg\+xml[;,]/i.match(source)) return false;
-			source = source.substr(hash + 1);
+			return source.indexOf("#") >= 0 && ~/^\s*data:image\/svg\+xml[;,]/i.match(source);
+		}
+		var query = source.indexOf("?");
+		var hash = source.indexOf("#");
+		if (query >= 0 && (hash < 0 || query < hash)) {
+			// An endpoint can serve an SVG by name, by format or by ID. Its script
+			// extension is not the image type. Bitmap filenames keep the ordinary image path.
+			var anchor = Browser.document.createAnchorElement();
+			anchor.href = source;
+			var pathType : String = untyped Utils.getUrlFileExtension(anchor.pathname);
+			if (pathType == "svg") return true;
+			if (bitmapFormat(pathType)) return false;
+			var bitmapHint = false;
+			for (param in anchor.search.substr(1).split("&")) {
+				var value = param.substr(param.indexOf("=") + 1);
+				value = try untyped decodeURIComponent(value) catch (e : Dynamic) value;
+				var type : String = untyped Utils.getUrlFileExtension(value);
+				if (type == null) type = value.toLowerCase();
+				if (StringTools.startsWith(type, "image/")) type = type.substr(6);
+				if (type == "svg" || type == "svg+xml") return true;
+				if (bitmapFormat(type)) bitmapHint = true;
+			}
+			return !bitmapHint;
 		}
 		return untyped Utils.getUrlFileExtension(source) == "svg";
+	}
+
+	private static function imageMime(xhr : js.html.XMLHttpRequest) : String {
+		var type = xhr.getResponseHeader("Content-Type");
+		return type == null ? "" : StringTools.trim(type.split(";")[0]).toLowerCase();
+	}
+
+	private static function isSvgResponse(xhr : js.html.XMLHttpRequest) : Bool {
+		var mime = imageMime(xhr);
+		if (mime == "image/svg+xml") return true;
+		if (StringTools.startsWith(mime, "image/")) return false;
+		// Some endpoints return generic XML or text. Only accept an SVG document root.
+		var text = xhr.responseText;
+		if (!~/^\s*</.match(text)) return false;
+		var root = new js.html.DOMParser().parseFromString(text, IMAGE_SVG_XML).documentElement;
+		return root != null && root.localName == "svg" && root.namespaceURI == "http://www.w3.org/2000/svg";
+	}
+
+	private function svgDataUrl(text : String) : String {
+		if (text.indexOf("data:img/") >= 0) {
+			text = ~/(\s(?:xlink:)?href\s*=\s*["'])data:img\//gi.replace(text, "$1data:image/");
+		}
+		var hash = url.indexOf("#");
+		// Keep the view selector, without letting Pixi read a dot in it as a new file extension.
+		var fragment = hash < 0 ? "" : StringTools.replace(url.substr(hash), ".", "%2E");
+		return "data:image/svg+xml;utf8," + untyped encodeURIComponent(text) + fragment;
 	}
 
 	private function onSpriteAdded() : Void {
@@ -309,23 +359,37 @@ class FlowSprite extends Sprite {
 
 	private function loadTexture() : Void {
 		retries++;
-		if (svgImageUrl == null && hasSvgExtension(url)) {
+		if (svgImageUrl == null && shouldInspectSvg(url)) {
 			var xhr = new js.html.XMLHttpRequest();
 			xhr.open("GET", url, true);
 			if (!Platform.isIE && !Platform.isEdge) xhr.overrideMimeType("image/svg+xml");
+			xhr.onreadystatechange = function() {
+				if (xhr.readyState == 2) {
+					// Keep bitmap bytes intact when a query hint and the response type differ.
+					var mime = imageMime(xhr);
+					if (StringTools.startsWith(mime, "image/") && mime != "image/svg+xml") xhr.responseType = ARRAYBUFFER;
+				}
+			};
+			function fallback() {
+				// Pixi would issue its own dimension XHR for an SVG filename. Other
+				// endpoints can still load as ordinary images (e.g. when CORS disallows XHR).
+				if (untyped Utils.getUrlFileExtension(url) == "svg") onError();
+				else setTextureSource(url);
+			}
 			xhr.onload = function() {
 				if (xhr.status != 0 && (xhr.status < 200 || xhr.status >= 300)) {
-					onError();
-					return;
+					fallback();
+				} else if (xhr.responseType == ARRAYBUFFER) {
+					var data = haxe.crypto.Base64.encode(haxe.io.Bytes.ofData(xhr.response));
+					setTextureSource("data:" + imageMime(xhr) + ";base64," + data);
+				} else if (isSvgResponse(xhr)) {
+					svgImageUrl = svgDataUrl(xhr.responseText);
+					setTextureSource(svgImageUrl);
+				} else {
+					fallback();
 				}
-				var hash = url.indexOf("#");
-				// Preserve SVG views, but don't let Pixi mistake a dot in the converted
-				// image's fragment for another external filename extension.
-				var fragment = hash < 0 ? "" : StringTools.replace(url.substr(hash), ".", "%2E");
-				svgImageUrl = "data:image/svg+xml;utf8," + untyped encodeURIComponent(xhr.responseText) + fragment;
-				setTextureSource(svgImageUrl);
 			};
-			xhr.onerror = function() onError();
+			xhr.onerror = function() fallback();
 			FlowXhr.applyCredentials(xhr);
 			xhr.send();
 		} else {
@@ -426,17 +490,16 @@ class FlowSprite extends Sprite {
 				}
 
 				try {
-					var isContentTypeSvg = svgXhr.getResponseHeader("content-type").indexOf("svg") > 0;
-					if (isContentTypeSvg && svgXhr.responseText.indexOf("data:img/") >= 0) {
-						// Repair legacy href/xlink:href values; the result is still image data.
-						var svg = ~/(\s(?:xlink:)?href\s*=\s*["'])data:img\//gi.replace(svgXhr.responseText, "$1data:image/");
-						svgImageUrl = "data:image/svg+xml;utf8," + untyped encodeURIComponent(svg);
-					} else if (isContentTypeSvg && svgXhr.response.indexOf('foreignObject') > 0) {
-						var warnMessage = 'Warning! SVG (' + url + ') has a <foreignObject> inside, which could effect file size and ability to take a screenshot';
-						untyped console.warn(warnMessage);
-						errorFn(warnMessage);
-						// SVG with foreignObject taints canvas, so we have to trick it
-						svgImageUrl = "data:image/svg+xml;utf8," + untyped encodeURIComponent(svgXhr.response);
+					if (isSvgResponse(svgXhr)) {
+						var svg = svgXhr.responseText;
+						if (svg.indexOf("data:img/") >= 0) {
+							svgImageUrl = svgDataUrl(svg);
+						} else if (svg.indexOf("foreignObject") >= 0) {
+							var warnMessage = 'Warning! SVG (' + url + ') has a <foreignObject> inside, which could effect file size and ability to take a screenshot';
+							untyped console.warn(warnMessage);
+							errorFn(warnMessage);
+							svgImageUrl = svgDataUrl(svg);
+						}
 					}
 				} catch (e : Dynamic) {
 					// Fall back to the original image source.
