@@ -2360,6 +2360,27 @@ Native.memoryLeakReset();
 		return result;
 	}
 
+	#if (js && !(flow_nodejs && flow_webmodule))
+	private static function decodeQueryComponent(text : String) : String {
+		// A malformed escape in one field must not prevent the application from starting.
+		try { return StringTools.urlDecode(text); } catch (_ : Dynamic) { return text; }
+	}
+
+	private static function addParameters(parameters : Map<String, String>, fields : Array<String>, fromQuery : Bool) : Void {
+		for (field in fields) {
+			if (fromQuery && field == "") continue;
+			var equals = field.indexOf("=");
+			var key = equals < 0 ? field : field.substring(0, equals);
+			var value = equals < 0 ? "" : field.substr(equals + 1);
+			if (fromQuery) {
+				key = decodeQueryComponent(key);
+				value = decodeQueryComponent(value);
+			}
+			parameters.set(key, value);
+		}
+	}
+	#end
+
 	public static function getAllUrlParameters() : Array<Array<String>> {
 		var parameters : Map<String, String> = new Map();
 
@@ -2371,38 +2392,19 @@ Native.memoryLeakReset();
 		}
 		#elseif js
 			#if (flow_nodejs && flow_webmodule)
-			var params : Array<String> = [];
-			var parametersMap = {};
-			if (untyped request.method == "GET") {
-				parametersMap = untyped request.query;
-			} else {
-				parametersMap = untyped request.body;
+			// Express has already parsed the request. Do not encode and decode it again.
+			var fields = untyped request.method == "GET" ? untyped request.query : untyped request.body;
+			for (key in Reflect.fields(fields)) {
+				parameters.set(key, untyped String(fields[key]));
 			}
-			untyped Object.keys(untyped parametersMap).map(function(key, index) {
-				params.push(key + "=" + untyped parametersMap[key]);
-			});
-			#elseif (flow_nodejs)
-			var params = process.argv.slice(2);
-			#elseif (nwjs)
-
-			// Command line parameters
-			var params1 = nw.Gui.app.argv;
-
-			// Query string parameters from url query string (e.g., from the app manifest file - package.json)
-			// (first character in search string is "?", so we skip it)
-			var paramString2 = js.Browser.window.location.search.substring(1);
-			var params2 : Array<String> = paramString2.split("#")[0].split("&");
-
-			var params = params1.concat(params2);
-
+			#elseif flow_nodejs
+			addParameters(parameters, process.argv.slice(2), false);
 			#else
-			var paramString = js.Browser.window.location.search.substring(1);
-			var params : Array<String> = paramString.split("&");
+			#if nwjs
+			addParameters(parameters, nw.Gui.app.argv, false);
 			#end
-			for (keyvalue in params) {
-				var pair = keyvalue.split("=");
-				parameters.set(pair[0], (pair.length > 1)? StringTools.urlDecode(pair[1]) : "");
-			}
+			addParameters(parameters, js.Browser.window.location.search.substring(1).split("&"), true);
+			#end
 		#end
 
 		var i = 0;
