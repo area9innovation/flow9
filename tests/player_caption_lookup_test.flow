@@ -1,0 +1,83 @@
+import ui/videoplayer;
+
+failures = ref 0;
+
+checkTTMLTimes(attributes : string, begin : int, end : int) -> void {
+	actual = getXmlNodeBeginEndAttributes(parseXml2("<p " + attributes + ">text</p>"));
+	if (actual != Some(Pair(begin, end))) {
+		println(attributes + ": expected " + toString(Pair(begin, end)) + " ms, got " + toString(actual));
+		failures := ^failures + 1;
+	}
+}
+
+// From the repo root: python3 -m http.server --bind 127.0.0.1 --directory tests/fixtures
+// Run the test normally, or pass -- base=http://127.0.0.1:PORT/ for a different port.
+checkTrack(file : string, samples : [Pair<double, string>], done : () -> void) -> void {
+	url = getUrlParameterDef("base", "http://127.0.0.1:8000/") + file;
+	position = make(samples[0].first);
+	loadingError = make(true);
+	subtitle = loadCaptionsFileExt(url, make(false), position, loadingError).first;
+	subscribe2(loadingError, \error -> deferred(\ -> {
+		if (error) {
+			println("Could not load " + url);
+			failures := ^failures + 1;
+		} else {
+			check = \expected -> {
+				actual = getValue(subtitle).text;
+				if (actual != expected) {
+					println(file + " at " + d2s(getValue(position)) + " s: expected " + toString(expected) + ", got " + toString(actual));
+					failures := ^failures + 1;
+				}
+			};
+			check(samples[0].second); // Initial HTTP load, before any position notification.
+			iter(tail(samples), \sample -> { next(position, sample.first); check(sample.second); });
+		}
+		done();
+	})) |> ignore;
+}
+
+main() {
+	checkTTMLTimes("begin=\"01:02:08.104\" end=\"01:02:08.120\"", 3728104, 3728120);
+	checkTTMLTimes("begin=\"00:00:00.12\" dur=\"00:00:08.120\"", 120, 8240);
+	checkTTMLTimes("begin=\"00:00:08.119999999999999999\" end=\"00:00:08.1209\"", 8119, 8120);
+	checkTTMLTimes("begin=\"00:00:.5\" dur=\"00:00:1e1\"", 500, 10500);
+	checkTTMLTimes("begin=\"00:01:-0.0019\" end=\"00:01:02.\"", 59999, 62000);
+
+	tracks = [
+		Pair("webvtt_player_lookup.vtt", [
+			Pair(8.104, "First"),
+			Pair(8.1039, ""), Pair(8.104, "First"), Pair(8.1041, "First"),
+			Pair(8.1199, "First"), Pair(8.120, "second"), Pair(8.1201, "second"),
+			Pair(8.1199, "First"), Pair(8.119, "First"), // seek back into the last millisecond of the first segment
+			Pair(9.9999, "second"), Pair(10.000, ""), Pair(10.0001, ""),
+			Pair(10.0009, ""), Pair(10.001, "After gap"), Pair(10.4999, "After gap"),
+			Pair(10.500, "Adjacent"), Pair(11.000, "")
+		]),
+		Pair("ttml_player_lookup.xml", [
+			Pair(1.25, "One"), Pair(1.2499, ""), Pair(1.25, "One"),
+			Pair(1.9999, "One"), Pair(2.0, "Two"), Pair(2.4999, "Two"), Pair(2.5, ""),
+			Pair(8.000, "Left"), Pair(8.1189, "Left"), Pair(8.119, "Left"), Pair(8.1199, "Left"),
+			Pair(8.120, "Right"), Pair(8.1201, "Right"), Pair(9.000, ""),
+			Pair(10.5, "Short"), Pair(11.5009, "Short"), Pair(11.501, "")
+		]),
+		Pair("ttml_player_lookup.xml", [Pair(8.119, "Left")]),
+		Pair("ttml_player_lookup.xml", [Pair(8.1199, "Left")]),
+		Pair("ttml_player_lookup.xml", [
+			Pair(8.120, "Right"), Pair(8.1199, "Left"), Pair(8.119, "Left"), Pair(8.120, "Right")
+		]),
+		Pair("transcript_player_lookup.xml", [
+			Pair(8.120, "One"), Pair(8.1199, ""), Pair(8.120, "One"),
+			Pair(9.8999, "One"), Pair(9.9, ""), Pair(9.9999, ""),
+			Pair(10.0, "Two"), Pair(11.9999, "Two"), Pair(12.0, "")
+		])
+	];
+	remaining = ref length(tracks);
+	iter(tracks, \track -> checkTrack(track.first, track.second, \ -> {
+		remaining := ^remaining - 1;
+		if (^remaining == 0) {
+			if (^failures == 0) println("Player caption lookup tests passed");
+			quit(if (^failures == 0) 0 else 1);
+		}
+	}));
+	timer(10000, \ -> if (^remaining != 0) { println("Timed out loading test captions"); quit(1); });
+}
