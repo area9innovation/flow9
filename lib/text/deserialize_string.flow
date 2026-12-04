@@ -4,9 +4,11 @@ export {
 	deserializeString(s : string) -> Pair<string, string>;
 	deserializeString2(s : string, start : int) -> Pair<string, int>;
 
-	// These are useful for JSON parsing
+	// Start immediately after the opening quote.
 	deserializeRestOfString2(s : string, start : int) -> Pair<string, int>;
 	deserializeRestOfString(s : string) -> Pair<string, string>;
+	// Like deserializeRestOfString2, but also decodes the JSON escapes \b and \f.
+	deserializeRestOfJsonString(s : string, start : int) -> Pair<string, int>;
 }
 
 
@@ -15,9 +17,9 @@ deserializeString2(s : string, start : int) -> Pair<string, int> {
 		// Common case of empty string
 		Pair("", start+2);
 	} else if (getCharCodeAt(s, start) == 34) {  // "\""
-		deserializeRestOfStringTail(s, start+1);
+		deserializeRestOfString2(s, start+1);
 	} else {
-		deserializeRestOfStringTail(s, start);
+		deserializeRestOfString2(s, start);
 	}
 }
 
@@ -27,20 +29,24 @@ deserializeString(s : string) -> Pair<string, string> {
 }
 
 deserializeRestOfString2(s : string, start : int) -> Pair<string, int> {
-	deserializeRestOfStringTail(s, start);
+	deserializeRestOfStringTail(s, start, false);
+}
+
+deserializeRestOfJsonString(s : string, start : int) -> Pair<string, int> {
+	deserializeRestOfStringTail(s, start, true);
 }
 
 deserializeRestOfString(s : string) -> Pair<string, string> {
-	rv = deserializeRestOfStringTail(s, 0);
+	rv = deserializeRestOfString2(s, 0);
 	Pair(rv.first, strRight(s, rv.second))
 }
 
-deserializeRestOfStringTail(s : string, start : int) -> Pair<string, int> {
-	rv = deserializeRestOfStringTail2(s, makeList(), start, -1);
+deserializeRestOfStringTail(s : string, start : int, jsonEscapes : bool) -> Pair<string, int> {
+	rv = deserializeRestOfStringTail2(s, makeList(), start, -1, jsonEscapes);
 	Pair(cloneString(list2string(rv.first)), rv.second)
 }
 
-deserializeRestOfStringTail2(s : string, acc : List<string>, start : int, quote0 : int) -> Pair<List<string>, int> {
+deserializeRestOfStringTail2(s : string, acc : List<string>, start : int, quote0 : int, jsonEscapes : bool) -> Pair<List<string>, int> {
 	strLength = strlen(s);
 	// When " is met far away from the beginning of a large string, containing lots of \n and \t (i.e. a source file), if the code
 	//    `strRangeIndexOf(s, "\"", start, strLength)`
@@ -56,28 +62,30 @@ deserializeRestOfStringTail2(s : string, acc : List<string>, start : int, quote0
 		first = substring(s, start, escape - start);
 		escapedCharCode = getCharCodeAt(s, escape + 1);
 		if (escapedCharCode == 34) {			// "\""
-			deserializeRestOfStringTail2(s, Cons("\"", Cons(first, acc)), escape + 2, quote);
+			deserializeRestOfStringTail2(s, Cons("\"", Cons(first, acc)), escape + 2, quote, jsonEscapes);
 		} else if (escapedCharCode == 92) {		// "\"
-			deserializeRestOfStringTail2(s, Cons("\\", Cons(first, acc)), escape + 2, quote);
+			deserializeRestOfStringTail2(s, Cons("\\", Cons(first, acc)), escape + 2, quote, jsonEscapes);
 		} else if (escapedCharCode == 110) {	// "n"
-			deserializeRestOfStringTail2(s, Cons("\n", Cons(first, acc)), escape + 2, quote);
+			deserializeRestOfStringTail2(s, Cons("\n", Cons(first, acc)), escape + 2, quote, jsonEscapes);
 		} else if (escapedCharCode == 117) {	// "u"
 			// Unicode hex escape
 			hex = substring(s, escape + 2, 4);
 			code = parseHex(hex);
-			deserializeRestOfStringTail2(s, Cons(fromCharCode(code), Cons(first, acc)), escape + 6, quote);
+			deserializeRestOfStringTail2(s, Cons(fromCharCode(code), Cons(first, acc)), escape + 6, quote, jsonEscapes);
 		} else if (escapedCharCode == 120) {	// "x"
 			// Ascii hex escape
 			hex = substring(s, escape + 2, 2);
 			code = parseHex(hex);
-			deserializeRestOfStringTail2(s, Cons(fromCharCode(code), Cons(first, acc)), escape + 4, quote);
+			deserializeRestOfStringTail2(s, Cons(fromCharCode(code), Cons(first, acc)), escape + 4, quote, jsonEscapes);
 		} else {
 			descaped =
 				if (escapedCharCode == 116) "\t"			// "t"
 				else if (escapedCharCode == 114) "\u000d"	// "r"
+				else if (jsonEscapes && escapedCharCode == 98) "\u0008"	// "b"
+				else if (jsonEscapes && escapedCharCode == 102) "\u000c"	// "f"
 				else fromCharCode(escapedCharCode);
 
-			deserializeRestOfStringTail2(s, Cons(descaped, Cons(first, acc)), escape + 2, quote);
+			deserializeRestOfStringTail2(s, Cons(descaped, Cons(first, acc)), escape + 2, quote, jsonEscapes);
 		}
 	} else if (quote == -1) {
 		Pair(Cons(if (start >= strLength) "" else substring(s, start, strLength - start), acc), strLength); // inlined strRight
