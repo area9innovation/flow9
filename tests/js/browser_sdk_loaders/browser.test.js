@@ -132,6 +132,68 @@ test('a host error before the first clip retries without losing an edit', async 
   assert.equal(await page.locator('#MathJax-script').evaluate(tag => tag.nonce), 'host');
 });
 
+// Start the host script with the document already loaded but before the Flow
+// runtime installs its resource listeners. Count executions, not HTTP requests:
+// a browser can coalesce fetches and still evaluate the same bundle twice.
+for (const elapsed of [20000, 31000]) {
+  test(`a host load predating Flow executes exactly once after ${elapsed}ms`, async t => {
+    const page = await openPage(t);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.route(origin + '/', route => route.fulfill({contentType: 'text/html', headers: {'Content-Security-Policy': "script-src 'nonce-local-test'"}, body: '<!doctype html><body>'}));
+    await page.goto(origin);
+    await page.clock.install();
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const bundle = Buffer.concat([Buffer.from('window.hostExecutions++;\n'), math]);
+    await page.route('**/host-math.js', async route => { await gate; await route.fulfill({contentType: 'application/javascript', body: bundle}); });
+    await page.evaluate(() => {
+      window.hostExecutions = 0;
+      const tag = document.createElement('script');
+      tag.id = 'MathJax-script'; tag.nonce = 'local-test'; tag.src = '/host-math.js'; document.head.appendChild(tag);
+      window.originalHost = tag;
+    });
+    await page.evaluate(() => new Promise(resolve => {
+      const tag = document.createElement('script'); tag.nonce = 'local-test'; tag.src = '/page.js';
+      tag.onload = resolve; document.head.appendChild(tag);
+    }));
+    await page.evaluate(() => {
+      window.clip = makeMath('a'); updateMath(clip, 'b'); makeMath('c');
+      window.gone = makeMath('gone'); gone.destroyed = true;
+    });
+    await page.clock.fastForward(elapsed);
+    release();
+    await page.waitForFunction(() => clip.nativeWidget.querySelector('mjx-c.mjx-c1D44F') && document.querySelectorAll('mjx-container').length === 2);
+    assert.equal(await page.evaluate(() => hostExecutions), 1);
+    assert.equal(await page.evaluate(() => document.getElementById('MathJax-script') === originalHost), true);
+    assert.equal(await page.evaluate(() => gone.nativeWidget.childElementCount), 0);
+    assert.deepEqual(errors, []);
+  });
+}
+
+test('a host can explicitly replace an ambiguous pre-runtime tag and wake pending clips', async t => {
+  const page = await openPage(t);
+  await page.route(origin + '/', route => route.fulfill({contentType: 'text/html', body: '<!doctype html><body>'}));
+  await page.route('**/unavailable.js', route => route.abort());
+  await page.goto(origin);
+  await page.clock.install();
+  await page.evaluate(() => new Promise(resolve => {
+    const tag = document.createElement('script');
+    tag.id = 'MathJax-script'; tag.src = '/unavailable.js'; tag.onerror = resolve; document.head.appendChild(tag);
+  }));
+  await page.addScriptTag({url: origin + '/page.js'});
+  await page.evaluate(() => { window.clip = makeMath('a'); updateMath(clip, 'b'); });
+  const notice = page.waitForEvent('console', {predicate: msg => msg.text().includes('Still waiting for the host MathJax-script')});
+  await page.clock.fastForward(31000);
+  await notice;
+  await page.evaluate(() => {
+    const tag = document.createElement('script'); tag.id = 'MathJax-script'; tag.src = '/host-math.js';
+    document.getElementById(tag.id).replaceWith(tag);
+  });
+  await page.waitForFunction(() => clip.nativeWidget.querySelector('mjx-c.mjx-c1D44F'));
+  assert.equal(await page.locator('mjx-container').count(), 1);
+});
+
 test('Firebase waits for this worker to activate, retries redundancy and loads the configured key for an existing app', async t => {
   const page = await openPage(t);
   await page.goto(origin);
