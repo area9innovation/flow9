@@ -338,10 +338,16 @@ class RenderSupport3D {
 
 
 	public static function load3DObject(stage : ThreeJSStage, objUrl : String, mtlUrl : String, onLoad : Dynamic -> Void) : Void {
-		var loadingCache : Map<String, Dynamic> = untyped ThreeJSStage.loadingManager == null ? [] : ThreeJSStage.loadingManager.cache;
+		var manager = ThreeJSStage.getLoadingManager();
+		var loadingCache : Map<String, Dynamic> = untyped manager.cache;
+		var classic = Platform.isIE || Platform.isEdge || Platform.isMobile;
+		// OBJLoader2 resolves the object URL against the page location before loading it.
+		var resolvedObj = classic ? objUrl : new js.html.URL(objUrl, Browser.location.href).href;
+		var cacheKey = haxe.Json.stringify([FlowThreeFiles.cacheKey(resolvedObj, "obj"), FlowThreeFiles.cacheKey(mtlUrl, "mtl")]);
+		var credentialVersion = FlowXhr.credentialVersion;
 
-		if (LOADING_CACHE_ENABLED && loadingCache.exists(objUrl + mtlUrl)) {
-			var obj = loadingCache[objUrl + mtlUrl];
+		if (LOADING_CACHE_ENABLED && loadingCache.exists(cacheKey)) {
+			var obj = loadingCache[cacheKey];
 
 			onLoad(obj);
 		} else {
@@ -353,25 +359,16 @@ class RenderSupport3D {
 				Object3DHelper.invalidateStage(obj);
 				Object3DHelper.emit(obj, "loaded");
 
-				if (LOADING_CACHE_ENABLED) {
-					loadingCache.set(objUrl + mtlUrl, obj);
-					obj.cacheId = objUrl + mtlUrl;
+				if (LOADING_CACHE_ENABLED && credentialVersion == FlowXhr.credentialVersion) {
+					loadingCache.set(cacheKey, obj);
+					obj.cacheId = cacheKey;
 				}
 
 				onLoad(obj);
 			}
 
-			if (Platform.isIE || Platform.isEdge || Platform.isMobile) {
-				untyped __js__("
-					new THREE.MTLLoader(ThreeJSStage.loadingManager)
-						.load(mtlUrl, function (materials) {
-							materials.preload();
-
-							new THREE.OBJLoader(ThreeJSStage.loadingManager)
-								.setMaterials(materials)
-								.load(objUrl, onLoadFn);
-						})
-				");
+			if (classic) {
+				FlowThreeFiles.loadClassicObject(manager, objUrl, mtlUrl, onLoadFn);
 			} else {
 				untyped __js__("
 					eval(\"import('./js/threejs/examples/jsm/loaders/MTLLoader.js')\".concat(
@@ -380,9 +377,9 @@ class RenderSupport3D {
 						\".then((module2) => {\",
 						\"import('./js/threejs/examples/jsm/loaders/obj2/bridge/MtlObjBridge.js')\",
 						\".then((module3) => {\",
-						\"new module.MTLLoader(ThreeJSStage.loadingManager)\",
+						\"new module.MTLLoader(manager)\",
 						\".load(mtlUrl, function(materials) {\",
-						\"new module2.OBJLoader2(ThreeJSStage.loadingManager)\",
+						\"new module2.OBJLoader2(manager)\",
 						\".addMaterials(module3.MtlObjBridge.addMaterialsFromMtlLoader(materials))\",
 						\".load(objUrl, onLoadFn);\",
 						\"});\",
@@ -396,10 +393,13 @@ class RenderSupport3D {
 	}
 
 	public static function load3DGLTFObject(stage : ThreeJSStage, url : String, onLoad : Array<Dynamic> -> Dynamic -> Array<Dynamic> -> Array<Dynamic> -> Dynamic -> Void, onError : String -> Void) : Void -> Void {
-		var loadingCache : Map<String, Dynamic> = untyped ThreeJSStage.loadingManager == null ? [] : ThreeJSStage.loadingManager.cache;
+		var manager = ThreeJSStage.getLoadingManager();
+		var loadingCache : Map<String, Dynamic> = untyped manager.cache;
+		var cacheKey = FlowThreeFiles.cacheKey(url, "gltf");
+		var credentialVersion = FlowXhr.credentialVersion;
 
-		if (LOADING_CACHE_ENABLED && loadingCache.exists(url)) {
-			var gltf = loadingCache[url];
+		if (LOADING_CACHE_ENABLED && loadingCache.exists(cacheKey)) {
+			var gltf = loadingCache[cacheKey];
 
 			onLoad(
 				gltf.animations, // Array<THREE.AnimationClip>
@@ -412,8 +412,8 @@ class RenderSupport3D {
 			return function() {};
 		} else {
 			var cancelled = false;
-			var loader : Dynamic = untyped __js__("new THREE.GLTFLoader(ThreeJSStage.loadingManager)");
-			loader.load(
+			var loader : Dynamic = js.Syntax.code("new THREE.GLTFLoader({0})", manager);
+			FlowThreeFiles.loadGltf(loader,
 				url,
 				function (gltf : Dynamic) {
 					if (!cancelled) {
@@ -421,10 +421,10 @@ class RenderSupport3D {
 							gltf.scene = gltf.scene.children[0];
 						}
 
-						if (LOADING_CACHE_ENABLED) {
-							loadingCache.set(url, gltf);
-							gltf.cacheId = url;
-							gltf.scene.cacheId = url;
+						if (LOADING_CACHE_ENABLED && credentialVersion == FlowXhr.credentialVersion) {
+							loadingCache.set(cacheKey, gltf);
+							gltf.cacheId = cacheKey;
+							gltf.scene.cacheId = cacheKey;
 						}
 
 						onLoad(
@@ -436,7 +436,6 @@ class RenderSupport3D {
 						);
 					}
 				},
-				function() {},
 				function(e) {
 					if (!cancelled) {
 						onError(e);
@@ -451,29 +450,36 @@ class RenderSupport3D {
 	}
 
 	public static function load3DScene(stage : ThreeJSStage, url : String, onLoad : Dynamic -> Void) : Void {
-		var loadingCache : Map<String, Dynamic> = untyped ThreeJSStage.loadingManager == null ? [] : ThreeJSStage.loadingManager.cache;
+		var manager = ThreeJSStage.getLoadingManager();
+		var loadingCache : Map<String, Dynamic> = untyped manager.cache;
+		var cacheKey = FlowThreeFiles.cacheKey(url, "scene");
 
-		if (LOADING_CACHE_ENABLED && loadingCache.exists(url)) {
-			onLoad(loadingCache[url]);
+		if (LOADING_CACHE_ENABLED && loadingCache.exists(cacheKey)) {
+			onLoad(loadingCache[cacheKey]);
 		} else {
 			var onLoadFn = function(obj : Dynamic) {
 				if (LOADING_CACHE_ENABLED) {
-					loadingCache.set(url, obj);
-					obj.cacheId = url;
+					loadingCache.set(cacheKey, obj);
+					obj.cacheId = cacheKey;
 				}
 
 				onLoad(obj);
 			}
 
-			new ObjectLoader(ThreeJSStage.loadingManager).load(url, onLoadFn);
+			FlowThreeFiles.loadScene(new ObjectLoader(manager), url, onLoadFn);
 		}
 	}
 
 	public static function make3DTextureLoader(stage : ThreeJSStage, url : String, onLoad : Dynamic -> Void, parameters : Array<Array<String>>) : Texture {
-		var loadingCache : Map<String, Dynamic> = untyped ThreeJSStage.loadingManager == null ? [] : ThreeJSStage.loadingManager.cache;
+		var manager = ThreeJSStage.getLoadingManager();
+		var loadingCache : Map<String, Dynamic> = untyped manager.cache;
+		var dds = StringTools.endsWith(url, ".dds");
+		var pvr = StringTools.endsWith(url, ".pvr");
+		var compressed = dds || pvr;
+		var cacheKey = compressed ? FlowThreeFiles.cacheKey(url, "compressed-texture") : url;
 
-		if (LOADING_CACHE_ENABLED && loadingCache.exists(url)) {
-			var texture : Texture = loadingCache[url];
+		if (LOADING_CACHE_ENABLED && loadingCache.exists(cacheKey)) {
+			var texture : Texture = loadingCache[cacheKey];
 			if (untyped texture.loaded) {
 				for (par1 in parameters) {
 					untyped texture[par1[0]] = untyped __js__("eval(par1[1])");
@@ -491,30 +497,32 @@ class RenderSupport3D {
 		} else {
 			var texture : Texture = null;
 			var loader : Dynamic =
-				if (StringTools.endsWith(url, ".dds")) {
+				if (dds) {
 					texture = new CompressedTexture();
-					untyped __js__("new THREE.DDSLoader(ThreeJSStage.loadingManager)");
-				} else if (StringTools.endsWith(url, ".pvr")) {
+					js.Syntax.code("new THREE.DDSLoader({0})", manager);
+				} else if (pvr) {
 					texture = new CompressedTexture();
-					untyped __js__("new THREE.PVRLoader(ThreeJSStage.loadingManager)");
+					js.Syntax.code("new THREE.PVRLoader({0})", manager);
 				} else {
 					texture = new Texture();
-					new TextureLoader(ThreeJSStage.loadingManager);
+					new TextureLoader(manager);
 				};
 
 			untyped texture.loaded = false;
 
-			if (LOADING_CACHE_ENABLED) {
-				loadingCache.set(url, texture);
-				untyped texture.cacheId = url;
+			// An unstarted compressed texture has no request credential mode yet.
+			if (LOADING_CACHE_ENABLED && !compressed) {
+				loadingCache.set(cacheKey, texture);
+				untyped texture.cacheId = cacheKey;
 			}
 
-			var onLoadFn = function(loadedTexture : Texture) {
+			var onLoadFn = function(key : String, loadedTexture : Texture) {
 				if (untyped !texture.cancelled) {
 					untyped loadedTexture.loaded = true;
 					if (LOADING_CACHE_ENABLED) {
-						loadingCache.set(url, loadedTexture);
-						untyped loadedTexture.cacheId = url;
+						loadingCache.set(key, loadedTexture);
+						untyped loadedTexture.cacheId = key;
+						untyped texture.cacheId = key;
 					}
 
 					for (par3 in parameters) {
@@ -533,13 +541,17 @@ class RenderSupport3D {
 					texture.dispose();
 
 					onLoad(texture);
-				} else {
-					loadingCache.remove(url);
+				} else if (loadingCache.get(key) == texture) {
+					loadingCache.remove(key);
 				}
 			}
 
 			var onLoad = function() {
-				loader.load(url, onLoadFn);
+				if (compressed) {
+					var key = FlowThreeFiles.cacheKey(url, "compressed-texture");
+					if (LOADING_CACHE_ENABLED && loadingCache.exists(key)) onLoadFn(key, loadingCache[key]);
+					else FlowThreeFiles.loadCompressed(loader, url, function(t) onLoadFn(key, t));
+				} else loader.load(url, function(t) onLoadFn(cacheKey, t));
 			};
 
 			untyped texture.load = onLoad;

@@ -1,0 +1,127 @@
+// Small, single-level DXT1 and PVRTC4 fixtures. Mark each face so the receiving
+// callback can distinguish its own response even when two clients request the same URL.
+function compressedBytes(kind, mark, faces = 1) {
+  const dds = kind === 'dds', offset = dds ? 128 : 52, block = dds ? 8 : 32;
+  const bytes = new ArrayBuffer(offset + faces * block);
+  const h = new Uint32Array(bytes, 0, offset / 4);
+  if (dds) {
+    h[0] = 0x20534444; h[1] = 124; h[2] = 0x81007; h[3] = h[4] = 4;
+    h[19] = 32; h[20] = 4; h[21] = 0x31545844; h[27] = 0x1000; h[28] = faces === 6 ? 0xfe00 : 0;
+  } else {
+    h[0] = 0x03525650; h[2] = 2; h[6] = h[7] = 8; h[8] = h[9] = h[11] = 1; h[10] = faces;
+  }
+  for (let face = 0; face < faces; face++) new Uint8Array(bytes)[offset + face * block] = mark + face;
+  return bytes;
+}
+
+async function checkFlowAssets(f) {
+  const pageObj = (url, mtl, done) => new THREE.MTLLoader().load(mtl, materials => {
+    materials.preload(); new THREE.OBJLoader().setMaterials(materials).load(url, done);
+  });
+  const objText = name => `o ${name}\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl paint\nf 1 2 3\n`;
+  const mtlText = 'newmtl paint\nKd 0.5 0.5 0.5\n';
+  const mark = owner => owner === 'flow' ? 17 : 42;
+  f.useClassicObj(true);
+  for (const kind of ['dds', 'pvr', 'obj']) for (const first of ['flow', 'page']) for (const overlap of [false, true]) {
+    const url = `models/${first}-${overlap}.${kind}`, mtl = url + '.mtl';
+    const second = first === 'flow' ? 'page' : 'flow';
+    const results = [];
+    function start(owner) {
+      const count = calls.length;
+      if (kind === 'obj') {
+        const done = obj => results.push([obj.children[0].name, obj.children[0].material.color.r]);
+        if (owner === 'flow') f.object(null, url, mtl, done);
+        else pageObj(url, mtl, done);
+      } else {
+        const done = tex => results.push(tex.mipmaps[0].data[0]);
+        if (owner === 'flow') f.loadTexture(f.makeTexture(null, url, done, []));
+        else new (kind === 'dds' ? THREE.DDSLoader : THREE.PVRLoader)().load(url, done);
+      }
+      check(calls.length, count + 1);
+      const xhr = calls.at(-1);
+      check(xhr.withCredentials, owner === 'flow');
+      return xhr;
+    }
+    function startMesh(xhr, owner) {
+      const count = calls.length;
+      deliver(xhr, `newmtl paint\nKd ${owner === 'flow' ? 1 : 0} 0 0\n`); check(calls.length, count + 1);
+      const mesh = calls.at(-1); check(mesh.withCredentials, owner === 'flow');
+      return mesh;
+    }
+    function finish(xhr, owner) {
+      if (kind === 'obj') deliver(startMesh(xhr, owner), objText(owner));
+      else deliver(xhr, compressedBytes(kind, mark(owner)));
+    }
+    const a = start(first);
+    if (!overlap) finish(a, first);
+    const b = start(second);
+    if (overlap && kind === 'obj') {
+      const firstMesh = startMesh(a, first), secondMesh = startMesh(b, second);
+      deliver(firstMesh, objText(first)); deliver(secondMesh, objText(second));
+    } else {
+      if (overlap) finish(a, first);
+      finish(b, second);
+    }
+    const expected = [first, second].map(owner => kind === 'obj' ? [owner, owner === 'flow' ? 1 : 0] : mark(owner));
+    check(JSON.stringify(results), JSON.stringify(expected));
+    const count = calls.length;
+    let cached;
+    const done = value => { cached = kind === 'obj' ? value.children[0].name : value.mipmaps[0].data[0]; };
+    if (kind === 'obj') f.object(null, url, mtl, done); else f.loadTexture(f.makeTexture(null, url, done, []));
+    check(calls.length, count); check(cached, kind === 'obj' ? 'flow' : mark('flow'));
+    f.enable(false);
+    if (kind === 'obj') f.object(null, url, mtl, noop); else f.loadTexture(f.makeTexture(null, url, noop, []));
+    check(calls.length, count + 1); check(calls.at(-1).withCredentials, false);
+    if (kind === 'obj') { deliver(calls.at(-1), mtlText); deliver(calls.at(-1), objText('anonymous')); }
+    else deliver(calls.at(-1), compressedBytes(kind, 9));
+    f.enable(true);
+  }
+
+  // The credential setting can change between construction and explicit texture loading.
+  for (const kind of ['dds', 'pvr']) {
+    const faceValues = [];
+    const tex = f.makeTexture(null, 'models/six.' + kind, result => {
+      for (const face of result.image) faceValues.push(face.mipmaps[0].data[0]);
+    }, []);
+    f.enable(false); f.loadTexture(tex); check(calls.at(-1).withCredentials, false);
+    deliver(calls.at(-1), compressedBytes(kind, 5, 6));
+    check(JSON.stringify(faceValues), '[5,6,7,8,9,10]');
+    f.enable(true);
+    const count = calls.length;
+    f.loadTexture(f.makeTexture(null, 'models/six.' + kind, noop, []));
+    check(calls.length, count + 1); check(calls.at(-1).withCredentials, true);
+    deliver(calls.at(-1), compressedBytes(kind, 22, 6));
+
+    const shared = 'models/same-mode.' + kind;
+    const completed = [];
+    const load = id => f.loadTexture(f.makeTexture(null, shared, () => completed.push(id), []));
+    const before = calls.length;
+    const cancelFirst = load(1); load(2); cancelFirst();
+    check(calls.length, before + 1);
+    deliver(calls.at(-1), compressedBytes(kind, 7));
+    check(JSON.stringify(completed), '[2]');
+    load(3); check(calls.length, before + 1); check(JSON.stringify(completed), '[2,3]');
+  }
+  // A material and mesh received in different modes cannot be cached as a single-mode model.
+  let loaded = 0;
+  const mixed = () => f.object(null, 'mixed.obj', 'mixed.mtl', () => loaded++);
+  mixed(); const material = calls.at(-1);
+  f.enable(false); deliver(material, mtlText); check(calls.at(-1).withCredentials, false);
+  deliver(calls.at(-1), objText('mixed')); check(loaded, 1);
+  f.enable(true); mixed();
+  // Raw MTL bytes may be reused asynchronously from the matching Flow cache.
+  await new Promise(resolve => setTimeout(resolve, 10));
+  check(loaded, 1); check(calls.at(-1).url, 'mixed.obj'); check(calls.at(-1).withCredentials, true);
+  deliver(calls.at(-1), objText('consistent')); check(loaded, 2);
+  f.useClassicObj(false);
+
+  // Ordinary textures and the six cube faces use image elements, not the FileLoader transport.
+  const url = URL.createObjectURL(new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'], {type:'image/svg+xml'}));
+  try {
+    const count = calls.length;
+    const image = await new Promise(done => f.loadTexture(f.makeTexture(null, url, done, [])));
+    check(image.image.width, 1); check(image.image.crossOrigin, 'anonymous');
+    const cube = await new Promise(done => f.cube(null, url, url, url, url, url, url, done, []));
+    check(cube.image.length, 6); check(cube.image[5].width, 1); check(calls.length, count);
+  } finally { URL.revokeObjectURL(url); }
+}

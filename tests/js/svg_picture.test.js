@@ -24,24 +24,196 @@ before(async () => {
 });
 after(async () => { if (browser) await browser.close(); });
 
-async function openPicture(t, url, scale = 1) {
+async function openPicture(t, url, scale = 1, body, contentType = 'image/svg+xml', requests = [], options = {}) {
 	const context = await browser.newContext({ deviceScaleFactor: scale, serviceWorkers: 'block' });
 	t.after(() => context.close());
-	await context.route('**/*', route => {
+	if (options.cookies) await context.addCookies(options.cookies);
+	const asset = url && new URL(url);
+	if (asset) asset.hash = '';
+	await context.route('**/*', async route => {
 		const request = new URL(route.request().url());
 		if (request.origin === pageOrigin && request.pathname === '/index.html') {
-			return route.fulfill({ contentType: 'text/html', body: html });
+			const headers = options.csp ? {'content-security-policy': options.csp} : {};
+			return route.fulfill({ contentType: 'text/html', body: html, headers });
 		}
-		if (request.href === url) {
-			return route.fulfill({ contentType: 'image/svg+xml', headers: { 'access-control-allow-origin': pageOrigin }, body: pictures[request.pathname] });
+		if (asset && request.href === asset.href) {
+			requests.push(route.request().resourceType());
+			const headers = options.cors === false ? {} : options.cors === 'anonymous'
+				? {'access-control-allow-origin': '*'}
+				: {'access-control-allow-origin': pageOrigin, 'access-control-allow-credentials': 'true'};
+			const responseBody = typeof body === 'function' ? await body(route.request()) : body ?? pictures[request.pathname];
+			return route.fulfill({ contentType, headers, body: responseBody });
 		}
 		return route.abort();
 	});
 	const page = await context.newPage();
-	const params = new URLSearchParams({ renderer: 'html', accessenabled: '1', picture: url });
+	const params = new URLSearchParams({ renderer: 'html', accessenabled: '1', picture: url, ...options.params });
 	await page.goto(`${pageOrigin}/index.html?${params}`);
-	await page.waitForFunction(() => document.title === 'Picture loaded' || document.title === 'SVG picture test passed');
+	await page.waitForFunction(() => document.title === 'Picture loaded' || document.title === 'SVG picture test passed' || document.title.startsWith('Preload'));
 	return page;
+}
+
+const atlas = extra => `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="4">
+<view id="right.view" viewBox="4 0 4 4" preserveAspectRatio="none"/>
+<rect width="4" height="4" fill="blue"/><rect x="4" width="4" height="4" fill="red"/>${extra}</svg>`;
+const repair = `<image x="6" width="1" height="1" href="data:img/png;base64,${redPng}"/>`;
+const foreign = '<foreignObject width="1" height="1"/>';
+const inlineAtlas = 'data:image/svg+xml;base64,' + Buffer.from(atlas(repair)).toString('base64') + '#right.view';
+
+// Exercise the canvas texture with the same normal response bytes as the HTML widget.
+// The stage's public snapshot API is checked separately below.
+async function canvasPixel(page, url, originalSource = false) {
+	return page.evaluate(async ({url, originalSource}) => {
+		RenderSupport.RendererType = 'canvas';
+		const sprite = RenderSupport.makePicture(url, false, () => {}, () => {}, false, '', []);
+		new PIXI.Container().addChild(sprite);
+		const image = await new Promise((resolve, reject) => {
+			const deadline = performance.now() + 3000;
+			function ready() {
+				const source = sprite.texture.baseTexture.source;
+				if (sprite.texture !== PIXI.Texture.EMPTY && (source?.naturalWidth || source instanceof HTMLCanvasElement)) resolve(source);
+				else if (sprite.failed || performance.now() >= deadline) reject(Error('canvas picture did not decode'));
+				else requestAnimationFrame(ready);
+			}
+			ready();
+		});
+		if (originalSource && image.src !== url) throw Error('Expected the original canvas image URL: ' + image.src);
+		const ctx = document.createElement('canvas').getContext('2d');
+		ctx.drawImage(image, 0, 0);
+		return [image.naturalWidth || image.width, image.naturalHeight || image.height, ...ctx.getImageData(0, 0, 1, 1).data];
+	}, {url, originalSource});
+}
+for (const [source, extra, contentType, origin = pageOrigin] of [
+	['/atlas.SvG?kind=repair#right.view', repair, 'image/svg+xml'],
+	['/atlas.SvG?kind=converted#right.view', foreign, 'image/svg+xml'],
+	['/file.php?file=atlas.svg', foreign, 'image/svg+xml'],
+	['/file.php?file=atlas.svg&v=1#right.view', foreign, 'image/svg+xml'],
+	['/file.php?file=atlas.svg#right.view', foreign, 'image/svg+xml', imageOrigin],
+	['/file.php?asset=atlas%2ESvG&v=2#svgView(viewBox(4,0,4,4);preserveAspectRatio(none))', foreign, 'image/svg+xml'],
+	['/file.php?format=svg#right.view', repair, 'application/xml'],
+	['/file.php?format=svg#right.view', '', 'application/xml', imageOrigin],
+	['/file.php?id=42#right.view', foreign, 'image/svg+xml'],
+	[inlineAtlas, repair, 'image/svg+xml', ''],
+]) {
+	test(`display and snapshot retain the SVG view: ${source === inlineAtlas ? 'inline atlas' : origin + source}`, async t => {
+		const requests = [];
+		const page = await openPicture(t, origin + source, 1, atlas(extra), contentType, requests);
+		if (contentType === 'application/xml') assert.deepEqual(requests, ['xhr']);
+		const pixels = await page.evaluate(async () => {
+			function read(image) {
+				const ctx = document.createElement('canvas').getContext('2d');
+				ctx.drawImage(image, 0, 0);
+				return [image.naturalWidth, image.naturalHeight, ...ctx.getImageData(0, 0, 8, 4).data];
+			}
+			const displayed = read(document.querySelector('img.nativeWidget'));
+			const snapshot = new Image();
+			snapshot.src = await new Promise(done => RenderSupport.getClipSnapshot(RenderSupport.mainRenderClip(), done));
+			await snapshot.decode();
+			return [displayed, read(snapshot)];
+		});
+		const selected = new URL(origin + source).hash !== '';
+		const red = [255, 0, 0, 255], blue = [0, 0, 255, 255];
+		const expected = [8, 4, ...Array.from({length: 32}, (_, pixel) => selected || pixel % 8 >= 4 ? red : blue).flat()];
+		for (const image of pixels) assert.deepEqual(image, expected);
+		assert.deepEqual(await canvasPixel(page, origin + source), [8, 4, ...(selected ? red : blue)]);
+	});
+}
+
+for (const [source, inspect] of [['/photo.png?label=other.SvG', false], ['/file.php?file=photo.png', false], ['/file.php?file=atlas.svg', true]]) {
+	test(`bitmap response stays an ordinary image: ${source}`, async t => {
+		const requests = [];
+		const url = pageOrigin + source;
+		const page = await openPicture(t, url, 1, Buffer.from(redPng, 'base64'), 'image/png', requests);
+		assert.equal(requests.includes('xhr'), inspect);
+		assert.deepEqual(await page.locator('img.nativeWidget').evaluate(img => {
+			const ctx = document.createElement('canvas').getContext('2d');
+			ctx.drawImage(img, 0, 0);
+			return [img.src, img.naturalWidth, img.naturalHeight, ...ctx.getImageData(0, 0, 1, 1).data];
+		}), [url, 1, 1, 255, 0, 0, 255]);
+		const before = requests.length;
+		assert.deepEqual(await canvasPixel(page, url, true), [1, 1, 255, 0, 0, 255]);
+		assert.equal(requests.slice(before).filter(type => type === 'xhr').length, inspect ? 1 : 0);
+	});
+}
+
+for (const origin of [pageOrigin, imageOrigin]) {
+	test(`unattached PNG preload stores its dimensions: ${origin}`, async t => {
+		const requests = [];
+		const page = await openPicture(t, origin + '/file.php?id=42', 1, Buffer.from(redPng, 'base64'), 'image/png', requests,
+			{params:{preload:'1',credentials:'on'},cors:false,csp:`img-src 'self' ${imageOrigin}; connect-src 'self' data:`});
+		assert.equal(await page.title(), 'Preloaded 1x1');
+		assert.deepEqual(requests, ['image']);
+	});
+}
+test('unattached XML SVG preload completes after inspection', async t => {
+	const requests = [];
+	const page = await openPicture(t, pageOrigin + '/file.php?format=svg#right.view', 1, atlas(''), 'application/xml', requests, {params:{preload:'1'}});
+	assert.equal(await page.title(), 'Preloaded 8x4');
+	assert.deepEqual(requests, ['xhr']);
+});
+
+for (const credentials of ['off', 'on']) for (const source of ['/file.php?id=42', '/file.php?file=atlas.svg', '/download?file=atlas.svg']) {
+	test(`img-src allows the original bitmap, credentials ${credentials}: ${source}`, async t => {
+		const url = imageOrigin + source;
+		const requests = [];
+		const page = await openPicture(t, url, 1, Buffer.from(redPng, 'base64'), 'image/png', requests, {
+			params:{credentials},csp:`img-src 'self' ${imageOrigin}; connect-src 'self' data: ${imageOrigin}`
+		});
+		assert.deepEqual(await canvasPixel(page, url, true), [1, 1, 255, 0, 0, 255]);
+		if (source.includes('id=')) assert.ok(!requests.includes('xhr'));
+	});
+}
+
+test('HTML can display an allowed source without permission to inspect its bytes', async t => {
+	const url = imageOrigin + '/file.php?file=atlas.svg';
+	const page = await openPicture(t, url, 1, Buffer.from(redPng, 'base64'), 'image/png', [], {
+		params:{credentials:'on'},cors:false,csp:`img-src ${imageOrigin}; connect-src 'self' data:`
+	});
+	assert.deepEqual(await page.locator('img.nativeWidget').evaluate(img => [img.src, img.naturalWidth, img.naturalHeight]), [url, 1, 1]);
+});
+
+test('anonymous canvas image still loads when credentialed inspection is refused', async t => {
+	const url = imageOrigin + '/download?file=atlas.svg';
+	const page = await openPicture(t, url, 1, Buffer.from(redPng, 'base64'), 'image/png', [], {
+		params:{credentials:'on'},cors:'anonymous',csp:`img-src ${imageOrigin}; connect-src 'self' data: ${imageOrigin}`
+	});
+	assert.deepEqual(await canvasPixel(page, url, true), [1, 1, 255, 0, 0, 255]);
+});
+
+for (const enabled of [true, false]) {
+	test(`Flow owns Pixi's fragment-triggered SVG request, credentials ${enabled}`, async t => {
+		// Different origins on the same site: an ordinary palette cookie distinguishes the
+		// two XHR modes without depending on third-party cookie settings or a live server.
+		const origin = pageOrigin + ':8443', url = origin + '/image?id=7';
+		const reads = [];
+		const body = async request => {
+			const red = (await request.headerValue('cookie')) === 'palette=red';
+			if (request.resourceType() === 'xhr') reads.push(red);
+			return `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="4"><view id="sample.svg" viewBox="4 0 4 4" preserveAspectRatio="none"/><rect width="8" height="4" fill="blue"/><rect x="4" width="4" height="4" fill="${red ? 'red' : 'blue'}"/></svg>`;
+		};
+		const page = await openPicture(t, url + '#sample.svg', 1, body, 'image/svg+xml', [], {
+			params: {credentials: enabled ? 'on' : 'off'}, cookies: [{name:'palette', value:'red', url:origin+'/', sameSite:'Lax'}]
+		});
+		assert.deepEqual(reads, []); // HTML used a normal image.
+		const canvasPage = new URL(page.url());
+		canvasPage.searchParams.set('renderer', 'canvas');
+		canvasPage.searchParams.set('picture_fixture', 'ready');
+		await page.goto(canvasPage.href);
+		await page.waitForFunction(() => document.title === 'Picture fixture ready');
+		const blue = [8, 4, 0, 0, 255, 255];
+		assert.deepEqual(await canvasPixel(page, url + '#sample.svg'), enabled ? [8, 4, 255, 0, 0, 255] : blue);
+		for (const suffix of ['', '#east.view', '#photo.png?label=sample.svg']) {
+			assert.deepEqual(await canvasPixel(page, url + suffix, true), blue);
+		}
+		assert.deepEqual(reads, [enabled]);
+		await page.evaluate(url => new Promise((resolve, reject) => {
+			const texture = PIXI.Texture.fromImage(url, true);
+			const timeout = setTimeout(() => reject(Error('page texture did not load')), 3000);
+			texture.baseTexture.once('loaded', () => { clearTimeout(timeout); resolve(); });
+			texture.baseTexture.once('error', () => { clearTimeout(timeout); reject(Error('page texture failed')); });
+		}), url + '#page.svg');
+		assert.deepEqual(reads, [enabled, false]); // A separate page-created Pixi texture retains its default.
+	});
 }
 
 for (const scale of [1, 2]) {

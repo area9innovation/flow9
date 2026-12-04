@@ -934,6 +934,7 @@ class RenderSupport {
 							}
 						} catch (e : Dynamic) {}
 					};
+					FlowXhr.applyCredentials(xhr);
 					xhr.send();
 				}
 			}
@@ -3846,6 +3847,7 @@ class RenderSupport {
 		};
 
 		svgXhr.open('GET', url, true);
+		FlowXhr.applyCredentials(svgXhr);
 		svgXhr.send();
 	}
 

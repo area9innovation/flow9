@@ -5,6 +5,7 @@ import pixi.core.math.shapes.Rectangle;
 import pixi.core.sprites.Sprite;
 import pixi.core.textures.Texture;
 import pixi.core.textures.BaseTexture;
+import pixi.core.utils.Utils;
 
 import StringTools;
 import js.html.Uint8Array;
@@ -80,7 +81,7 @@ class FlowSprite extends Sprite {
 		if (this.isHTMLRenderer()) {
 			// Some SVGs embed raster images with the old data:img MIME prefix.
 			// Check those before handing the image to Chrome's image decoder.
-			forceSvg = Platform.isChrome && url.indexOf(".svg") > 0;
+			forceSvg = Platform.isChrome && shouldInspectSvg(url);
 			this.initNativeWidget("img");
 		} else {
 			once("removed", onSpriteRemoved);
@@ -138,24 +139,78 @@ class FlowSprite extends Sprite {
 		return false;
 	}
 
-	private function onSpriteAdded() : Void {
-		if (!loaded) {
-			if (url.indexOf(".svg") > 0) {
-				var svgXhr = new js.html.XMLHttpRequest();
-				if (!Platform.isIE && !Platform.isEdge)
-					svgXhr.overrideMimeType('image/svg+xml');
+	private static function bitmapFormat(type : String) : Bool {
+		return type != null && ~/^(apng|avif|bmp|gif|ico|jfif|jpe?g|jxl|png|tiff?|webp)$/i.match(type);
+	}
 
-				svgXhr.onload = function () {
-					url = "data:image/svg+xml;utf8," + untyped encodeURIComponent(svgXhr.response);
-					loadTexture();
-				};
+	// Pixi checks the whole URL, including its fragment, when selecting its SVG dimension
+	// loader. Data URIs that Pixi can decompose are decoded inline instead of using XHR.
+	private static inline function pixiUsesSvgXhr(source : String) : Bool {
+		return untyped Utils.getUrlFileExtension(source) == "svg" && Utils.decomposeDataUri(source) == null;
+	}
 
-				svgXhr.open('GET', url, true);
-				svgXhr.send();
-			} else {
-				loadTexture();
-			}
+	private static function shouldInspectSvg(source : String) : Bool {
+		// Pixi handles bare inline data itself. Separate a view (or the legacy
+		// #picture.svg marker) from the payload before Pixi tries to decode it.
+		if (~/^\s*data:/i.match(source)) {
+			return source.indexOf("#") >= 0 && ~/^\s*data:image\/svg\+xml[;,]/i.match(source);
 		}
+		var query = source.indexOf("?");
+		var hash = source.indexOf("#");
+		if (query >= 0 && (hash < 0 || query < hash)) {
+			// A script extension says nothing about the image. Honor an explicit SVG
+			// filename or format, but leave ordinary ID-only picture URLs to the browser.
+			var anchor = Browser.document.createAnchorElement();
+			anchor.href = source;
+			var pathType : String = untyped Utils.getUrlFileExtension(anchor.pathname);
+			if (pathType == "svg") return true;
+			if (bitmapFormat(pathType)) return false;
+			var bitmapHint = false;
+			for (param in anchor.search.substr(1).split("&")) {
+				var value = param.substr(param.indexOf("=") + 1);
+				value = try untyped decodeURIComponent(value) catch (e : Dynamic) value;
+				var type : String = untyped Utils.getUrlFileExtension(value);
+				if (type == null) type = value.toLowerCase();
+				if (StringTools.startsWith(type, "image/")) type = type.substr(6);
+				if (type == "svg" || type == "svg+xml") return true;
+				if (bitmapFormat(type)) bitmapHint = true;
+			}
+			if (bitmapHint || hash < 0 || hash == source.length - 1) return false;
+			// A requested SVG view can require preprocessing for snapshots. Don't start
+			// a cross-origin read based only on an ambiguous named fragment.
+			return StringTools.startsWith(source.substr(hash + 1), "svgView(") || Util.determineCrossOrigin(source) == "";
+		}
+		return untyped Utils.getUrlFileExtension(source) == "svg";
+	}
+
+	private static function imageMime(xhr : js.html.XMLHttpRequest) : String {
+		var type = xhr.getResponseHeader("Content-Type");
+		return type == null ? "" : StringTools.trim(type.split(";")[0]).toLowerCase();
+	}
+
+	private static function isSvgResponse(xhr : js.html.XMLHttpRequest) : Bool {
+		var mime = imageMime(xhr);
+		if (mime == "image/svg+xml") return true;
+		if (StringTools.startsWith(mime, "image/")) return false;
+		// Some endpoints return generic XML or text. Only accept an SVG document root.
+		var text = xhr.responseText;
+		if (!~/^\s*</.match(text)) return false;
+		var root = new js.html.DOMParser().parseFromString(text, IMAGE_SVG_XML).documentElement;
+		return root != null && root.localName == "svg" && root.namespaceURI == "http://www.w3.org/2000/svg";
+	}
+
+	private function svgDataUrl(text : String) : String {
+		if (text.indexOf("data:img/") >= 0) {
+			text = ~/(\s(?:xlink:)?href\s*=\s*["'])data:img\//gi.replace(text, "$1data:image/");
+		}
+		var hash = url.indexOf("#");
+		// Keep the view selector, without letting Pixi read a dot in it as a new file extension.
+		var fragment = hash < 0 ? "" : StringTools.replace(url.substr(hash), ".", "%2E");
+		return "data:image/svg+xml;utf8," + untyped encodeURIComponent(text) + fragment;
+	}
+
+	private function onSpriteAdded() : Void {
+		if (!loaded) loadTexture();
 	}
 
 	private function onSpriteRemoved() : Void {
@@ -313,7 +368,48 @@ class FlowSprite extends Sprite {
 
 	private function loadTexture() : Void {
 		retries++;
-		texture = Texture.fromImage(url, Util.determineCrossOrigin(url) != '');
+		if (svgImageUrl == null && (pixiUsesSvgXhr(url) || shouldInspectSvg(url))) {
+			var xhr = new js.html.XMLHttpRequest();
+			xhr.open("GET", url, true);
+			if (!Platform.isIE && !Platform.isEdge) xhr.overrideMimeType("image/svg+xml");
+			xhr.onload = function() {
+				if (xhr.status != 0 && (xhr.status < 200 || xhr.status >= 300)) {
+					if (untyped Utils.getUrlFileExtension(url) == "svg") onError();
+					else loadOriginalTexture();
+				} else if (isSvgResponse(xhr)) {
+					svgImageUrl = svgDataUrl(xhr.responseText);
+					setTextureSource(svgImageUrl);
+				} else {
+					loadOriginalTexture();
+				}
+			};
+			xhr.onerror = function() loadOriginalTexture();
+			FlowXhr.applyCredentials(xhr);
+			xhr.send();
+		} else {
+			setTextureSource(imageSource());
+		}
+	}
+
+	private function setTextureSource(source : String) : Void {
+		setPictureTexture(Texture.fromImage(source, Util.determineCrossOrigin(source) != ''));
+	}
+
+	private function loadOriginalTexture() : Void {
+		if (untyped Utils.getUrlFileExtension(url) != "svg") {
+			setTextureSource(url);
+			return;
+		}
+		// An unreadable response or a misleading SVG filename can still be an image.
+		// Give Pixi an image element instead of asking it to inspect the URL again.
+		var image = Browser.document.createImageElement();
+		if (Util.determineCrossOrigin(url) != "") image.crossOrigin = "anonymous";
+		setPictureTexture(new Texture(new BaseTexture(image)));
+		image.src = url;
+	}
+
+	private function setPictureTexture(value : Texture) : Void {
+		texture = value;
 		pushTextureToCache(texture);
 
 		if (texture.baseTexture == null || texture.baseTexture == untyped __js__("undefined")) {
@@ -362,10 +458,12 @@ class FlowSprite extends Sprite {
 		_bounds.maxY = localBounds.maxX * worldTransform.b + localBounds.maxY * worldTransform.d + worldTransform.ty;
 	}
 
+	private inline function isCurrentWidget(widget : Dynamic) : Bool {
+		return widget != null && widget == nativeWidget && !disposed && !(untyped this._destroyed) && !(untyped this.destroyed);
+	}
+
 	private function forceImageElement(?tagName : String = "img") : Void {
-		if (untyped this.destroyed || parent == null || nativeWidget == null || disposed) {
-			return;
-		}
+		if (!isCurrentWidget(nativeWidget)) return;
 
 		forceSvg = false;
 		// Keep attributes, styles and access listeners installed during the XHR.
@@ -395,27 +493,29 @@ class FlowSprite extends Sprite {
 
 		// SVG specific download. Does not use cache strategy
 		if (forceSvg) {
+			var widget = nativeWidget;
 			var svgXhr = new js.html.XMLHttpRequest();
 			if (!Platform.isIE && !Platform.isEdge)
 				svgXhr.overrideMimeType('image/svg+xml');
 
 			svgXhr.onload = function () {
-				if (untyped this.destroyed || parent == null || nativeWidget == null || disposed) {
-					return;
-				}
+				// Preloads intentionally have no parent. Only ignore a stale widget or a disposed clip.
+				if (!isCurrentWidget(widget)) return;
 
 				try {
-					var isContentTypeSvg = svgXhr.getResponseHeader("content-type").indexOf("svg") > 0;
-					if (isContentTypeSvg && svgXhr.responseText.indexOf("data:img/") >= 0) {
-						// Repair legacy href/xlink:href values; the result is still image data.
-						var svg = ~/(\s(?:xlink:)?href\s*=\s*["'])data:img\//gi.replace(svgXhr.responseText, "$1data:image/");
-						svgImageUrl = "data:image/svg+xml;utf8," + untyped encodeURIComponent(svg);
-					} else if (isContentTypeSvg && svgXhr.response.indexOf('foreignObject') > 0) {
-						var warnMessage = 'Warning! SVG (' + url + ') has a <foreignObject> inside, which could effect file size and ability to take a screenshot';
-						untyped console.warn(warnMessage);
-						errorFn(warnMessage);
-						// SVG with foreignObject taints canvas, so we have to trick it
-						svgImageUrl = "data:image/svg+xml;utf8," + untyped encodeURIComponent(svgXhr.response);
+					if (isSvgResponse(svgXhr)) {
+						var svg = svgXhr.responseText;
+						if (svg.indexOf("data:img/") >= 0) {
+							svgImageUrl = svgDataUrl(svg);
+						} else if (svg.indexOf("foreignObject") >= 0) {
+							var warnMessage = 'Warning! SVG (' + url + ') has a <foreignObject> inside, which could effect file size and ability to take a screenshot';
+							untyped console.warn(warnMessage);
+							errorFn(warnMessage);
+							svgImageUrl = svgDataUrl(svg);
+						} else if (imageMime(svgXhr) != "image/svg+xml") {
+							// An <img> cannot reliably decode generic XML. Use the SVG root we verified.
+							svgImageUrl = svgDataUrl(svg);
+						}
 					}
 				} catch (e : Dynamic) {
 					// Fall back to the original image source.
@@ -423,7 +523,7 @@ class FlowSprite extends Sprite {
 				forceImageElement();
 			};
 			svgXhr.onerror = function() {
-				forceImageElement();
+				if (isCurrentWidget(widget)) forceImageElement();
 			};
 
 			svgXhr.open('GET', url, true);
@@ -431,6 +531,7 @@ class FlowSprite extends Sprite {
 				svgXhr.setRequestHeader(header[0], header[1]);
 			}
 
+			FlowXhr.applyCredentials(svgXhr);
 			svgXhr.send();
 		} else {
 			loadImageSource();
