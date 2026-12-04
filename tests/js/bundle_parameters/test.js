@@ -52,3 +52,19 @@ test('page and script paths never supply fields; a host can pass a URL or raw qu
 	assert.equal(load('?name', new URLSearchParams('name=embedded')).scriptName, '');
 	assert.equal(load('', 'name=guide?part&extra=one').scriptName, 'guide?part');
 });
+
+test('query names decode exactly once across serialized and structured sources', () => {
+	const app = load('');
+	app.predefinedBundleParams.push(['ui:theme', 'default']);
+	const pairs = [['ui:theme', 'dark'], ['café+名', 'plus'], ['café 名', 'space'],
+		['ui%3Atheme', 'literal'], ['part=a&b', 'delimiters']];
+	const params = new URLSearchParams(pairs);
+	const url = new URL('https://example.invalid/book?' + params);
+	for (const source of [params, url, url.href, '?' + params]) {
+		for (const [key, value] of pairs) assert.equal(app.getUrlParameter(key, source), value);
+	}
+	params.set('ui:theme', '');
+	assert.equal(app.getUrlParameter('ui:theme', url.origin, params), '');
+	assert.equal(app.getUrlParameter('ui:theme', '?ui%3Atheme=A%2BB+C=D&ui:theme=second'), 'A%2BB+C=D');
+	assert.equal(app.getUrlParameter('bad%2G+key', '?bad%2G+key=present'), 'present');
+});

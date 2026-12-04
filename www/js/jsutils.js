@@ -28,7 +28,16 @@ function getUrlParameter(name, url, fallbackUrl) {
 		return question < 0 ? "" : text.substring(question + 1);
 	}
 
-	// Keep bootstrap values raw. The first explicit field wins, even if it is empty.
+	function decodeName(key) {
+		try {
+			return decodeURIComponent(key.replace(/\+/g, " "));
+		} catch (e) {
+			// Match the Flow reader's treatment of malformed escapes in a component.
+			return key;
+		}
+	}
+
+	// Compare decoded names, but keep the first explicit value raw, even if it is empty.
 	var sources = [url || window.location.href, fallbackUrl];
 	for (var i = 0; i < sources.length; i++) {
 		var source = sources[i];
@@ -38,8 +47,10 @@ function getUrlParameter(name, url, fallbackUrl) {
 		var fields = query.split("&");
 		for (var j = 0; j < fields.length; j++) {
 			var field = fields[j];
-			if (field === name) return "";
-			if (field.indexOf(name + "=") === 0) return field.substring(name.length + 1);
+			if (!field) continue;
+			var equals = field.indexOf("=");
+			var key = equals < 0 ? field : field.substring(0, equals);
+			if (decodeName(key) === name) return equals < 0 ? "" : field.substring(equals + 1);
 		}
 	}
 
