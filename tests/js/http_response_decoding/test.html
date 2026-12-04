@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Flow HTTP response decoding</title>
+<pre id="result">Running…</pre>
+<script src="client.js"></script>
+<script>
+async function run() {
+  // A MIME parameter with a colon also exercises the public header-pair callback.
+  const type = 'text/plain;charset=windows-1252;note="a:b"';
+  async function read(bytes, mode, timeout = 0) {
+    const url = URL.createObjectURL(new Blob([Uint8Array.from(bytes)], {type}));
+    try {
+      return await new Promise((resolve, reject) => httpFixture.readTextFixture(url, mode, timeout, (status, text, header) => {
+        if (status === 200 && header === type) resolve(text);
+        else reject(Error(`Unexpected status or content-type: ${status}, ${header}`));
+      }));
+    } finally { URL.revokeObjectURL(url); }
+  }
+  function equal(actual, expected) {
+    if (actual !== expected) throw Error(`Expected ${JSON.stringify(expected)}, received ${JSON.stringify(actual)}`);
+  }
+  const bytes = new TextEncoder().encode('é😀');
+  equal(await read(bytes, 'auto'), new TextDecoder('windows-1252').decode(bytes));
+  window.urlParameters = '?use_wtf8=1';
+  equal(await read(bytes, 'utf8'), 'é😀');
+  httpFixture.setTextFixtureDefault('utf8');
+  equal(await read(bytes, 'auto'), 'é😀');
+  equal(await read([0xed, 0xa0, 0x80, 0xe2, 0x82, 65, ...bytes], 'wtf8'), '\ud800\ufffdAé😀');
+  equal(await read([0xc3, 0xa9], 'byte', 10), 'Ã©');
+}
+run().then(() => result.textContent = 'PASS', error => result.textContent = 'FAIL: ' + error);
+</script>

@@ -123,8 +123,6 @@ class HttpCustom extends haxe.Http {
 		if (responseEncoding == "auto") {
 			var wtf8Flag = Util.getParameter("use_wtf8");
 			if (wtf8Flag != null && wtf8Flag != "0") responseEncoding = "wtf8";
-		} else if (responseEncoding == "utf8") {
-			responseEncoding = "auto";
 		} else if (this.arrayBufferEncodings.indexOf(responseEncoding) == -1 && this.defaultEncodings.indexOf(responseEncoding) == -1) {
 			responseEncoding = "auto";
 		}
@@ -229,6 +227,7 @@ class HttpCustom extends haxe.Http {
 				uri = null;
 			} else
 				r.open("GET",url,async);
+			if (responseEncoding == "utf8") r.overrideMimeType("text/plain;charset=UTF-8");
 		} catch( e : Dynamic ) {
 			me.trackEnd(true);
 			me.req = null;
