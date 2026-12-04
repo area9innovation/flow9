@@ -54,6 +54,10 @@ function openBadgeDB() {
 	});
 }
 
+function normalizeBadgeCount(value) {
+	return Number.isFinite(value) ? Math.max(0, Math.min(0x7fffffff, Math.floor(value))) : 0;
+}
+
 function getBadgeCount() {
 	return openBadgeDB().then(function(db) {
 		return new Promise(function(resolve, reject) {
@@ -62,8 +66,7 @@ function getBadgeCount() {
 			var request = store.get('count');
 
 			request.onsuccess = function() {
-				var value = request.result;
-				resolve(Number.isFinite(value) ? Math.max(0, Math.min(0x7fffffff, Math.floor(value))) : 0);
+				resolve(normalizeBadgeCount(request.result));
 			};
 
 			request.onerror = function() {
@@ -75,28 +78,31 @@ function getBadgeCount() {
 	});
 }
 
-function setBadgeCount(count) {
-	var badgeCount = Math.max(0, Math.min(0x7fffffff, count));
-
+function writeBadgeCount(count, increment) {
 	return openBadgeDB().then(function(db) {
 		return new Promise(function(resolve, reject) {
 			var tx = db.transaction('badge', 'readwrite');
 			var store = tx.objectStore('badge');
-			var request = store.put(badgeCount, 'count');
-
-			request.onsuccess = function() {
-				if (navigator.setAppBadge) {
-					navigator.setAppBadge(badgeCount).then(resolve).catch(resolve);
-				} else {
-					resolve();
-				}
-			};
-
-			request.onerror = function() {
-				reject(request.error);
-			};
+			var badgeCount = normalizeBadgeCount(count);
+			tx.onabort = function() { reject(tx.error); };
+			tx.oncomplete = function() { resolve(badgeCount); };
+			if (increment) {
+				var read = store.get('count');
+				read.onsuccess = function() {
+					badgeCount = normalizeBadgeCount(normalizeBadgeCount(read.result) + 1);
+					store.put(badgeCount, 'count');
+				};
+			} else {
+				store.put(badgeCount, 'count');
+			}
 		});
+	}).then(function(badgeCount) {
+		if (navigator.setAppBadge) return navigator.setAppBadge(badgeCount).catch(function() {});
 	});
+}
+
+function setBadgeCount(count) {
+	return writeBadgeCount(count, false);
 }
 
 function clearBadgeCount() {
@@ -108,9 +114,7 @@ function clearBadgeCount() {
 }
 
 function incrementBadgeCount() {
-	return getBadgeCount().then(function(current) {
-		return setBadgeCount(current + 1);
-	});
+	return writeBadgeCount(0, true);
 }
 
 function applyNotificationBadge(value) {

@@ -107,12 +107,18 @@ messaging.onBackgroundMessage(function(payload) {
 
   // Send message to client for internal handling
   sendMessageToClient.fn({ action: "notification", payload });
+});
 
-  // Handle badge from payload using IndexedDB
-  if (payload.data && payload.data.badge != null) {
-    return applyNotificationBadge(payload.data.badge).catch(function(err) {
+// A push event belongs to this worker once, even when Firebase delivers its
+// payload to several visible tabs. Only this receiver changes the shared badge.
+self.addEventListener('push', function(event) {
+  if (!event.data) return;
+  var payload;
+  try { payload = event.data.json(); } catch (err) { return; }
+  if (payload && payload.data && payload.data.badge != null) {
+    event.waitUntil(applyNotificationBadge(payload.data.badge).catch(function(err) {
       logMessage('Failed to apply notification badge', err);
-    });
+    }));
   }
 });
 
