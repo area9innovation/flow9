@@ -4,17 +4,18 @@ import java.util.*;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.FileNotFoundException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.net.*;
-import java.nio.charset.Charset;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileOwnerAttributeView;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.nio.file.attribute.UserPrincipal;
 import java.nio.channels.Channels;
-import java.nio.channels.FileChannel;
-import java.nio.channels.ReadableByteChannel;
-import java.lang.reflect.InvocationTargetException;
+import java.util.concurrent.TimeUnit;
 
 public class FlowFileSystem extends NativeHost {
 	public static String createDirectory(String path) {
@@ -176,109 +177,229 @@ public class FlowFileSystem extends NativeHost {
 		return Math.round(d) * 1000;
 	}
 	public static Object makeFileByBlobUrl(String url, String fileName, Func1<Object,Object> onFile, Func1<Object,String> onError) {
-		try (
-			ReadableByteChannel readableByteChannel = Channels.newChannel(new URI(url).toURL().openStream());
-			FileOutputStream fileOutputStream = new FileOutputStream(fileName);
-		) {
-			fileOutputStream.getChannel().transferFrom(readableByteChannel, 0, Long.MAX_VALUE);
-			onFile.invoke(new File(fileName));
-		} catch (MalformedURLException|URISyntaxException e) {
-			onError.invoke("Malformed url " + url + " " + e.getMessage());
-		} catch (FileNotFoundException e) {
-			onError.invoke("File not found " + fileName + " " + e.getMessage());
-		} catch (IOException e) {
-			onError.invoke("IO Exception while downloading " + url + " to " + fileName + " " + e.getMessage());
+		Path target;
+		try {
+			Path requested = Paths.get(fileName).toAbsolutePath();
+			Path tempRoot = Paths.get(System.getProperty("java.io.tmpdir")).toRealPath();
+			if (requested.getParent() == null) throw new FileConstraintException("Expected a file name");
+			Path parent = requested.getParent().toRealPath();
+			target = parent.resolve(requested.getFileName()).normalize();
+			if (!parent.equals(target.getParent())) {
+				throw new FileConstraintException("Expected a temporary destination");
+			}
+			if (!parent.equals(tempRoot) && !parent.startsWith(tempWorkspace())) {
+				String root = System.getProperty("flow.download.root");
+				if (root == null || !Paths.get(root).isAbsolute() || !parent.startsWith(Paths.get(root).toRealPath())) {
+					throw new FileConstraintException("Destination is outside the download directory");
+				}
+			}
+			download(new URI(url), target);
+		} catch (IOException | URISyntaxException | IllegalArgumentException | SecurityException e) {
+			// URL exceptions can include the full request URI, including its query string.
+			String reason = e instanceof FileConstraintException ? e.getMessage() : e.getClass().getSimpleName();
+			onError.invoke("Could not download the file: " + reason);
+			return null;
 		}
-
+		onFile.invoke(target.toFile());
 		return null;
 	}
 
-	public static File createTempFile(String name, String content) {
-		File tmpdir = new File(System.getProperty("java.io.tmpdir"));
-		File newFile = new File(tmpdir, name);
-		try {
-			newFile.createNewFile();
-		} catch (IOException e) {
-			System.out.println("IO Exception: " + e.getMessage());
+	private static URI httpOrigin(URI uri) throws IOException, URISyntaxException {
+		String scheme = uri.getScheme();
+		boolean https = "https".equalsIgnoreCase(scheme);
+		if ((!https && !"http".equalsIgnoreCase(scheme)) || uri.getHost() == null || uri.getUserInfo() != null) {
+			throw new FileConstraintException("Expected an HTTP or HTTPS origin");
 		}
-		if (content != null & content != "") {
-			try {
-				byte[] converted = (byte[])string2utf8Bytes.invoke(FlowRuntime.getNativeHost(Native.class), content);
-				try (
-					FileOutputStream fileOutputStream = new FileOutputStream(newFile);
-				) {
-					fileOutputStream.write(converted);
-				} catch (IOException e) {
-					System.out.println("IO Exception: " + e.getMessage());
-				}
-			} catch (IllegalAccessException e) {
-				System.out.println("At data string conversion: " + e.getMessage());
-			} catch (InvocationTargetException e) {
-				System.out.println("At data string conversion: " + e.getMessage());
-			}
-		}
-		return newFile;
+		int defaultPort = https ? 443 : 80;
+		int port = uri.getPort() == defaultPort ? -1 : uri.getPort();
+		return new URI(scheme, null, uri.getHost(), port, null, null, null);
 	}
 
-	private final static java.lang.reflect.Method string2utf8Bytes;
-	static {
-		java.lang.reflect.Method method = null;
-		try {
-			method = Native.class.getMethod("string2utf8Bytes", String.class);
-		} catch (ReflectiveOperationException e) {
-			System.out.println("string2utf8 method is not initialized: " + e.getMessage());
-			throw new ExceptionInInitializerError(e);
-		} finally {
-			string2utf8Bytes = method;
+	private static Set<URI> downloadOrigins(URI uri) throws IOException, URISyntaxException {
+		Set<URI> allowed = new HashSet<>();
+		String origins = System.getProperty("flow.download.origins");
+		if (origins == null) {
+			allowed.add(httpOrigin(uri));
+		} else {
+			for (String value : origins.split(",")) {
+				URI configured = new URI(value.trim());
+				URI origin = httpOrigin(configured);
+				String path = configured.getRawPath();
+				if ((!path.isEmpty() && !path.equals("/")) || configured.getRawQuery() != null || configured.getRawFragment() != null) {
+					throw new FileConstraintException("Expected a bare origin in flow.download.origins");
+				}
+				allowed.add(origin);
+			}
 		}
+		return allowed;
+	}
+
+	private static void download(URI uri, Path target) throws IOException, URISyntaxException {
+		Set<URI> allowed = downloadOrigins(uri);
+		long limit = fileLimit("flow.download.maxBytes", 1L << 30);
+		long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(10);
+		for (int redirects = 0; redirects <= 5; redirects++) {
+			if (!allowed.contains(httpOrigin(uri))) throw new FileConstraintException("Unexpected download origin");
+			HttpURLConnection connection = (HttpURLConnection)uri.toURL().openConnection();
+			try {
+				connection.setInstanceFollowRedirects(false);
+				connection.setConnectTimeout(15000);
+				connection.setReadTimeout(30000);
+				int status = connection.getResponseCode();
+				if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+					String location = connection.getHeaderField("Location");
+					if (location == null) throw new FileConstraintException("Missing redirect location");
+					URI next = uri.resolve(location);
+					if ("https".equalsIgnoreCase(uri.getScheme()) && !"https".equalsIgnoreCase(next.getScheme())) {
+						throw new FileConstraintException("Expected HTTPS redirect");
+					}
+					uri = next;
+					continue;
+				}
+				if (status < 200 || status >= 300 || status == 206) throw new FileConstraintException("Unexpected HTTP status: " + status);
+				writeCompleteFile(target, connection::getInputStream, connection.getContentLengthLong(), limit, new byte[32768], deadline);
+				return;
+			} finally {
+				connection.disconnect();
+			}
+		}
+		throw new FileConstraintException("Too many download redirects");
+	}
+
+	// A single process-owned root also lets downloads recognize paths from createTempFile.
+	private static Path workspace;
+	private static UserPrincipal workspaceOwner;
+	private static synchronized Path tempWorkspace() throws IOException {
+		if (workspace != null && Files.isDirectory(workspace, LinkOption.NOFOLLOW_LINKS)) {
+			if (workspaceOwner == null || workspaceOwner.equals(Files.getOwner(workspace, LinkOption.NOFOLLOW_LINKS))) return workspace;
+		}
+		// The system may have cleaned an idle workspace between calls.
+		Path fresh = Files.createTempDirectory("flow-").toRealPath();
+		FileOwnerAttributeView view = Files.getFileAttributeView(fresh, FileOwnerAttributeView.class);
+		workspaceOwner = view == null ? null : view.getOwner();
+		workspace = fresh;
+		return workspace;
+	}
+
+	public static File createTempFile(String name, String content) {
+		Path leaf = Paths.get(name);
+		if (leaf.getRoot() != null || leaf.getNameCount() != 1 || name.isEmpty() || name.equals(".") || name.equals("..")
+				|| name.indexOf('/') >= 0 || name.indexOf('\\') >= 0) {
+			throw new IllegalArgumentException("Expected a temporary file name");
+		}
+		try {
+			Path dir = Files.createTempDirectory(tempWorkspace(), "file-");
+			Path file = dir.resolve(leaf);
+			try {
+				try (OutputStream out = openNewPrivateFile(file)) {
+					if (content != null && !content.isEmpty()) out.write(Native.string2utf8Bytes(content));
+				}
+				return file.toFile();
+			} catch (IOException | RuntimeException e) {
+				Files.deleteIfExists(file);
+				Files.delete(dir);
+				throw e;
+			}
+		} catch (IOException e) {
+			throw new UncheckedIOException("Could not create temporary file", e);
+		}
+	}
+
+	private static OutputStream openNewPrivateFile(Path file) throws IOException {
+		Set<StandardOpenOption> options = EnumSet.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+		if (file.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+			return Channels.newOutputStream(Files.newByteChannel(file, options,
+				PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))));
+		}
+		return Channels.newOutputStream(Files.newByteChannel(file, options));
+	}
+
+	private static long fileLimit(String property, long defaultValue) throws IOException {
+		String value = System.getProperty(property);
+		if (value == null) return defaultValue;
+		try {
+			long limit = Long.parseLong(value);
+			if (limit >= 0) return limit;
+		} catch (NumberFormatException ignored) {
+		}
+		throw new FileConstraintException("Invalid limit: " + property);
+	}
+
+	private static class FileConstraintException extends IOException {
+		FileConstraintException(String message) { super(message); }
+	}
+
+	private interface InputSource {
+		InputStream open() throws IOException;
+	}
+
+	// Commit a single complete file. The caller supplies a stable destination directory.
+	private static long writeCompleteFile(Path target, InputSource source, long expected, long limit, byte[] buffer, long deadline) throws IOException {
+		if (expected > limit) throw new FileConstraintException("File size limit exceeded");
+		if (expected >= 0) limit = expected;
+		try {
+			if (!Files.readAttributes(target, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).isRegularFile()) {
+				throw new FileConstraintException("Expected a regular destination file");
+			}
+		} catch (NoSuchFileException absent) {
+			// New destination.
+		}
+		Path stage = target.resolveSibling(".flow-" + UUID.randomUUID());
+		OutputStream stream = openNewPrivateFile(stage);
+		long written = 0;
+		try {
+			try (OutputStream out = stream; InputStream in = source.open()) {
+				int count;
+				while ((count = in.read(buffer)) != -1) {
+					if (deadline != 0 && System.nanoTime() - deadline >= 0) throw new FileConstraintException("Download timed out");
+					if (count > limit - written) throw new FileConstraintException("File size limit exceeded");
+					out.write(buffer, 0, count);
+					written += count;
+				}
+			}
+			if (expected >= 0 && expected != written) throw new FileConstraintException("File length did not match");
+			if (deadline != 0 && System.nanoTime() - deadline >= 0) throw new FileConstraintException("Download timed out");
+			Files.move(stage, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+		} catch (IOException | RuntimeException e) {
+			Files.deleteIfExists(stage);
+			throw e;
+		}
+		return written;
 	}
 
 	public static Object extractZipFile(String zipFileName, String outputDir, Func0<Object> onDone, Func1<Object,String> onError) {
-		File destDir = new File(outputDir);
-		try (
-			ZipFile zipFile = new ZipFile(zipFileName)
-		) {
-			Enumeration<? extends ZipEntry> zipEntries = zipFile.entries();
-
-			while (zipEntries.hasMoreElements()) {
-				ZipEntry zipEntry = zipEntries.nextElement();
-				File destFile = getFileForExtraction(destDir, zipEntry);
-				if (zipEntry.isDirectory()) {
-					if (!destFile.isDirectory() && !destFile.mkdirs()) {
-						throw new IOException("Failed to create directory " + destFile);
-					}
+		try (ZipFile zipFile = new ZipFile(zipFileName)) {
+			long maxEntries = fileLimit("flow.zip.maxEntries", 16384);
+			long maxEntryBytes = fileLimit("flow.zip.maxEntryBytes", 256L << 20);
+			long remaining = fileLimit("flow.zip.maxBytes", 1L << 30);
+			if (zipFile.size() > maxEntries) throw new IOException("Too many ZIP entries");
+			long declared = 0;
+			Enumeration<? extends ZipEntry> entries = zipFile.entries();
+			while (entries.hasMoreElements()) {
+				long size = entries.nextElement().getSize();
+				if (size < 0 || size > maxEntryBytes || size > remaining - declared) throw new IOException("ZIP size limit exceeded");
+				declared += size;
+			}
+			Path destDir = new File(outputDir).getCanonicalFile().toPath();
+			byte[] buffer = new byte[32768];
+			entries = zipFile.entries();
+			while (entries.hasMoreElements()) {
+				ZipEntry entry = entries.nextElement();
+				Path target = destDir.resolve(entry.getName()).toFile().getCanonicalFile().toPath();
+				if (!target.startsWith(destDir) || target.equals(destDir)) throw new IOException("Expected an entry within the output directory");
+				if (entry.isDirectory()) {
+					Files.createDirectories(target);
 				} else {
-					File parent = destFile.getParentFile();
-					if (!parent.isDirectory() && !parent.mkdirs()) {
-						throw new IOException("Failed to create directory " + parent);
-					}
-
-					try (
-						ReadableByteChannel readableByteChannel = Channels.newChannel(zipFile.getInputStream(zipEntry));
-						FileOutputStream fileOutputStream = new FileOutputStream(destFile);
-					) {
-						fileOutputStream.getChannel().transferFrom(readableByteChannel, 0, Long.MAX_VALUE);
-					}
+					Files.createDirectories(target.getParent());
+					remaining -= writeCompleteFile(target, () -> zipFile.getInputStream(entry), entry.getSize(), Math.min(remaining, maxEntryBytes), buffer, 0);
 				}
 			}
-		} catch (IOException e) {
-			onError.invoke("IOException while extracting " + zipFileName + " to " + outputDir + ": " + e.getMessage());
+		} catch (IOException | IllegalArgumentException | SecurityException e) {
+			onError.invoke("Could not extract ZIP: " + e.getMessage());
+			return null;
 		}
 
 		onDone.invoke();
 		return null;
-	}
-
-	private final static File getFileForExtraction(File destinationDir, ZipEntry zipEntry) throws IOException {
-		File destFile = new File(destinationDir, zipEntry.getName());
-
-		String destDirPath = destinationDir.getCanonicalPath();
-		String destFilePath = destFile.getCanonicalPath();
-
-		if (!destFilePath.startsWith(destDirPath + File.separator)) {
-			throw new IOException("Entry is outside of the target dir: " + zipEntry.getName());
-		}
-
-		return destFile;
 	}
 }
