@@ -1258,10 +1258,10 @@ class HttpSupport {
 		var encodingName = "";
 		if (responseEncoding == "auto") {
 			encodingName = "auto";
-		} else if (responseEncoding == "utf8_js") {
-			encodingName = "utf8 with surrogate pairs";
+		} else if (responseEncoding == "wtf8") {
+			encodingName = "wtf8";
 		} else if (responseEncoding == "utf8") {
-			encodingName = "utf8 without surrogate pairs";
+			encodingName = "utf8";
 		} else if (responseEncoding == "byte") {
 			encodingName = "raw byte";
 		} else {
