@@ -117,6 +117,33 @@ const nestedNodes = function(count, inner) {
 const sampleLeaf = leaf(2, 'alpha', 1.5, false);
 const sampleNode = node('root', [sampleLeaf, [1.5, 'beta']], ref(7.5));
 
+test('struct names at the short and long string boundary round trip', function() {
+	for (const length of [65535, 65536]) {
+		const id = length;
+		HaxeRuntime.initStruct(id, 'S'.repeat(length), [], []);
+		const value = { _id: id };
+		assert.deepStrictEqual(deserialise(encode(value)), value);
+	}
+});
+
+test('struct footer field counts use the portable short and tagged int encodings', function() {
+	const entry = [0xFFF8, 1, 0xFFF8, 2]; // one definition, [arity, name]
+	assert.deepStrictEqual(wordsOf(runtime.footerForArity(32767)), entry.concat([32767], stringWords('Wide')));
+	assert.deepStrictEqual(wordsOf(runtime.footerForArity(32768)), entry.concat([0xFFF5, 32768, 0], stringWords('Wide')));
+});
+
+test('last struct index can be reused; only a new definition exhausts the table', function() {
+	const write = runtime.writerAtLastIndex();
+	const empty = { _id: EMPTY_ID };
+	assert.deepStrictEqual(wordsOf(write(empty)), [0xFFF4, 0xFFFF]);
+	assert.deepStrictEqual(wordsOf(write(empty)), [0xFFF4, 0xFFFF]);
+	assert.throws(() => write(sampleLeaf), /Too many distinct structs to serialize/);
+	// A fresh public serialization starts its own table, even after a failed write.
+	const words = encode(sampleLeaf);
+	assert.deepStrictEqual(bodyOf(words).slice(0, 2), [0xFFF4, 0]);
+	assert.deepStrictEqual(deserialise(words), sampleLeaf);
+});
+
 // Compares the decoded value through the runtime's own recursive printer and writer. Node's
 // deepStrictEqual would overflow first: it takes about three frames per level of nesting.
 const checkDecoded = function(words, expected, littleEndian) {
