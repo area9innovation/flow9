@@ -216,7 +216,7 @@ class HttpCustom extends haxe.Http {
 		var uri = postData;
 		if( uri != null && method == 'GET' )
 			method = 'POST';
-		else for( p in params ) {
+		if (uri == null) for( p in params ) {
 			if( uri == null )
 				uri = "";
 			else

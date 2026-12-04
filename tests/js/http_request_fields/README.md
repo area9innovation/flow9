@@ -1,0 +1,1 @@
+From this directory, compile `../../../bin/flowc1 client.flow js=client.js jslibrary=sendFieldsFixture,sendSimpleFixture jslibraryobject=fieldFixture` and open `test.html` in a browser. It should display `PASS`. The public Flow wrappers use an in-memory transport. Do not commit the generated `client.js`.

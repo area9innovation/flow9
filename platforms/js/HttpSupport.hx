@@ -56,9 +56,10 @@ class HttpSupport {
 		return  binflow_pos > 0 && (q_pos > 0 ? binflow_pos < q_pos : true);
 	}
 
-	private static function doBinflowHttpRequest(url : String, onDataFn : String -> Void, onErrorFn : String -> Void, onProgressFn : Float -> Float -> Void, onStatusFn : Int -> Void) : Void {
+	private static function doBinflowHttpRequest(url : String, onDataFn : String -> Void, onErrorFn : String -> Void, onProgressFn : Float -> Float -> Void, onStatusFn : Int -> Void, ?headers : Array<Array<String>>) : Void {
 		var xhr = untyped __js__ ('new XMLHttpRequest();');
 		xhr.open("GET", url, true);
+		if (headers != null) for (h in headers) xhr.setRequestHeader(h[0], h[1]);
 		xhr.responseType = "arraybuffer";
 		xhr.onload = function (oEvent) {
 			if (onStatusFn != null) onStatusFn(xhr.status);
@@ -200,8 +201,8 @@ class HttpSupport {
 		#if js
 		if (!XMLHttpRequestOverriden) overrideXMLHttpRequest();
 
-		if (isBinflow(url) && Util.getParameter("arraybuffer") != "0") {
-			doBinflowHttpRequest(appendQuery(url, encodeParameters(params)), onDataFn, onErrorFn, null, onStatusFn);
+		if (!post && isBinflow(url) && Util.getParameter("arraybuffer") != "0") {
+			doBinflowHttpRequest(appendQuery(url, encodeParameters(params)), onDataFn, onErrorFn, null, onStatusFn, headers);
 			return;
 		}
 		#end
@@ -210,12 +211,21 @@ class HttpSupport {
 
 #if js
 		var http = new haxe.Http(url);
+		var query = encodeParameters(params);
+		if (!post) http.url = appendQuery(url, query);
+		#if nwjs
+		var nodeRequest : js.node.http.ClientRequest = null;
+		#end
 		// Set up timeout
 		var checkTimeout = function() {
 			if (!handled) {
 				handled = true;
 				onErrorFn(url + ": request timed out");
+				#if nwjs
+				if (nodeRequest != null) nodeRequest.abort();
+				#else
 				http.cancel();
+				#end
 			}
 		}
 		var timeoutInspector = haxe.Timer.delay(checkTimeout, TimeoutInterval);
@@ -282,21 +292,55 @@ class HttpSupport {
 			}
 		}
 
-		// setting parameters
+		#if js
+		if (post && query != "") {
+			#if !nwjs
+			http.setPostData(query);
+			#end
+			if (!Lambda.exists(headers, function(h) return h[0].toLowerCase() == "content-type"))
+				headers = headers.concat([["Content-Type", "application/x-www-form-urlencoded"]]);
+		}
+		#else
 		for (param in params) {
 			http.setParameter(param[0], param[1]);
 		}
+		#end
 
 		// and headers
+		#if !nwjs
 		for (header in headers) {
 			http.setHeader(header[0], header[1]);
 		}
+		#end
 
 		#if (js && !nwjs)
 		http.async = true;
 		#end
 
+		#if nwjs
+		// HttpNodeJs reconstructs the path from pathname alone, dropping existing queries.
+		var options = parseUrlToNodeOptions(http.url, request);
+		options.method = post ? "POST" : "GET";
+		options.headers = {};
+		for (h in headers) options.headers[h[0]] = h[1];
+		function receive(response : IncomingMessage) {
+			http.onStatus(response.statusCode);
+			var chunks = [];
+			response.setEncoding('utf8');
+			response.on('error', function(e) http.onError(Std.string(e)));
+			response.on('data', function(chunk : String) chunks.push(chunk));
+			response.on('end', function(_) {
+				if (response.statusCode >= 200 && response.statusCode < 400) http.onData(chunks.join(""));
+				else http.onError("Http Error #" + response.statusCode);
+			});
+		}
+		nodeRequest = options.protocol == "https:" ? Https.request(options, receive) : Http.request(options, receive);
+		nodeRequest.on('error', function(e) http.onError(e.message));
+		if (post && query != "") nodeRequest.write(query);
+		nodeRequest.end();
+		#else
 		http.request(post);
+		#end
 		#end
 	}
 
@@ -403,7 +447,7 @@ class HttpSupport {
 
 		if (!XMLHttpRequestOverriden) overrideXMLHttpRequest();
 
-		if (isBinflow(url) && Util.getParameter("arraybuffer") != "0") {
+		if (method == "GET" && data == "" && async && isBinflow(url) && Util.getParameter("arraybuffer") != "0") {
 			var responseStatus = 0;
 			var onStatusFn = function (status) {
 				responseStatus = status;
@@ -413,7 +457,7 @@ class HttpSupport {
 				onResponseFn(responseStatus, data, []);
 			}
 
-			doBinflowHttpRequest(appendQuery(url, encodeParameters(params)), onDataFn, onDataFn, null, onStatusFn);
+			doBinflowHttpRequest(appendQuery(url, encodeParameters(params)), onDataFn, onDataFn, null, onStatusFn, headers);
 			return;
 		}
 		#end
@@ -495,7 +539,11 @@ class HttpSupport {
 
 		// setting parameters
 		for (param in params) {
+			#if (js && haxe_ver >= "4.0.0")
+			http.addParameter(param[0], param[1]);
+			#else
 			http.setParameter(param[0], param[1]);
+			#end
 		}
 
 		// and headers
@@ -693,7 +741,7 @@ class HttpSupport {
 		};
 
 		// Send the request with data if applicable
-		if (method == "POST" || method == "PUT" || method == "PATCH") {
+		if (method == "POST" || method == "PUT" || method == "PATCH" || method == "DELETE") {
 			if (data != "") {
 				xhr.send(data);
 			} else if (params.length > 0) {
