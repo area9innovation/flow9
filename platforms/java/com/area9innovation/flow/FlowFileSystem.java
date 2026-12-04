@@ -138,7 +138,7 @@ public class FlowFileSystem extends NativeHost {
     }
 
     public static String fileName(Object file) {
-		if (file == unavailableTempFile) return "";
+		if (file instanceof UnavailableTempFile) return "";
 		File _file = (File)file;
 		return _file.getAbsolutePath();
     }
@@ -279,8 +279,13 @@ public class FlowFileSystem extends NativeHost {
 		throw new FileConstraintException("Too many download redirects");
 	}
 
-	// The legacy native has no error callback. fileName exposes an empty destination on I/O failure.
-	private static final File unavailableTempFile = new File("");
+	// Retain the File signature and basename, but never resolve a failed allocation to a real path.
+	static final class UnavailableTempFile extends File {
+		private static final long serialVersionUID = 1L;
+		private UnavailableTempFile(String name) {
+			super("\0" + File.separator + name);
+		}
+	}
 
 	public static File createTempFile(String name, String content) {
 		Path leaf = Paths.get(name);
@@ -303,7 +308,7 @@ public class FlowFileSystem extends NativeHost {
 			}
 			return file.toFile();
 		} catch (IOException | SecurityException | UnsupportedOperationException e) {
-			return unavailableTempFile;
+			return new UnavailableTempFile(name);
 		}
 	}
 

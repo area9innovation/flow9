@@ -462,6 +462,10 @@ public class HttpSupport extends NativeHost {
 		callbackOnData.alternativeCallbackIds = new Integer[]{callbackOnError.id};
 		callbackOnError.alternativeCallbackIds = new Integer[]{callbackOnData.id};
 
+		if (file instanceof FlowFileSystem.UnavailableTempFile) {
+			callbackOnError.setReady("Temporary file is unavailable");
+			return no_op;
+		}
 		FlowRuntime.runParallel(() -> {
 			File _file = (File)file;
 			String contentType = null;

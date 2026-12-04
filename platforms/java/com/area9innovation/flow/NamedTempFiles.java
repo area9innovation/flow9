@@ -16,45 +16,33 @@ final class NamedTempFiles {
 		return path.getFileSystem().getUserPrincipalLookupService().lookupPrincipalByName(user);
 	}
 
-	private static Path namespace(Path root, UserPrincipal user) {
-		UUID id = UUID.nameUUIDFromBytes(user.getName().getBytes(StandardCharsets.UTF_8));
+	private static Path namespace(Path root, String accountId) {
+		UUID id = UUID.nameUUIDFromBytes(accountId.getBytes(StandardCharsets.UTF_8));
 		return root.resolve(".flow9-named-" + id);
 	}
 
-	private static boolean systemAccount(UserPrincipal account) {
-		String name = account.getName();
-		return "NT AUTHORITY\\SYSTEM".equalsIgnoreCase(name) || "BUILTIN\\Administrators".equalsIgnoreCase(name);
-	}
-
-	private static void checkDirectory(Path dir, UserPrincipal user, boolean tempRoot) throws IOException {
+	private static String checkDirectory(Path dir, boolean tempRoot) throws IOException {
 		BasicFileAttributes type = Files.readAttributes(dir, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
 		if (!type.isDirectory() || type.isOther()) throw new IOException("Expected a directory");
 		if (dir.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+			UserPrincipal user = currentUser(dir);
 			PosixFileAttributes attrs = Files.readAttributes(dir, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
 			if (tempRoot && dir.getFileSystem().supportedFileAttributeViews().contains("unix")) {
 				// A system temporary directory may permit shared creation, but not removal of other users' entries.
 				int mode = (Integer)Files.getAttribute(dir, "unix:mode");
 				int uid = (Integer)Files.getAttribute(dir, "unix:uid");
-				if ((uid == 0 || attrs.owner().equals(user)) && ((mode & 0022) == 0 || (mode & 01000) != 0)) return;
+				if ((uid == 0 || attrs.owner().equals(user)) && ((mode & 0022) == 0 || (mode & 01000) != 0)) return user.getName();
 			} else if (attrs.owner().equals(user) && attrs.permissions().equals(PRIVATE_DIR)) {
-				return;
+				return user.getName();
 			}
-		} else {
-			// On Windows use the account's protected temporary directory and its inherited ACL.
-			AclFileAttributeView acl = Files.getFileAttributeView(dir, AclFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
-			if (acl != null && (acl.getOwner().equals(user) || (tempRoot && systemAccount(acl.getOwner())))) {
-				for (AclEntry entry : acl.getAcl()) {
-					if (entry.type() != AclEntryType.ALLOW || entry.principal().equals(user) || systemAccount(entry.principal())) continue;
-					if (entry.flags().contains(AclEntryFlag.INHERIT_ONLY) && "CREATOR OWNER".equalsIgnoreCase(entry.principal().getName())) continue;
-					throw new IOException("Expected an account-private directory");
-				}
-				return;
-			}
+		} else if (dir.getFileSystem() == FileSystems.getDefault() && "\\".equals(dir.getFileSystem().getSeparator())
+				&& Files.getFileStore(dir).supportsFileAttributeView(AclFileAttributeView.class)) {
+			return WindowsDirectoryPrivacy.verify(dir, tempRoot);
 		}
 		throw new IOException("Unsafe named temporary directory");
 	}
 
-	private static void ensurePrivateDirectory(Path dir, UserPrincipal user) throws IOException {
+	private static void ensurePrivateDirectory(Path dir) throws IOException {
 		try {
 			if (dir.getFileSystem().supportedFileAttributeViews().contains("posix")) {
 				Files.createDirectory(dir, PosixFilePermissions.asFileAttribute(PRIVATE_DIR));
@@ -64,30 +52,27 @@ final class NamedTempFiles {
 		} catch (FileAlreadyExistsException existing) {
 			// Another call or a previous JVM may have already created this directory.
 		}
-		checkDirectory(dir, user, false);
+		checkDirectory(dir, false);
 	}
 
 	static Path slot(String name) throws IOException {
 		Path root = Paths.get(System.getProperty("java.io.tmpdir")).toRealPath();
-		UserPrincipal user = currentUser(root);
-		checkDirectory(root, user, true);
-		Path namespace = namespace(root, user);
-		ensurePrivateDirectory(namespace, user);
+		Path namespace = namespace(root, checkDirectory(root, true));
+		ensurePrivateDirectory(namespace);
 		// Consumers may keep auxiliary files beside a named file. Isolate distinct logical names.
 		Path directory = namespace.resolve(name);
-		ensurePrivateDirectory(directory, user);
+		ensurePrivateDirectory(directory);
 		return directory.resolve(name);
 	}
 
 	static boolean allowsDownload(Path root, Path parent) throws IOException {
 		if (!parent.startsWith(root)) return false;
-		UserPrincipal user = currentUser(root);
-		checkDirectory(root, user, true);
+		String accountId = checkDirectory(root, true);
 		if (parent.equals(root)) return true;
-		Path namespace = namespace(root, user);
+		Path namespace = namespace(root, accountId);
 		if (!parent.startsWith(namespace) || parent.equals(namespace)) return false;
-		checkDirectory(namespace, user, false);
-		checkDirectory(namespace.resolve(namespace.relativize(parent).getName(0)), user, false);
+		checkDirectory(namespace, false);
+		checkDirectory(namespace.resolve(namespace.relativize(parent).getName(0)), false);
 		return true;
 	}
 

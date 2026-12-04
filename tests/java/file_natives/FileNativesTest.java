@@ -1,12 +1,17 @@
 import com.area9innovation.flow.FlowFileSystem;
+import com.area9innovation.flow.FlowRuntime;
+import com.area9innovation.flow.HttpSupport;
 import com.area9innovation.flow.Native;
 import com.sun.net.httpserver.HttpServer;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileNotFoundException;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
@@ -40,6 +45,7 @@ public class FileNativesTest {
 		check(Files.readString(path).equals("from second JVM"), "earlier handle still names the slot");
 		check(Files.readString(unrelated).equals("original"), "unrelated shared-temp name preserved");
 		runChild(unrelated, "unavailable", "");  // A non-directory temp setting cannot allocate files.
+		runChild(root.resolve("missing-storage"), "unavailable", "");
 		// A serialized integer can contain a standalone UTF-16 code unit.
 		String serialized = Native.toBinary(0xd800);
 		Path packed = FlowFileSystem.createTempFile("number.bin", serialized).toPath();
@@ -252,11 +258,27 @@ public class FileNativesTest {
 		}
 		if (args.length == 2 && args[0].equals("unavailable")) {
 			File file = FlowFileSystem.createTempFile("report.txt", "");
-			check(file != null && !file.exists() && FlowFileSystem.fileName(file).isEmpty(), "failed allocation has no usable destination");
+			check(file.getName().equals("report.txt") && !file.exists() && !file.getAbsoluteFile().exists(), "unavailable File and basename");
+			check(FlowFileSystem.fileName(file).isEmpty() && FlowFileSystem.fileType(file).equals("txt") &&
+				FlowFileSystem.fileSizeNative(file) == 0 && FlowFileSystem.fileModifiedNative(file) == 0, "unavailable file metadata");
+			try (FileInputStream in = new FileInputStream(file)) {
+				throw new AssertionError("an unavailable file must not open");
+			} catch (FileNotFoundException expected) {
+			}
+			try {
+				file.toPath();
+				throw new AssertionError("an unavailable file must not resolve to a filesystem path");
+			} catch (InvalidPathException expected) {
+			}
 			AtomicInteger errors = new AtomicInteger();
 			FlowFileSystem.makeFileByBlobUrl("unused", FlowFileSystem.fileName(file), f -> { throw new AssertionError("unexpected file"); },
 				message -> { check(message.contains("destination"), "destination error"); errors.incrementAndGet(); return null; });
 			check(errors.get() == 1, "failed allocation reaches error callback");
+			HttpSupport.uploadNativeFile(file, "unused", new Object[0], new Object[0],
+				() -> { throw new AssertionError("unexpected upload"); }, value -> { throw new AssertionError("unexpected data"); },
+				message -> { errors.incrementAndGet(); return null; }, (sent, total) -> { throw new AssertionError("unexpected progress"); });
+			FlowRuntime.getCallbacks().execute();
+			check(errors.get() == 2 && FlowRuntime.getCallbacks().isEmpty(), "unavailable upload reports one error");
 			return;
 		}
 		// An explicit destination can also be tested with an unavailable JVM temp directory.
