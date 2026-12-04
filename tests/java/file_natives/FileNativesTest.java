@@ -22,15 +22,24 @@ public class FileNativesTest {
 	}
 
 	private static void checkTempFiles() throws Exception {
+		Path root = Path.of(System.getProperty("java.io.tmpdir")).toRealPath();
+		Path unrelated = Files.writeString(root.resolve("report.txt"), "original");
 		String content = "report \u03c0 \ud83c\udf0d";
 		File first = FlowFileSystem.createTempFile("report.txt", content);
 		Path path = Path.of(FlowFileSystem.fileName(first));
 		check(first.getName().equals("report.txt") && FlowFileSystem.fileType(first).equals("txt"), "filename and extension");
+		int index = 0;
 		for (String empty : new String[]{null, "", new String(new char[0])}) {
-			File other = FlowFileSystem.createTempFile("report.txt", empty);
-			check(!first.getParent().equals(other.getParent()) && Files.size(other.toPath()) == 0, "independent empty file");
+			File other = FlowFileSystem.createTempFile("empty-" + index++ + ".txt", empty);
+			check(!first.getParent().equals(other.getParent()) && Files.size(other.toPath()) == 0, "new empty named file");
+			check(FlowFileSystem.createTempFile("report.txt", empty).equals(first), "prepare existing name");
+			check(Files.readString(path).equals(content), "empty preparation preserves bytes");
 		}
-		check(Files.readString(path).equals(content), "first file preserved");
+		check(FlowFileSystem.createTempFile("report.txt", "replacement").equals(first), "replace at same path");
+		runChild(root, "reuse", path.toString());
+		check(Files.readString(path).equals("from second JVM"), "earlier handle still names the slot");
+		check(Files.readString(unrelated).equals("original"), "unrelated shared-temp name preserved");
+		runChild(unrelated, "unavailable", "");  // A non-directory temp setting cannot allocate files.
 		// A serialized integer can contain a standalone UTF-16 code unit.
 		String serialized = Native.toBinary(0xd800);
 		Path packed = FlowFileSystem.createTempFile("number.bin", serialized).toPath();
@@ -44,6 +53,13 @@ public class FileNativesTest {
 			throw new AssertionError("expected a leaf filename");
 		} catch (IllegalArgumentException expected) {
 		}
+	}
+
+	private static void runChild(Path tmp, String mode, String path) throws Exception {
+		Process child = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+			"-Djava.io.tmpdir=" + tmp, "-cp", System.getProperty("java.class.path"), "FileNativesTest", mode, path)
+			.inheritIO().start();
+		check(child.waitFor() == 0, mode + " in a fresh JVM");
 	}
 
 	private static void download(String url, Path target, boolean success) {
@@ -228,6 +244,21 @@ public class FileNativesTest {
 	}
 
 	public static void main(String[] args) throws Exception {
+		if (args.length == 2 && args[0].equals("reuse")) {
+			File file = FlowFileSystem.createTempFile("report.txt", null);
+			check(file.getAbsolutePath().equals(args[1]) && Files.readString(file.toPath()).equals("replacement"), "persistent named slot");
+			check(FlowFileSystem.createTempFile("report.txt", "from second JVM").equals(file), "update after restart");
+			return;
+		}
+		if (args.length == 2 && args[0].equals("unavailable")) {
+			File file = FlowFileSystem.createTempFile("report.txt", "");
+			check(file != null && !file.exists() && FlowFileSystem.fileName(file).isEmpty(), "failed allocation has no usable destination");
+			AtomicInteger errors = new AtomicInteger();
+			FlowFileSystem.makeFileByBlobUrl("unused", FlowFileSystem.fileName(file), f -> { throw new AssertionError("unexpected file"); },
+				message -> { check(message.contains("destination"), "destination error"); errors.incrementAndGet(); return null; });
+			check(errors.get() == 1, "failed allocation reaches error callback");
+			return;
+		}
 		// An explicit destination can also be tested with an unavailable JVM temp directory.
 		if (args.length == 1) {
 			checkConfiguredDownload(Path.of(args[0]).toRealPath());
