@@ -2,7 +2,6 @@
 import js.Browser;
 import haxe.Timer;
 import NativeTime;
-import js.html.MessageChannel;
 
 // Notification class was removed somehow in the haxe 3.3
 // DesktopNotificationCenter was introduced instead
@@ -67,7 +66,10 @@ typedef NotificationOptions = {
 class NotificationsSupport {
     private static var messaging : Dynamic;
     private static var globalFBRegistration : Dynamic = null;
-    private static var subscribedOnBackgroundMessage : Bool = false;
+    #if (js && !flow_nodejs)
+    private static var backgroundSubscription : FirebaseBackgroundSubscription;
+    private static var registeredFirebaseScript : String;
+    #end
 
     private static var onNotificationFBListeners : Array<Dynamic> = [];
     private static var onTokenResreshFBListeners : Array<Dynamic> = [];
@@ -76,11 +78,6 @@ class NotificationsSupport {
     public function new() {}
 
     public static function __init__() {
-        #if (js && !flow_nodejs)
-        if (untyped __js__("typeof navigator !== 'undefined' && navigator.serviceWorker")) {
-            Browser.navigator.serviceWorker.addEventListener('message', onFirebaseBadgeMessage);
-        }
-        #end
     }
 
     public static function hasPermissionLocalNotification() : Bool {
@@ -183,6 +180,32 @@ class NotificationsSupport {
     }
 
     #if (js && !flow_nodejs)
+    private static function firebaseWorkerScript() : String {
+        return untyped __js__("typeof useWorkerOwnedPushBadges !== 'undefined' && useWorkerOwnedPushBadges === true")
+            ? 'js/firebase/firebase-messaging-badge-sw.js' : 'js/firebase/firebase-messaging-sw.js';
+    }
+
+    private static function firebaseWorkerContainer() : js.html.ServiceWorkerContainer {
+        try {
+            // Access itself can throw in a sandboxed frame. Local notifications
+            // do not require this capability and must not read it at startup.
+            var workers = Browser.navigator.serviceWorker;
+            if (workers != null) workers.addEventListener('message', onFirebaseBadgeMessage);
+            return workers;
+        } catch (e:Dynamic) {
+            return null;
+        }
+    }
+
+    private static function registerFirebaseWorker(workers : js.html.ServiceWorkerContainer) : Promise<js.html.ServiceWorkerRegistration> {
+        var script = firebaseWorkerScript();
+        var expected = new js.html.URL(script, Browser.document.baseURI).href;
+        return workers.register(script).then(function(registration) {
+            registeredFirebaseScript = expected;
+            return registration;
+        });
+    }
+
     private static var dbHelperReady : Promise<Dynamic>;
     #end
 
@@ -310,6 +333,11 @@ class NotificationsSupport {
 
     public static function initializeFBApp(onReady : Void->Void) : Void {
     #if (js && !flow_nodejs)
+        var workers = firebaseWorkerContainer();
+        if (workers == null) {
+            trace('Firebase messaging requires service worker access');
+            return;
+        }
         if (untyped window.firebase) {
             onReady();
         } else {
@@ -318,18 +346,13 @@ class NotificationsSupport {
             Promise.all([appPromise, configPromise]).then(function(res) {
                 untyped __js__("firebase.initializeApp(firebaseConfig)");
                 Util.loadJS("https://www.gstatic.com/firebasejs/11.9.1/firebase-messaging-compat.js").then(function(res) {
-                    if (untyped navigator.serviceWorker) {
-                        var worker = untyped __js__("typeof useWorkerOwnedPushBadges !== 'undefined' && useWorkerOwnedPushBadges === true")
-                            ? 'js/firebase/firebase-messaging-badge-sw.js' : 'js/firebase/firebase-messaging-sw.js';
-                        untyped navigator.serviceWorker.register(worker).then(function(registration) {
-                            globalFBRegistration = registration;
-                            
-                            messaging = untyped firebase.messaging();
-                            messaging.onMessage(callbackNotification);
+                    registerFirebaseWorker(workers).then(function(registration) {
+                        globalFBRegistration = registration;
+                        messaging = untyped firebase.messaging();
+                        messaging.onMessage(callbackNotification);
 
-                            onReady();
-                        }, function(e) {});
-                    }
+                        onReady();
+                    }, function(e) {});
                 }, function(e){});
             }, function(e) {});
         }
@@ -413,56 +436,28 @@ class NotificationsSupport {
         onOK : Void -> Void,
         onError : String -> Void
     ) : (Void -> Void) {
-        #if flash
-        onError("Works only for JS target");
-        #elseif js
-        if (globalFBRegistration && !subscribedOnBackgroundMessage) {
-            var messageChannel = new MessageChannel();
-            var registerResultEnt = false;
-            
-            messageChannel.port1.onmessage = function(event) {
-                if (event.data.action != null) {
-                    if (event.data.action == "subscribe_on_messages" || event.data.action == "unsubscribe_from_messages") {
-                        if (registerResultEnt) {
-                            /*skip onOK/onError callbacks*/
-                        } else if (event.data.error || event.data.status == null) {
-                            onError("ServiceWorker can't subscribe on messages");
-                        } else if (event.data.status == "OK") {
-                            subscribedOnBackgroundMessage = true;
-                            onOK();
-                        } else {
-                            onError("ServiceWorker can't subscribe on messages");
-                        }
-                        registerResultEnt = true;
-                    } else if (event.data.action == "notification") {
-                        if (subscribedOnBackgroundMessage) {
-                            callbackNotification(event.data.payload);
-                        }
-                    } else {
-                        trace("Unsupported responce");
-                    }
-                }
-            };
-
-            globalFBRegistration.active.postMessage({
-                    "action" : "subscribe_on_messages",
-                    "delay" : delay
-                },
-                [messageChannel.port2]
-            );
-
-            return function() {
-                subscribedOnBackgroundMessage = false;
-                globalFBRegistration.active.postMessage({
-                        "action" : "unsubscribe_from_messages"
-                    },
-                    [messageChannel.port2]
-                );
-            };
-        } else {
+        #if (js && !flow_nodejs)
+        var registration : js.html.ServiceWorkerRegistration = globalFBRegistration;
+        if (registration == null) {
             onError("ServiceWorker is not initialized");
-            return function() { /*nothing*/ };
+            return function() {};
         }
+        var worker = registration.active;
+        if (backgroundSubscription != null && backgroundSubscription.worker != worker) backgroundSubscription.replaced();
+        if (worker == null || worker.state != ACTIVATED || worker.scriptURL != registeredFirebaseScript) {
+            onError("Wait for the configured Firebase worker to activate, then subscribe again");
+            return function() {};
+        }
+        if (backgroundSubscription == null) {
+            backgroundSubscription = new FirebaseBackgroundSubscription(registration, delay, callbackNotification, function() { backgroundSubscription = null; });
+        } else if (backgroundSubscription.delay != delay) {
+            onError("A background subscription with a different delay is already active");
+            return function() {};
+        }
+        return backgroundSubscription.listen(onOK, onError);
+        #else
+        onError("Background messaging requires a browser service worker");
+        return function() {};
         #end
     }
 

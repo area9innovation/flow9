@@ -12,13 +12,16 @@ const root = path.resolve(__dirname, '../../..');
 const helper = fs.readFileSync(path.join(root, 'www/js/db-helper.js'), 'utf8');
 const messagingWorker = fs.readFileSync(path.join(root, 'www/js/firebase/firebase-messaging-sw.js'), 'utf8');
 const badgeEntry = fs.readFileSync(path.join(root, 'www/js/firebase/firebase-messaging-badge-sw.js'), 'utf8');
-let browser, scratch, client, legacyClient, legacyWorker, legacyHelper;
+let browser, scratch, client, localOnly, legacyClient, legacyWorker, legacyHelper;
 before(async () => {
   scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'badge-test-'));
   const js = path.join(scratch, 'page.js');
   execFileSync('haxe', ['-cp', 'platforms/js', '-cp', 'platforms/common/haxe', '-cp', __dirname, '-main', 'BadgePage', '-js', js],
     { cwd: root, stdio: 'pipe' });
   client = fs.readFileSync(js, 'utf8');
+  execFileSync('haxe', ['-cp', 'platforms/js', '-cp', 'platforms/common/haxe', '-cp', __dirname, '-main', 'LocalPermissionPage', '-js', js],
+    { cwd: root, stdio: 'pipe' });
+  localOnly = fs.readFileSync(js, 'utf8');
   // Test the released contracts rather than a hand-written imitation of the old client.
   // In a shallow checkout, fetch this revision before running the mixed-version cases.
   const released = file => execFileSync('git', ['show', `48589a34a9092eae3a92ead939ea266eba4df69f:${file}`], { cwd: root, encoding: 'utf8' });
@@ -94,6 +97,24 @@ async function setup(t) {
 
 function message(id) { return { messageId: id, from: 'demo', data: { badge: 'inc', label: 'new' } }; }
 
+test('a sandboxed local-only notification app reaches main without service-worker access', async t => {
+  const page = await browser.newPage(); t.after(() => page.close());
+  await page.route('https://embedded.invalid/**', route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/local.js') return route.fulfill({contentType: 'application/javascript', body: localOnly});
+    return route.fulfill({contentType: 'text/html', body: url.pathname === '/local.html' ? '<script src="/local.js"></script>' :
+      '<script>onmessage = e => window.permission = e.data</script><iframe sandbox="allow-scripts" src="/local.html"></iframe>'});
+  });
+  await page.goto('https://embedded.invalid/');
+  const frame = page.frames().find(f => f.url().endsWith('/local.html'));
+  assert.equal(await frame.evaluate(() => { try { void navigator.serviceWorker; } catch (e) { return e.name; } }), 'SecurityError');
+  await page.waitForFunction(() => window.permission?.kind === 'local-permission');
+  assert.equal(await page.evaluate(() => typeof permission.granted), 'boolean');
+  // Explicit messaging setup in the same restricted environment also fails without throwing.
+  await frame.addScriptTag({content: client});
+  await frame.evaluate(() => startMessaging(() => { throw new Error('unavailable Firebase reported ready'); }));
+});
+
 test('two overlapping background pushes each increment the count', async t => {
   const { push } = await setup(t);
   assert.equal(await push([message('a'), message('b')], true), 12);
@@ -147,13 +168,19 @@ test('distinct push events without message IDs are not collapsed', async t => {
 const localWorkerSdk = `
   const loadLocal = self.importScripts.bind(self);
   self.importScripts = (...urls) => urls.filter(url => !url.startsWith('https://www.gstatic.com/')).forEach(url => loadLocal(url));
-  const firebase = { initializeApp() {}, messaging: () => ({onBackgroundMessage() {}}) };
+  let fixtureBackground;
+  const firebase = { initializeApp() {}, messaging: () => ({onBackgroundMessage(cb) { fixtureBackground = cb; }}) };
   self.addEventListener('message', event => {
-    if (event.data.action !== 'fixture-delivery') return;
+    if (event.data.action !== 'fixture-delivery' && event.data.action !== 'fixture-background') return;
     const payload = { fcmMessageId: 'fixture', message_id: 'fixture', data: {badge: 'inc'} };
     const push = new Event('push');
     const waits = [];
     push.data = {json: () => payload}; push.waitUntil = p => waits.push(p); dispatchEvent(push);
+    if (event.data.action === 'fixture-background') {
+      waits.push(fixtureBackground(payload));
+      event.waitUntil(Promise.all(waits).then(() => event.ports[0].postMessage('forwarded')));
+      return;
+    }
     event.waitUntil(Promise.all(waits).then(async () => {
       for (const c of await clients.matchAll({type:'window', includeUncontrolled:true})) {
         c.postMessage({...payload, isFirebaseMessaging: true, messageType: 'push-received'});
@@ -161,23 +188,22 @@ const localWorkerSdk = `
     }));
   });`;
 
-for (const mode of ['old page, updated standard worker', 'new page, active released worker', 'two new pages, opted-in worker']) {
-  test(mode + ': each listener receives one notification and the badge changes from 10 to 11', async t => {
-    const oldPage = mode.startsWith('old page');
-    const oldWorker = mode.includes('active released worker');
+async function messagingSite(t, {oldPage = false, oldWorker = false, optedIn = false, holdBadgeInstall = false} = {}) {
     const assets = {
       '/page.js': oldPage ? legacyClient : client,
       '/js/db-helper.js': (oldWorker ? legacyHelper : helper) + `\nif (typeof window !== 'undefined') {
         const increment = window.incrementBadgeCount;
         window.incrementBadgeCount = () => window.lastPageIncrement = increment();
       }`,
-      '/js/firebase/firebase-config.js': `const firebaseConfig = {}; const useWorkerOwnedPushBadges = ${!oldPage};`,
       '/js/firebase/firebase-messaging-sw.js': localWorkerSdk + (oldWorker ? legacyWorker : messagingWorker),
-      '/js/firebase/firebase-messaging-badge-sw.js': oldWorker
-        ? `self.addEventListener('install', e => e.waitUntil(new Promise(() => {})));` + badgeEntry : badgeEntry
+      '/js/firebase/firebase-messaging-badge-sw.js': (holdBadgeInstall ? `
+        let release; const gate = new Promise(resolve => { release = resolve; });
+        self.addEventListener('install', e => e.waitUntil(gate));
+        self.addEventListener('message', e => { if (e.data.action === 'release-install') release(); });` : '') + badgeEntry
     };
     const server = http.createServer((req, res) => {
       if (req.url === '/') return res.writeHead(200, {'Content-Type':'text/html'}).end('<!doctype html><script src="/page.js"></script>');
+      if (req.url === '/js/firebase/firebase-config.js') return res.writeHead(200, {'Content-Type':'application/javascript', 'Cache-Control':'no-store'}).end(`const firebaseConfig = {}; const useWorkerOwnedPushBadges = ${optedIn};`);
       if (!Object.hasOwn(assets, req.url)) return res.writeHead(404).end();
       res.writeHead(200, {'Content-Type':'application/javascript', 'Cache-Control':'no-store'}).end(assets[req.url]);
     });
@@ -191,40 +217,130 @@ for (const mode of ['old page, updated standard worker', 'new page, active relea
           if (e.data.isFirebaseMessaging) f({...e.data, messageId:e.data.fcmMessageId});
         }); }
       })};` : '' }));
-    const first = await context.newPage();
-    await first.goto(origin);
-    if (oldWorker) {
-      await first.evaluate(async () => { window.previous = await navigator.serviceWorker.register('js/firebase/firebase-messaging-sw.js'); });
-      await first.waitForFunction(() => previous.active?.state === 'activated');
-    }
-    const pages = [first];
-    if (!oldPage && !oldWorker) { const second = await context.newPage(); await second.goto(origin); pages.push(second); }
-    for (const page of pages) {
+    async function open() {
+      const page = await context.newPage();
+      await page.goto(origin);
+      if (oldWorker) {
+        await page.evaluate(async () => { window.previous = await navigator.serviceWorker.register('js/firebase/firebase-messaging-sw.js'); });
+        await page.waitForFunction(() => previous.active?.state === 'activated');
+      }
       await page.evaluate(() => {
-        window.messages = [];
+        window.messages = []; window.errors = []; window.acks = 0;
         listen((id, title, body, from, stamp, fields) => messages.push(fields));
+        window.subscribe = () => { window.disposeBackground = subscribeBackground(10, () => acks++, e => errors.push(e)); };
         startMessaging(() => { window.messagingReady = true; });
       });
       await page.waitForFunction(() => window.messagingReady);
+      await page.evaluate(async () => { window.registration = await navigator.serviceWorker.getRegistration('/js/firebase/'); });
+      await page.waitForFunction(() => registration.active?.state === 'activated');
+      return page;
     }
+    return {open, origin, setOptedIn(value) { optedIn = value; }};
+}
+
+for (const mode of ['old page, updated standard worker', 'new page, active released worker', 'two new pages, standard worker', 'two new pages, opted-in worker']) {
+  test(mode + ': foreground callbacks and badge ownership', async t => {
+    const oldPage = mode.startsWith('old page');
+    const oldWorker = mode.includes('active released worker');
+    const optedIn = oldWorker || mode.includes('opted-in');
+    const {open, origin} = await messagingSite(t, { oldPage, oldWorker, optedIn, holdBadgeInstall: oldWorker });
+    const first = await open();
+    const pages = oldPage || oldWorker ? [first] : [first, await open()];
     await first.addScriptTag({ url: origin + '/js/db-helper.js' });
-    await first.evaluate(async () => {
-      await setBadgeCount(10);
-      window.registration = await navigator.serviceWorker.getRegistration('/js/firebase/');
-    });
-    await first.waitForFunction(() => registration.active?.state === 'activated');
+    await first.evaluate(() => setBadgeCount(10));
     if (oldWorker) assert.match(await first.evaluate(() => registration.installing.scriptURL), /firebase-messaging-badge-sw\.js$/);
     await first.evaluate(() => registration.active.postMessage({ action: 'fixture-delivery' }));
     for (const page of pages) {
       await page.waitForFunction(() => messages.length > 0);
       assert.deepEqual(await page.evaluate(() => messages), [[['badge', 'inc']]]);
     }
-    if (oldPage || oldWorker) {
-      await first.waitForFunction(() => !!window.lastPageIncrement);
-      await first.evaluate(() => lastPageIncrement);
+    if (!optedIn || oldWorker) {
+      for (const page of pages) {
+        await page.waitForFunction(() => !!window.lastPageIncrement);
+        await page.evaluate(() => lastPageIncrement);
+      }
     } else {
       assert.equal(await pages[1].evaluate(() => typeof incrementBadgeCount), 'undefined');
     }
-    assert.equal(await first.evaluate(() => getBadgeCount()), 11);
+    assert.equal(await first.evaluate(() => getBadgeCount()), !optedIn ? 10 + pages.length : 11);
   });
 }
+
+async function background(page) {
+  await page.evaluate(() => new Promise(resolve => {
+    const channel = new MessageChannel(); channel.port1.onmessage = e => {
+      if (e.data === 'forwarded') { channel.port1.close(); resolve(); }
+    };
+    registration.active.postMessage({ action: 'fixture-background' }, [channel.port2]);
+  }));
+}
+
+test('background subscriptions report replacement, then bind to the activated entry', async t => {
+  const site = await messagingSite(t, {holdBadgeInstall: true});
+  const previous = await site.open();
+  await previous.evaluate(() => subscribe());
+  await previous.waitForFunction(() => acks === 1);
+  site.setOptedIn(true);
+  const next = await site.open();
+  await next.waitForFunction(() => registration.installing?.state === 'installing');
+  await next.evaluate(() => subscribe());
+  assert.match(await next.evaluate(() => errors[0]), /activate/);
+  assert.equal(await next.evaluate(() => acks), 0);
+  await background(previous);
+  await previous.waitForFunction(() => messages.length === 1);
+  await next.evaluate(() => registration.installing.postMessage({action: 'release-install'}));
+  await next.waitForFunction(() => registration.active?.scriptURL.endsWith('/firebase-messaging-badge-sw.js') && registration.active.state === 'activated');
+  await previous.waitForFunction(() => errors.length === 1);
+  assert.match(await previous.evaluate(() => errors[0]), /replaced/);
+  await previous.evaluate(() => { disposeBackground(); subscribe(); });
+  assert.match(await previous.evaluate(() => errors[1]), /activate/);
+  await next.evaluate(() => subscribe());
+  await next.waitForFunction(() => acks === 1);
+  await background(next);
+  await next.waitForFunction(() => messages.length === 1);
+  assert.equal(await previous.evaluate(() => messages.length), 1);
+  await next.evaluate(() => { disposeBackground(); subscribe(); });
+  await next.waitForFunction(() => acks === 2);
+  const other = await site.open();
+  await other.evaluate(() => subscribe());
+  await other.waitForFunction(() => acks === 1);
+  await background(next);
+  await next.waitForFunction(() => messages.length === 2);
+  await other.waitForFunction(() => messages.length === 1);
+  await other.evaluate(() => disposeBackground());
+  await background(next);
+  await next.waitForFunction(() => messages.length === 3);
+  assert.equal(await other.evaluate(() => messages.length), 1);
+  await other.close();
+
+  // Roll back with a fresh initialization. The standard entry is page-owned again.
+  site.setOptedIn(false);
+  const rollback = await site.open();
+  await rollback.waitForFunction(() => registration.active?.scriptURL.endsWith('/firebase-messaging-sw.js') && registration.active.state === 'activated');
+  await next.waitForFunction(() => errors.length === 2);
+  await rollback.evaluate(() => subscribe());
+  await rollback.waitForFunction(() => acks === 1);
+  await background(rollback);
+  await rollback.waitForFunction(() => messages.length === 1);
+  await previous.close();
+  await rollback.addScriptTag({url: site.origin + '/js/db-helper.js'});
+  await rollback.evaluate(async () => { await setBadgeCount(10); registration.active.postMessage({action: 'fixture-delivery'}); });
+  for (const page of [next, rollback]) {
+    await page.waitForFunction(() => !!window.lastPageIncrement);
+    await page.evaluate(() => lastPageIncrement);
+  }
+  assert.equal(await rollback.evaluate(() => getBadgeCount()), 12);
+});
+
+test('a released subscribed page also applies a background badge forwarded by the standard worker', async t => {
+  const site = await messagingSite(t, {oldPage: true});
+  const page = await site.open();
+  await page.addScriptTag({url: site.origin + '/js/db-helper.js'});
+  await page.evaluate(() => setBadgeCount(10));
+  await page.evaluate(() => subscribe());
+  await page.waitForFunction(() => acks === 1);
+  await background(page);
+  await page.waitForFunction(() => !!window.lastPageIncrement);
+  await page.evaluate(() => lastPageIncrement);
+  assert.equal(await page.evaluate(() => getBadgeCount()), 12);
+});

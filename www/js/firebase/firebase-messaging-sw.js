@@ -89,16 +89,9 @@ const messaging = firebase.messaging();
 // all badge writes and is identifiable by its scriptURL on each delivered event.
 const ownsForegroundBadge = self.flowBadgeWorkerEntry === true;
 
-var sendMessageToClient = {
-  fn: function(data) { /* Do nothing */ }
-}
+const backgroundSubscribers = new Map();
 
-// Helper function to check if object is empty or null
-function isEmpty(obj) {
-  return obj == null || obj == undefined;
-}
-
-// Enhanced logging specifically debugging
+// Worker diagnostics.
 function logMessage(message, data) {
   const logMessage = '[firebase-messaging-sw.js] ' + message;
   console.log(logMessage, data || '');
@@ -109,12 +102,24 @@ messaging.onBackgroundMessage(function(payload) {
   logMessage('FCM Background message received', payload);
 
   // Send message to client for internal handling
-  sendMessageToClient.fn({ action: "notification", payload });
+  const deliveries = [];
+  backgroundSubscribers.forEach(function(sub, key) {
+    deliveries.push(new Promise(resolve => setTimeout(resolve, sub.delay)).then(async () => {
+      if (backgroundSubscribers.get(key) !== sub) return;
+      const client = sub.clientId ? await clients.get(sub.clientId) : null;
+      if (sub.clientId && !client) {
+        backgroundSubscribers.delete(key);
+        return;
+      }
+      (sub.port || client).postMessage({ action: 'notification', payload });
+    }).catch(err => logMessage('Failed to forward background message', err)));
+  });
   if (!ownsForegroundBadge && payload.data && payload.data.badge != null) {
-    return applyNotificationBadge(payload.data.badge).catch(function(err) {
+    deliveries.push(applyNotificationBadge(payload.data.badge).catch(function(err) {
       logMessage('Failed to apply notification badge', err);
-    });
+    }));
   }
+  return Promise.all(deliveries);
 });
 
 // A push event belongs to this worker once, even when Firebase delivers its
@@ -152,48 +157,16 @@ self.addEventListener('message', function(event) {
     var delay = event.data.delay;
     if (delay < 10) delay = 10;
     
-    if (event.ports && event.ports.length > 0) {
-      var port = event.ports[0];
-      sendMessageToClient.fn = function(data) {
-        // Post message with delay - important
-        setTimeout(function() {
-          try {
-            logMessage('Posting message', data);
-            port.postMessage(data);
-          } catch (e) {
-            logMessage('Failed to send message via port', e);
-          }
-        }, delay);
-      };
-
-      respond({ action: "subscribe_on_messages", status: "OK" });
-    } else if (event.source && event.source.id) {
-        var clientId = event.source ? event.source.id : null;
-      sendMessageToClient.fn = function(data) {
-        // Post message with delay - important
-        setTimeout(function() {
-          clients.get(clientId).then(function(client) {
-            if (!isEmpty(client)) {
-              try {
-                logMessage('Posting message', data);
-                client.postMessage(data);
-              } catch (e) {
-                logMessage('Failed to send message to client', e);
-              }
-            }
-          }).catch(function(e) {
-            logMessage('Failed to get client', e);
-          });
-        }, delay);
-      };
-
+    const clientId = event.source && event.source.id;
+    const port = event.ports && event.ports[0];
+    if (clientId || port) {
+      backgroundSubscribers.set(clientId || port, { clientId, port, delay });
       respond({ action: "subscribe_on_messages", status: "OK" });
     } else {
-      sendMessageToClient.fn = function(data) { /* Do nothing */ };
       respond({ action: "subscribe_on_messages", status: "Failed", error: "No client connection available" });
     }
   } else if (event.data && event.data.action == "unsubscribe_from_messages") {
-    sendMessageToClient.fn = function(data) { /* Do nothing */ };
+    backgroundSubscribers.delete((event.source && event.source.id) || (event.ports && event.ports[0]));
     respond({ action: "unsubscribe_from_messages", status: "OK" });
   } else {
     respond({ status: "Failed", error: "Unknown operation: " + (event.data ? event.data.action : 'undefined') });

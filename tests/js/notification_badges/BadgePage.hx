@@ -3,5 +3,6 @@
         untyped window.listen = NotificationsSupport.addFBNotificationListener;
         untyped window.receiveFirebaseMessage = NotificationsSupport.callbackNotification;
         untyped window.startMessaging = NotificationsSupport.initializeFBApp;
+        untyped window.subscribeBackground = NotificationsSupport.subscribeOnBackgroundMessages;
     }
 }
