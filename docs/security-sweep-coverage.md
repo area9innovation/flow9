@@ -196,16 +196,61 @@ and `lib/formats/dom/conversion/xml2string.flow` (both covered in slice 4;
 their escaping and emission were read again here and they stay covered),
 `lib/formats/xml.flow` (covered in slice 1, same).
 
+### 2026-12-04 — slice 6: area 3, the browser runtime (`platforms/js/**`)
+
+This slice opens area 3. It takes the parts of the browser and Node runtime a
+network peer or an embedded document reaches: the HTTP natives and their
+response decoders, the embedded-frame widget and its cross-document bridge, the
+typed-input sanitizer built on DOMPurify, the service-worker and push natives,
+the WebAuthn credential natives, the WebSocket and HTTP server wrappers, the
+file and clipboard natives, and `Native.hx` itself, which holds the host-call,
+storage, URL-parameter, process, serialization and JSON natives.
+
+- `platforms/js/CredentialManagement.hx`
+- `platforms/js/Crypto.hx`
+- `platforms/js/Database.hx`
+- `platforms/js/FlowFileSystem.hx`
+- `platforms/js/HistoryApi.hx`
+- `platforms/js/HttpCustom.hx`
+- `platforms/js/HttpServerSupport.hx`
+- `platforms/js/HttpSupport.hx`
+- `platforms/js/JsMd5.hx`
+- `platforms/js/MathJaxClip.hx`
+- `platforms/js/Native.hx`
+- `platforms/js/NotificationsSupport.hx`
+- `platforms/js/PdfClip.hx`
+- `platforms/js/ProgressiveWebTools.hx`
+- `platforms/js/PublicKeyCredentialOptions.hx`
+- `platforms/js/TextInputSanitizer.hx`
+- `platforms/js/Thread.hx`
+- `platforms/js/Vscode.hx`
+- `platforms/js/WebClip.hx`
+- `platforms/js/WebRTCSupport.hx`
+- `platforms/js/WebSocketServer.hx`
+- `platforms/js/WebSocketServerSupport.hx`
+- `platforms/js/WebSocketSupport.hx`
+- `platforms/js/js/BinaryBuffer.hx`
+- `platforms/js/js/BinaryParser.hx`
+
+Named by the files above but not read, and so **not** counted as covered — a
+later slice takes them whole: `www_source/sw.js` and `www/sw.min.js` (the
+service worker the progressive-web natives drive), `platforms/js/Util.hx`,
+`platforms/js/RenderSupport.hx` and `platforms/js/TextClip.hx` (the remaining
+DOMPurify callers), `lib/math/crypto.flow`.
+
 ## Next
 
-116 of roughly 350 files in the listed surface are covered. Areas 1 and 2 are
-done: area 1 holds nothing further under `lib/formats/` but test files, and the
-Java string and UTF-8 decoders it reaches are read.
+141 of roughly 350 files in the listed surface are covered. Areas 1 and 2 are
+done. Area 3 is started: the HTTP, frame, service-worker, WebAuthn, WebSocket,
+file and core natives are read.
 
-Remaining: area 3, the browser runtime under `platforms/js/**` — `Native.hx`,
-`HttpSupport.hx`, the DOMPurify use, postMessage, URL and cookie handling and
-WebClip — and then the rest of area 4, the server natives and libraries in
-`platforms/java` (http, websocket, `Database.java`, `FlowJwt`, `FlowCrypto`,
-`FlowPassword`) and in `lib/server/**`, `lib/net/**`, `lib/fs/**`,
-`lib/sys/process.flow`, `lib/jwt.flow`, `lib/crypto_aes.flow`,
-`lib/password.flow` and `lib/webauthn`. Area 5 last.
+Remaining in area 3: the renderer and widget files that also touch the DOM —
+`RenderSupport.hx`, `TextClip.hx`, `DisplayObjectHelper.hx`,
+`AccessWidget.hx`, `PixiWorkarounds.hx`, `VideoClip.hx`, `SoundSupport.hx`,
+`Util.hx` — and the service worker under `www_source/`.
+
+Then area 4, the server natives and libraries: `platforms/java` http,
+websocket, `Database.java`, `FlowJwt`, `FlowCrypto`, `FlowPassword`; the Node
+natives in `platforms/js`; and `lib/server/**`, `lib/net/**`, `lib/fs/**`,
+`lib/sys/process.flow`, `lib/jwt.flow`, `lib/math/crypto.flow`,
+`lib/crypto_aes.flow`, `lib/password.flow` and `lib/webauthn`. Area 5 last.
