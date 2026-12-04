@@ -1238,11 +1238,10 @@ self.addEventListener('fetch', function(event) {
   function fetchResource(requestData, checkIfNotModified) {
 
     var doCacheFn = function(response) {
-      var fixedRequest = prepareRequestToCache(requestData);
-
       // Cache the request if it's match any customized filter or
       // automatically cache uncached static resources
       if (requestData.isCustomCaching || requestData.isStaticCaching || requestData.isAppMainRequest) {
+        var fixedRequest = prepareRequestToCache(requestData);
         caches.open(requestData.usedCacheName).then(function(cache) {
           cache.put(fixedRequest, response.clone());
 
@@ -1492,6 +1491,7 @@ self.addEventListener('fetch', function(event) {
 
     return fn().then(function(requestData2) {
       addTimingsStep("makeResponse fn");
+      var response;
       // The preliminary URL/method check also admits candidates whose parameters
       // don't match (POST parameters aren't available until the body is read).
       if (!requestData2.isCustomCaching && !requestData2.isStaticCaching && !requestData2.isAppMainRequest) {
@@ -1499,19 +1499,18 @@ self.addEventListener('fetch', function(event) {
           addRequestStatus("failed");
           return Promise.reject();
         }
-        addRequestStatus("skipped");
-        return moveJwtToHeaders(request).then(function(networkRequest) { return fetch(networkRequest); });
+        response = fetchResource(requestData2, false);
       } else if (requestData2.originalRequest.headers.get('range')) {
         return buildRangeResponse(requestData2);
       } else {
-        return buildResponse(requestData2).then(function(result) {
-          addTimingsStep("some last step");
-          requestTimings.duration = (Date.now() - requestTimings.startTimestamp);
-          requestsTimings.push(requestTimings);
-
-          return result;
-        });
+        response = buildResponse(requestData2);
       }
+      return response.then(function(result) {
+        addTimingsStep("some last step");
+        requestTimings.duration = (Date.now() - requestTimings.startTimestamp);
+        requestsTimings.push(requestTimings);
+        return result;
+      });
     });
   }
 
