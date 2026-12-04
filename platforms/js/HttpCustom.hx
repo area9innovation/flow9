@@ -231,8 +231,7 @@ class HttpCustom extends haxe.Http {
 			if( method != 'GET')
 				r.open(method, url, async);
 			else if( uri != null ) {
-				var question = url.split("?").length <= 1;
-				r.open("GET",url+(if( question ) "?" else "&")+uri,async);
+				r.open("GET", HttpSupport.appendQuery(url, uri), async);
 				uri = null;
 			} else
 				r.open("GET",url,async);

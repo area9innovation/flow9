@@ -5,7 +5,6 @@ import js.node.Https;
 import js.node.http.IncomingMessage;
 
 import js.node.Url;
-import js.node.Querystring;
 
 import js.node.Fs;
 #else
@@ -23,6 +22,19 @@ class HttpSupport {
 	static var TimeoutInterval = 1200000;	// twenty minutes in ms
 
 	static var defaultResponseEncoding = null;
+
+	#if js
+	private static function encodeParameters(params : Array<Array<String>>) : String {
+		return [for (p in params) StringTools.urlEncode(p[0]) + "=" + StringTools.urlEncode(p[1])].join("&");
+	}
+
+	public static function appendQuery(url : String, query : String) : String {
+		if (query == "") return url;
+		var hash = url.indexOf("#");
+		var path = hash < 0 ? url : url.substring(0, hash);
+		return path + (path.indexOf("?") < 0 ? "?" : "&") + query + (hash < 0 ? "" : url.substr(hash));
+	}
+	#end
 
 	#if (js && !flow_nodejs)
 	private static var XMLHttpRequestOverriden : Bool = false;
@@ -141,15 +153,8 @@ class HttpSupport {
 			options.headers["Content-Type"] = "application/x-www-form-urlencoded";
 		}
 
-		var queryString = "";
-		for (pair in params) {
-			var key = pair[0];
-			var val = pair[1];
-
-			queryString += key + "=" + Querystring.escape(val) + "&";
-		}
-
-		queryString = queryString.substr(0, queryString.length - 1);
+		var queryString = encodeParameters(params);
+		if (!post) options.path = appendQuery(options.path, queryString);
 
 		var responseHandler = function(response : IncomingMessage) {
 			response.setEncoding('utf8');
@@ -186,21 +191,14 @@ class HttpSupport {
 			onErrorFn(error.message);
 		});
 
-		request.write(queryString);
+		if (post) request.write(queryString);
 		request.end();
 		#else
 		#if js
 		if (!XMLHttpRequestOverriden) overrideXMLHttpRequest();
 
 		if (isBinflow(url) && Util.getParameter("arraybuffer") != "0") {
-			var query = Lambda.fold(params, function(kv, query) {
-				return query + "&" + kv[0] + "=" + kv[1];
-			}, "");
-
-			if (url.indexOf("?") < 0) query = "?" + query;
-			else query = "&" + query;
-
-			doBinflowHttpRequest(url + query, onDataFn, onErrorFn, null, onStatusFn);
+			doBinflowHttpRequest(appendQuery(url, encodeParameters(params)), onDataFn, onErrorFn, null, onStatusFn);
 			return;
 		}
 		#end
@@ -306,8 +304,8 @@ class HttpSupport {
 			responseEncoding = defaultResponseEncoding;
 		}
 
-		if ((method == 'DELETE' || method == 'PATCH' || method == "PUT") && !Lambda.exists(headers, function(h) return h[0] == "If-Match")) {
-			headers.push(["If-Match", "*"]);
+		if ((method == 'DELETE' || method == 'PATCH' || method == "PUT") && !Lambda.exists(headers, function(h) return h[0].toLowerCase() == "if-match")) {
+			headers = headers.concat([["If-Match", "*"]]);
 		}
 
 		#if (flow_nodejs || nwjs)
@@ -335,17 +333,9 @@ class HttpSupport {
 		}
 
 		if (data == "") {
-			var queryString = "";
-			for (pair in params) {
-				var key = pair[0];
-				var val = pair[1];
-
-				queryString += key + "=" + Querystring.escape(val) + "&";
-			}
-
-			queryString = queryString.substr(0, queryString.length - 1);
-
-			data = queryString;
+			var query = encodeParameters(params);
+			if (method == "GET") options.path = appendQuery(options.path, query);
+			else data = query;
 		}
 
 		var responseHandler = function(response : IncomingMessage) {
@@ -402,8 +392,6 @@ class HttpSupport {
 				http.cancel();
 			}
 		}
-		var timeoutInspector = haxe.Timer.delay(checkTimeout, TimeoutInterval);
-
 		if (data != "") {
 			http.setPostData(data);
 		}
@@ -413,13 +401,6 @@ class HttpSupport {
 		if (!XMLHttpRequestOverriden) overrideXMLHttpRequest();
 
 		if (isBinflow(url) && Util.getParameter("arraybuffer") != "0") {
-			var query = Lambda.fold(params, function(kv, query) {
-				return query + "&" + kv[0] + "=" + kv[1];
-			}, "");
-
-			if (url.indexOf("?") < 0) query = "?" + query;
-			else query = "&" + query;
-
 			var responseStatus = 0;
 			var onStatusFn = function (status) {
 				responseStatus = status;
@@ -429,10 +410,11 @@ class HttpSupport {
 				onResponseFn(responseStatus, data, []);
 			}
 
-			doBinflowHttpRequest(url + query, onDataFn, onDataFn, null, onStatusFn);
+			doBinflowHttpRequest(appendQuery(url, encodeParameters(params)), onDataFn, onDataFn, null, onStatusFn);
 			return;
 		}
 		#end
+		var timeoutInspector = haxe.Timer.delay(checkTimeout, TimeoutInterval);
 
 		#if (js && !nwjs)
 		http.onResponse = function (status: Int, data: String, headers: Array<Array<String>>) {
@@ -609,20 +591,7 @@ class HttpSupport {
 		setupTimeout();
 
 		// Prepare URL with query parameters for GET requests
-		var finalUrl = url;
-		if (method == "GET" && params.length > 0) {
-			var queryParts = [];
-			for (param in params) {
-				queryParts.push(param[0] + "=" + untyped encodeURIComponent(param[1]));
-			}
-
-			var queryString = queryParts.join("&");
-			if (finalUrl.indexOf("?") >= 0) {
-				finalUrl += "&" + queryString;
-			} else {
-				finalUrl += "?" + queryString;
-			}
-		}
+		var finalUrl = method == "GET" ? appendQuery(url, encodeParameters(params)) : url;
 
 		// Setup request
 		xhr.open(method, finalUrl, async);
@@ -725,12 +694,7 @@ class HttpSupport {
 			if (data != "") {
 				xhr.send(data);
 			} else if (params.length > 0) {
-				// Build form data
-				var formData = [];
-				for (param in params) {
-					formData.push(param[0] + "=" + untyped encodeURIComponent(param[1]));
-				}
-				xhr.send(formData.join("&"));
+				xhr.send(encodeParameters(params));
 			} else {
 				xhr.send();
 			}
@@ -799,11 +763,9 @@ class HttpSupport {
 		// Prepare the payload
 		var payload = data;
 		if (data == "" && params.length > 0) {
-			var queryParts = [];
-			for (param in params) {
-				queryParts.push(param[0] + "=" + Querystring.escape(param[1]));
-			}
-			payload = queryParts.join("&");
+			var query = encodeParameters(params);
+			if (method == "GET") options.path = appendQuery(options.path, query);
+			else payload = query;
 		}
 
 		// Track accumulated response data
@@ -1283,4 +1245,3 @@ class HttpSupport {
 		Native.println("Default response encoding switched to '" + encodingName + "'");
 	}
 }
-
