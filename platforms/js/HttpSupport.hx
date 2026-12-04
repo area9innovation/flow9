@@ -3,6 +3,8 @@
 import js.node.Http;
 import js.node.Https;
 import js.node.http.IncomingMessage;
+import js.node.http.ClientRequest;
+import js.node.url.URL;
 
 import js.node.Url;
 import js.node.Querystring;
@@ -121,6 +123,84 @@ class HttpSupport {
 			auth: options.auth
 		};
 	}
+
+	// Follow the redirects supported by each native using a single cancellable request chain.
+	private static function sendNodeRequest(options : HttpsRequestOptions, body : String, follow302 : Bool,
+		onResponse : IncomingMessage -> Void, onError : String -> Void) : Void -> Void {
+		var active : ClientRequest = null;
+		var hops = 0;
+		function send(current : HttpsRequestOptions) {
+			var req : ClientRequest = null;
+			var received = false;
+			function receive(response : IncomingMessage) {
+				if (active != req) {
+					response.destroy();
+					return;
+				}
+				var location : String = untyped response.headers.location;
+				if (location == null || (response.statusCode != 301 && !(follow302 && response.statusCode == 302))) {
+					received = true;
+					onResponse(response);
+					return;
+				}
+
+				active = null;
+				response.destroy();
+				if (++hops > 10) {
+					onError("Too many HTTP redirects");
+					return;
+				}
+				var hostname = current.hostname == null ? "localhost" : current.hostname;
+				if (hostname.indexOf(":") >= 0) hostname = "[" + hostname + "]";
+				var protocol = current.protocol == null ? "http:" : current.protocol;
+				var path = current.path == null ? "" : current.path;
+				if (!StringTools.startsWith(path, "/")) path = "/" + path;
+				// The base contains no userinfo. Only a destination's own URL supplies auth.
+				var address = protocol + "//" + hostname + ":" + current.port + path;
+				var target = try new URL(location, address) catch (e : Dynamic) null;
+				if (target == null || (target.protocol != "http:" && target.protocol != "https:") ||
+					(protocol == "https:" && target.protocol != "https:")) {
+					onError("Unsupported HTTP redirect destination");
+					return;
+				}
+				var next = try parseUrlToNodeOptions(target.href) catch (e : Dynamic) null;
+				if (next == null) {
+					onError("Invalid HTTP redirect destination");
+					return;
+				}
+				var sameOrigin = protocol == next.protocol && current.hostname == next.hostname && current.port == next.port;
+				if (!sameOrigin && ((current.method != "GET" && current.method != "HEAD") || body != "")) {
+					onError("Cannot redirect this request to a different origin");
+					return;
+				}
+				next.method = current.method;
+				next.headers = sameOrigin ? current.headers : {};
+				send(next);
+			}
+			try {
+				req = current.protocol == "https:" ? Https.request(current, receive) : Http.request(current, receive);
+				active = req;
+				req.on('error', function(error) {
+					if (active == req && !received) {
+						active = null;
+						onError(error.message);
+					}
+				});
+				if (body != "") req.write(body);
+				req.end();
+			} catch (e : Dynamic) {
+				active = null;
+				if (req != null) req.abort();
+				onError("Could not send HTTP request");
+			}
+		}
+		send(options);
+		return function() {
+			var req = active;
+			active = null;
+			if (req != null) req.abort();
+		};
+	}
 	#end
 
 	public static function httpRequest(url : String, post : Bool, headers : Array<Array<String>>,
@@ -154,13 +234,6 @@ class HttpSupport {
 		var responseHandler = function(response : IncomingMessage) {
 			response.setEncoding('utf8');
 
-			if (response.statusCode == 301) {
-				// We have to redirect to the correct Location url
-				httpRequest(untyped response.headers.location, post, headers, params, onDataFn, onErrorFn, onStatusFn, request);
-
-				return;
-			}
-
 			onStatusFn(response.statusCode);
 
 			var rawData = "";
@@ -175,19 +248,10 @@ class HttpSupport {
 					onErrorFn(rawData);
 			});
 		};
-		if (options.protocol == "https:") {
-			request = Https.request(options, responseHandler);
-		} else {
-			request = Http.request(options, responseHandler);
-		}
-
-		request.on('error', function(error) {
+		sendNodeRequest(options, queryString, false, responseHandler, function(error) {
 			onStatusFn(0);
-			onErrorFn(error.message);
+			onErrorFn(error);
 		});
-
-		request.write(queryString);
-		request.end();
 		#else
 		#if js
 		if (!XMLHttpRequestOverriden) overrideXMLHttpRequest();
@@ -351,13 +415,6 @@ class HttpSupport {
 		var responseHandler = function(response : IncomingMessage) {
 			response.setEncoding('utf8');
 
-			if (response.statusCode == 301) {
-				// We have to redirect to the correct Location url
-				httpCustomRequestNative(untyped response.headers.location, method, headers, params, data, responseEncoding, onResponseFn, async, request);
-
-				return;
-			}
-
 			var responseHeaders : Array<Array<String>> = new Array();
 			for (key in response.headers.keys()) {
 				responseHeaders.push([key, response.headers[key]]);
@@ -373,18 +430,7 @@ class HttpSupport {
 			});
 		};
 
-		if (options.protocol == "https:") {
-			request = Https.request(options, responseHandler);
-		} else {
-			request = Http.request(options, responseHandler);
-		}
-
-		request.on('error', function(error) {
-			onResponseFn(0, error.message, []);
-		});
-
-		request.write(data);
-		request.end();
+		sendNodeRequest(options, data, false, responseHandler, function(error) onResponseFn(0, error, []));
 		#else
 		var handled = false;	// Whether the request has already completed, failed or timed out
 
@@ -744,16 +790,16 @@ class HttpSupport {
 		// Node.js implementation
 		var options : HttpsRequestOptions = parseUrlToNodeOptions(url);
 		var isCompleted = false;
-		var req = null;
+		var cancelRequest : Void -> Void = null;
 
 		// Create reusable timeout handling functions
 		var timeoutId = null;
 
 		// Function to handle timeout expiration
 		var handleTimeout = function() {
-			if (!isCompleted && req != null) {
+			if (!isCompleted && cancelRequest != null) {
 				isCompleted = true;
-				req.abort();
+				cancelRequest();
 				onErrorFn("Request timed out after " + timeout + "ms");
 			}
 		};
@@ -814,29 +860,6 @@ class HttpSupport {
 			// Set text encoding
 			response.setEncoding('utf8');
 
-			// Handle redirects
-			if (response.statusCode == 301 || response.statusCode == 302) {
-				if (timeoutId != null) {
-					timeoutId.stop(); // Changed from haxe.Timer.clear(timeoutId)
-				}
-
-				var redirectUrl = null;
-				// Safely access location header
-				var headersObj = response.headers;
-				if (headersObj != null && Reflect.hasField(headersObj, "location")) {
-					redirectUrl = Reflect.field(headersObj, "location");
-				}
-
-				if (redirectUrl != null) {
-					// Follow redirect
-					httpStreamingRequestNative(
-						redirectUrl, method, headers, params, data, responseEncoding,
-						onChunkFn, onCompleteFn, onErrorFn, async, timeout
-					);
-					return; // Exit callback early for redirect
-				}
-			}
-
 			// Extract headers
 			var responseHeaders : Array<Array<String>> = [];
 			var headersObj = response.headers;
@@ -884,41 +907,20 @@ class HttpSupport {
 			});
 		};
 
-		// Create the request
-		var req = null;
-		if (options.protocol == "https:") {
-			req = Https.request(options, responseHandler);
-		} else {
-			req = Http.request(options, responseHandler);
-		}
-
-		// Handle request errors
-		req.on('error', function(err) {
+		cancelRequest = sendNodeRequest(options, payload, true, responseHandler, function(err) {
 			if (!isCompleted) {
 				isCompleted = true;
-				if (timeoutId != null) {
-					timeoutId.stop(); // Changed from haxe.Timer.clear(timeoutId)
-				}
-				onErrorFn(Std.string(err));
+				clearTimeout();
+				onErrorFn(err);
 			}
 		});
 
-		// Send the payload if applicable
-		if (payload != "") {
-			req.write(payload);
-		}
-
-		// End the request
-		req.end();
-
 		// Return cancellation function
 		return function() {
-			if (!isCompleted && req != null) {
-				req.abort();
+			if (!isCompleted) {
 				isCompleted = true;
-				if (timeoutId != null) {
-					timeoutId.stop(); // Changed from haxe.Timer.clear(timeoutId)
-				}
+				clearTimeout();
+				cancelRequest();
 			}
 		};
 
@@ -1283,4 +1285,3 @@ class HttpSupport {
 		Native.println("Default response encoding switched to '" + encodingName + "'");
 	}
 }
-
