@@ -1,4 +1,4 @@
-var SERVICE_WORKER_VERSION = 28;
+var SERVICE_WORKER_VERSION = 29;
 var INDEXED_DB_NAME = "serviceWorkerDb";
 var INDEXED_DB_VERSION = 1;
 var CACHE_NAME = 'flow-cache';
@@ -1492,7 +1492,16 @@ self.addEventListener('fetch', function(event) {
 
     return fn().then(function(requestData2) {
       addTimingsStep("makeResponse fn");
-      if (requestData2.originalRequest.headers.get('range')) {
+      // The preliminary URL/method check also admits candidates whose parameters
+      // don't match (POST parameters aren't available until the body is read).
+      if (!requestData2.isCustomCaching && !requestData2.isStaticCaching && !requestData2.isAppMainRequest) {
+        if (cacheMode.UseOnlyCacheInOffline && !isOnline) {
+          addRequestStatus("failed");
+          return Promise.reject();
+        }
+        addRequestStatus("skipped");
+        return moveJwtToHeaders(request).then(function(networkRequest) { return fetch(networkRequest); });
+      } else if (requestData2.originalRequest.headers.get('range')) {
         return buildRangeResponse(requestData2);
       } else {
         return buildResponse(requestData2).then(function(result) {
