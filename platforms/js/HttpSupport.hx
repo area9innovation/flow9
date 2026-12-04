@@ -5,6 +5,8 @@ import js.node.Https;
 import js.node.http.IncomingMessage;
 import js.node.http.ClientRequest;
 import js.node.url.URL;
+import js.node.Buffer;
+import js.node.StringDecoder;
 
 import js.node.Url;
 import js.node.Querystring;
@@ -233,21 +235,14 @@ class HttpSupport {
 		queryString = queryString.substr(0, queryString.length - 1);
 
 		var responseHandler = function(response : IncomingMessage) {
-			response.setEncoding('utf8');
-
 			onStatusFn(response.statusCode);
 
-			var rawData = "";
-			response.on('error', function(error) {
-				onErrorFn(error);
-			}).on('data', function(data) {
-				rawData += data;
-			}).on('end', function(error) {
+			readNodeText(response, null, function(rawData) {
 				if (response.statusCode >= 200 && response.statusCode < 400)
 					onDataFn(rawData);
 				else
 					onErrorFn(rawData);
-			});
+			}, onErrorFn);
 		};
 		sendNodeRequest(options, queryString, false, responseHandler, function(error) {
 			onStatusFn(0);
@@ -414,21 +409,14 @@ class HttpSupport {
 		}
 
 		var responseHandler = function(response : IncomingMessage) {
-			response.setEncoding('utf8');
-
 			var responseHeaders : Array<Array<String>> = new Array();
 			for (key in response.headers.keys()) {
 				responseHeaders.push([key, response.headers[key]]);
 			}
 
-			var rawData = "";
-			response.on('error', function(error) {
-				onResponseFn(response.statusCode, error, responseHeaders);
-			}).on('data', function(data) {
-				rawData += data;
-			}).on('end', function(error) {
-				onResponseFn(response.statusCode, rawData, responseHeaders);
-			});
+			readNodeText(response, null,
+				function(text) onResponseFn(response.statusCode, text, responseHeaders),
+				function(error) onResponseFn(0, error, responseHeaders));
 		};
 
 		sendNodeRequest(options, data, false, responseHandler, function(error) onResponseFn(0, error, []));
@@ -853,14 +841,8 @@ class HttpSupport {
 			payload = queryParts.join("&");
 		}
 
-		// Track accumulated response data
-		var responseData = "";
-
 		// Handle the response
 		var responseHandler = function(response : IncomingMessage) {
-			// Set text encoding
-			response.setEncoding('utf8');
-
 			// Extract headers
 			var responseHeaders : Array<Array<String>> = [];
 			var headersObj = response.headers;
@@ -873,32 +855,25 @@ class HttpSupport {
 			}
 
 			// Process data chunks as they arrive
-			response.on('data', function(chunk : String) {
+			readNodeText(response, function(chunk, loaded) {
 				if (!isCompleted) {
 					// Reset the timeout timer since we received data
 					resetTimeout();
 
-					responseData += chunk;
 					// Call chunk handler with new data and response headers
-					onChunkFn(chunk, responseData.length,
+					onChunkFn(chunk, loaded,
 						(Reflect.hasField(headersObj, "content-length") && Reflect.field(headersObj, "content-length") != null) ?
 						Std.parseFloat(Reflect.field(headersObj, "content-length")) : 0,
 						responseHeaders);
 				}
-			});
-
-			// Handle completion
-			response.on('end', function(_) {
+			}, function(responseData) {
 				if (!isCompleted) {
 					isCompleted = true;
 					// Clear timeout on completion
 					clearTimeout();
 					onCompleteFn(response.statusCode, responseData, responseHeaders);
 				}
-			});
-
-			// Handle errors
-			response.on('error', function(err) {
+			}, function(err) {
 				if (!isCompleted) {
 					isCompleted = true;
 					// Clear timeout on error
@@ -949,6 +924,55 @@ class HttpSupport {
 	public static function preloadMediaUrl(url : String, onSuccessFn : Void -> Void, onErrorFn : String -> Void) : Void {
 		// STUB; native only used in the C++ target
 	}
+
+	#if (js && (flow_nodejs || nwjs))
+	private static function readNodeText(response : IncomingMessage, onChunk : String -> Int -> Void,
+		onComplete : String -> Void, onError : String -> Void) : Void {
+		var finished = false;
+		var text = "";
+		var received = 0.0;
+		var decoder = new StringDecoder("utf8");
+		function fail(message : String) {
+			if (finished) return;
+			finished = true;
+			text = "";
+			response.destroy();
+			onError(message);
+		}
+		response.on('error', function(error) fail(Std.string(error)));
+
+		var setting = js.Node.process.env["FLOW_HTTP_MAX_RESPONSE_BYTES"];
+		var limit = 0.0;
+		if (setting != null && setting != "") {
+			limit = Std.parseFloat(setting);
+			if (~/[^0-9]/.match(setting) || !Math.isFinite(limit) || limit > 9007199254740991.0) {
+				fail("Invalid FLOW_HTTP_MAX_RESPONSE_BYTES");
+				return;
+			}
+		}
+		function append(chunk : String) {
+			if (chunk == "") return;
+			try text += chunk catch (e : Dynamic) {
+				fail("HTTP response exceeds the maximum string length");
+				return;
+			}
+			if (onChunk != null) onChunk(chunk, text.length);
+		}
+		response.on('data', function(bytes : Buffer) {
+			if (finished) return;
+			received += bytes.length;
+			if (limit > 0 && received > limit) fail("HTTP response exceeds the configured byte limit");
+			else append(decoder.write(bytes));
+		}).on('end', function(_) {
+			if (finished) return;
+			append(decoder.end());
+			if (!finished) {
+				finished = true;
+				onComplete(text);
+			}
+		});
+	}
+	#end
 
 	public static function downloadFile(url : String, onDataFn : String -> Void, onErrorFn : String -> Void, onProgressFn : Float -> Float -> Void) : Void {
 		#if flash
