@@ -68,6 +68,18 @@ The following JVM properties accept positive decimal integers:
 | `flow.fastcgi.maxParamsBytes` | 262144 (256 KiB) | Total encoded CGI parameter bytes per request |
 | `flow.fastcgi.readTimeoutMillis` | 60000 (60 s) | Idle time waiting for the proxy to send more data |
 
+If the JVM runs with the legacy Java Security Manager enabled, add this
+read permission to the application’s existing policy grant:
+
+```java
+permission java.util.PropertyPermission "flow.fastcgi.*", "read";
+```
+
+This permission is needed even if no FastCGI properties are set. Java checks
+permission before reporting whether a property is present. A denied read stops
+startup so a configured bind address or lower limit cannot silently be replaced
+by its default. No policy change is needed with the Security Manager disabled.
+
 Set the proxy's request limits to match what the application accepts. If an
 input stream exceeds a limit or a read times out, the responder closes that
 connection and accepts the next one.
