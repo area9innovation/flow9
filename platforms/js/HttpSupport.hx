@@ -154,7 +154,10 @@ class HttpSupport {
 		}
 
 		var queryString = encodeParameters(params);
-		if (!post) options.path = appendQuery(options.path, queryString);
+		if (!post) {
+			options.path = appendQuery(options.path, queryString);
+			queryString = "";
+		}
 
 		var responseHandler = function(response : IncomingMessage) {
 			response.setEncoding('utf8');
@@ -191,7 +194,7 @@ class HttpSupport {
 			onErrorFn(error.message);
 		});
 
-		if (post) request.write(queryString);
+		request.write(queryString);
 		request.end();
 		#else
 		#if js
