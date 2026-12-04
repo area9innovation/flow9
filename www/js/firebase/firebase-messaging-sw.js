@@ -85,6 +85,9 @@ importScripts('../db-helper.js');
 // Initialize Firebase using the compat version for service workers
 firebase.initializeApp(firebaseConfig);
 const messaging = firebase.messaging();
+// The legacy entry keeps foreground writes on the page. The opt-in entry owns
+// all badge writes and is identifiable by its scriptURL on each delivered event.
+const ownsForegroundBadge = self.flowBadgeWorkerEntry === true;
 
 var sendMessageToClient = {
   fn: function(data) { /* Do nothing */ }
@@ -107,12 +110,17 @@ messaging.onBackgroundMessage(function(payload) {
 
   // Send message to client for internal handling
   sendMessageToClient.fn({ action: "notification", payload });
+  if (!ownsForegroundBadge && payload.data && payload.data.badge != null) {
+    return applyNotificationBadge(payload.data.badge).catch(function(err) {
+      logMessage('Failed to apply notification badge', err);
+    });
+  }
 });
 
 // A push event belongs to this worker once, even when Firebase delivers its
 // payload to several visible tabs. Only this receiver changes the shared badge.
 self.addEventListener('push', function(event) {
-  if (!event.data) return;
+  if (!ownsForegroundBadge || !event.data) return;
   var payload;
   try { payload = event.data.json(); } catch (err) { return; }
   if (payload && payload.data && payload.data.badge != null) {

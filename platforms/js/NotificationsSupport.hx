@@ -76,6 +76,11 @@ class NotificationsSupport {
     public function new() {}
 
     public static function __init__() {
+        #if (js && !flow_nodejs)
+        if (untyped __js__("typeof navigator !== 'undefined' && navigator.serviceWorker")) {
+            Browser.navigator.serviceWorker.addEventListener('message', onFirebaseBadgeMessage);
+        }
+        #end
     }
 
     public static function hasPermissionLocalNotification() : Bool {
@@ -177,21 +182,20 @@ class NotificationsSupport {
         #end
     }
 
-    private static var dbHelperLoaded : Bool = false;
+    #if (js && !flow_nodejs)
+    private static var dbHelperReady : Promise<Dynamic>;
+    #end
 
     private static function ensureDbHelper(onReady : Void->Void) : Void {
         #if (js && !flow_nodejs)
-        if (dbHelperLoaded) {
-            onReady();
-        } else {
-            Util.loadJS("js/db-helper.js").then(function(res) {
-                dbHelperLoaded = true;
-                onReady();
-            }, function(e) {
+        if (dbHelperReady == null) {
+            dbHelperReady = Util.loadJS("js/db-helper.js").catchError(function(e) {
+                dbHelperReady = null;
                 trace("Failed to load db-helper.js: " + e);
-                onReady();
+                return null;
             });
         }
+        dbHelperReady.then(function(_) { onReady(); });
         #else
         onReady();
         #end
@@ -257,6 +261,27 @@ class NotificationsSupport {
         #end
     }
 
+    #if (js && !flow_nodejs)
+    private static function onFirebaseBadgeMessage(event : Dynamic) : Void {
+        var msg = event.data;
+        if (messaging == null || msg == null || msg.isFirebaseMessaging != true || msg.messageType != 'push-received' || msg.data == null || msg.data.badge == null) return;
+        // Use the worker that delivered this message, even if a different one is now active.
+        if (event.source != null && event.source.scriptURL != null &&
+            StringTools.endsWith(new js.html.URL(event.source.scriptURL).pathname, '/firebase-messaging-badge-sw.js')) return;
+
+        // These two badge operations are also available in earlier db-helper.js versions.
+        var badge = Std.string(msg.data.badge);
+        if (badge == 'inc') {
+            incrementBadgeCount();
+        } else {
+            badge = StringTools.trim(badge);
+            if (!~/^[+-]?\d+$/.match(badge)) return;
+            var count = Std.parseFloat(badge);
+            if (count >= -2147483648.0 && count <= 2147483647.0) setBadgeCount(Std.int(count));
+        }
+    }
+    #end
+
     private static function callbackNotification(payload : Dynamic) : Void {
         var data : Array<Array<String>> = [];
         if (payload.data) {
@@ -294,7 +319,9 @@ class NotificationsSupport {
                 untyped __js__("firebase.initializeApp(firebaseConfig)");
                 Util.loadJS("https://www.gstatic.com/firebasejs/11.9.1/firebase-messaging-compat.js").then(function(res) {
                     if (untyped navigator.serviceWorker) {
-                        untyped navigator.serviceWorker.register('js/firebase/firebase-messaging-sw.js').then(function(registration) {
+                        var worker = untyped __js__("typeof useWorkerOwnedPushBadges !== 'undefined' && useWorkerOwnedPushBadges === true")
+                            ? 'js/firebase/firebase-messaging-badge-sw.js' : 'js/firebase/firebase-messaging-sw.js';
+                        untyped navigator.serviceWorker.register(worker).then(function(registration) {
                             globalFBRegistration = registration;
                             
                             messaging = untyped firebase.messaging();

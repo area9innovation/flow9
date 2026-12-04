@@ -7,42 +7,23 @@
 var BADGE_DB_NAME = "FlowBadgeDB";
 var BADGE_DB_VERSION = 1;
 
-var badgeDb = null;
-var badgeDbStatus = 'none'; // 'none', 'starting', 'ready', 'error'
+var badgeDbReady = null;
 
 function openBadgeDB() {
-	if (badgeDbStatus === 'ready' && badgeDb) {
-		return Promise.resolve(badgeDb);
-	}
-
-	if (badgeDbStatus === 'starting') {
-		return new Promise(function(resolve, reject) {
-			var checkInterval = setInterval(function() {
-				if (badgeDbStatus === 'ready') {
-					clearInterval(checkInterval);
-					resolve(badgeDb);
-				} else if (badgeDbStatus === 'error') {
-					clearInterval(checkInterval);
-					reject(new Error('Failed to open badge database'));
-				}
-			}, 100);
-		});
-	}
-
-	badgeDbStatus = 'starting';
-
-	return new Promise(function(resolve, reject) {
+	if (badgeDbReady) return badgeDbReady;
+	// All callers join the same open, so their transactions start in call order.
+	badgeDbReady = new Promise(function(resolve, reject) {
 		var request = indexedDB.open(BADGE_DB_NAME, BADGE_DB_VERSION);
 
 		request.onerror = function() {
-			badgeDbStatus = 'error';
 			reject(request.error);
 		};
 
 		request.onsuccess = function() {
-			badgeDb = request.result;
-			badgeDbStatus = 'ready';
-			resolve(badgeDb);
+			var db = request.result;
+			db.onversionchange = function() { db.close(); badgeDbReady = null; };
+			db.onclose = function() { badgeDbReady = null; };
+			resolve(db);
 		};
 
 		request.onupgradeneeded = function(e) {
@@ -51,7 +32,11 @@ function openBadgeDB() {
 				db.createObjectStore('badge');
 			}
 		};
+	}).catch(function(error) {
+		badgeDbReady = null;
+		throw error;
 	});
+	return badgeDbReady;
 }
 
 function normalizeBadgeCount(value) {
