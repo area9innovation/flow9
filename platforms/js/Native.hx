@@ -2972,13 +2972,21 @@ Native.memoryLeakReset();
 		getUrlBasic(u, t, delay);
 	}
 
+	#if (js && !flow_nodejs)
+	// Window target keywords are ASCII case-insensitive; other names must retain their identity.
+	private static var blankTarget = ~/^_[Bb][Ll][Aa][Nn][Kk]$/;
+	private static function isNewTabTarget(target : String) : Bool {
+		return target == "" || blankTarget.match(target);
+	}
+	#end
+
 	public static function getUrlBasic(u : String, t : String, ?autoCloseDelay : Int = -1) : Void {
 		#if (js && !flow_nodejs)
 		try {
 			// Use noopener for _blank targets to prevent reverse tabnabbing.
 			// but only when we don't need a reference to the opened window (autoCloseDelay).
 			var needsRef = (autoCloseDelay >= 0);
-			var newTab = t != null && t.toLowerCase() == "_blank";
+			var newTab = isNewTabTarget(t);
 			var features = (newTab && !needsRef) ? "noopener" : "";
 			var openedWindow = Browser.window.open(u, t, features);
 			if (needsRef && openedWindow != null) {
@@ -3000,7 +3008,7 @@ Native.memoryLeakReset();
 		try {
 			// noopener causes window.open to return null even on success,
 			// so for _blank targets we assume success if no exception is thrown.
-			if (t != null && t.toLowerCase() == "_blank") {
+			if (isNewTabTarget(t)) {
 				Browser.window.open(u, t, "noopener");
 				return true;
 			}
