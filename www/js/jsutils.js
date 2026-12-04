@@ -10,9 +10,10 @@ function mergePredefinedParams(result, predefined) {
 function getUrlParameter(n, s) {
 	var predefined = "";
 	if (typeof predefinedBundleParams != "undefined") {
-		for (var i = 0; i < predefinedBundleParams.length; i++) {
+		// Match the last-value precedence used when Flow reads the merged pairs.
+		for (var i = predefinedBundleParams.length - 1; i >= 0; i--) {
 			var item = predefinedBundleParams[i];
-			if (i.length == 2 && item[0] == n) {
+			if (Array.isArray(item) && item.length == 2 && item[0] == n) {
 				predefined = item[1];
 				break
 			}
