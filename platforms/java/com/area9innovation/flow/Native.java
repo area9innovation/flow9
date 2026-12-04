@@ -373,7 +373,7 @@ public class Native extends NativeHost {
 	}
 
 	public static final int strRangeIndexOf(String str, String substr, Integer start, Integer end) {
-		if (str == "" || start < 0)
+		if (str.isEmpty() || start < 0)
 			return -1;
 		end = (end > str.length() || end < 0) ? str.length() : end;
 
@@ -1026,7 +1026,7 @@ public class Native extends NativeHost {
 	}
 
 	public static final String getTargetName() {
-		String osName = System.getProperty("os.name").toLowerCase();
+		String osName = System.getProperty("os.name").toLowerCase(Locale.ROOT);
 		int space_ind = osName.indexOf(" ");
 		osName = osName.substring(0, space_ind == -1 ? osName.length() : space_ind);
 		return  osName + ",java";
