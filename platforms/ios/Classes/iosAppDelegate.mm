@@ -368,6 +368,66 @@ static BOOL sheduledFailToRegisterForRemoteNotifications = NO;
     }];
 }
 
+// Library/www is the copy of the bundle's www that web views load local pages from (see doCreateWebWidget). It used to be
+// copied only when it did not exist, so an app update kept the web files of the first install. Now every launch copies
+// again each bundle file that differs from its copy in type, size or modification date. Files that are only in
+// Library/www stay.
+static void syncBundleWwwToLibrary(NSString * source_dir, NSString * target_dir) {
+    NSFileManager * file_manager = [NSFileManager defaultManager];
+
+    if (![file_manager fileExistsAtPath: target_dir]) {
+        NSError * copy_error = nil;
+        if (![file_manager copyItemAtPath: source_dir toPath: target_dir error: &copy_error])
+            LogE(@"Cannot copy www to Library: %@", copy_error);
+        return;
+    }
+
+    NSDirectoryEnumerator * source_files = [file_manager enumeratorAtPath: source_dir];
+    NSString * relative_path = nil;
+    int updated = 0;
+    int failed = 0;
+
+    while ((relative_path = [source_files nextObject]) != nil) {
+        @autoreleasepool {
+            NSDictionary * source_attributes = [source_files fileAttributes];
+            NSString * target_path = [target_dir stringByAppendingPathComponent: relative_path];
+            NSDictionary * target_attributes = [file_manager attributesOfItemAtPath: target_path error: nil];
+            BOOL is_same_type = target_attributes != nil && [[target_attributes fileType] isEqualToString: [source_attributes fileType]];
+
+            if ([[source_attributes fileType] isEqualToString: NSFileTypeDirectory]) {
+                if (!is_same_type) {
+                    if (target_attributes != nil) [file_manager removeItemAtPath: target_path error: nil];
+                    [file_manager createDirectoryAtPath: target_path withIntermediateDirectories: YES attributes: nil error: nil];
+                }
+                continue;
+            }
+
+            NSDate * source_date = [source_attributes fileModificationDate];
+            // A tolerance, as file systems keep the dates with different precision
+            BOOL is_same_file = is_same_type
+                && [target_attributes fileSize] == [source_attributes fileSize]
+                && fabs([[target_attributes fileModificationDate] timeIntervalSinceDate: source_date]) < 1.0;
+
+            if (is_same_file) continue;
+
+            if (target_attributes != nil) [file_manager removeItemAtPath: target_path error: nil];
+
+            NSError * copy_error = nil;
+            NSString * source_path = [source_dir stringByAppendingPathComponent: relative_path];
+            if ([file_manager copyItemAtPath: source_path toPath: target_path error: &copy_error]) {
+                // The copy must carry the bundle's date, or the next launch copies the file again
+                [file_manager setAttributes: @{ NSFileModificationDate : source_date } ofItemAtPath: target_path error: nil];
+                updated++;
+            } else {
+                LogE(@"Cannot update www/%@ in Library: %@", relative_path, copy_error);
+                failed++;
+            }
+        }
+    }
+
+    LogI(@"www in Library: %d files updated from the bundle, %d failed", updated, failed);
+}
+
 - (void) initFlowRunner
 {
     [GLViewController showActivityIndicator];
@@ -400,15 +460,11 @@ static BOOL sheduledFailToRegisterForRemoteNotifications = NO;
     LogI(@"Flow local storage path: %@", flow_local_storage_path);
     LocalStore->SetBasePath( [flow_local_storage_path UTF8String] );
     
-    // Copy www bundle to Library to access preloaded content
+    // Copy www bundle to Library to access preloaded content, and update the copy after an app update
     NSString* wwwTargetDirectory = [applicationLibraryDirectory() stringByAppendingString: @"/www/"];
     NSURL* wwwSourceDirectoryUrl = [[[NSBundle mainBundle] resourceURL] URLByAppendingPathComponent:@"www"];
-    
-    if (![[NSFileManager defaultManager] fileExistsAtPath:wwwTargetDirectory]) {
-        NSError *copyError = nil;
-        [[NSFileManager defaultManager] copyItemAtPath:[wwwSourceDirectoryUrl path] toPath:wwwTargetDirectory error:&copyError];
-    }
-    
+    syncBundleWwwToLibrary([wwwSourceDirectoryUrl path], wwwTargetDirectory);
+
 
     CFURLRef cwd = (CFURLRef)[NSURL fileURLWithPath: flow_local_storage_path isDirectory: YES];
     char path[PATH_MAX];
