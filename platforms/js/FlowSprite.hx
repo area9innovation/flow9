@@ -143,6 +143,12 @@ class FlowSprite extends Sprite {
 		return type != null && ~/^(apng|avif|bmp|gif|ico|jfif|jpe?g|jxl|png|tiff?|webp)$/i.match(type);
 	}
 
+	// Pixi checks the whole URL, including its fragment, when selecting its SVG dimension
+	// loader. Data URIs that Pixi can decompose are decoded inline instead of using XHR.
+	private static inline function pixiUsesSvgXhr(source : String) : Bool {
+		return untyped Utils.getUrlFileExtension(source) == "svg" && Utils.decomposeDataUri(source) == null;
+	}
+
 	private static function shouldInspectSvg(source : String) : Bool {
 		// Pixi handles bare inline data itself. Separate a view (or the legacy
 		// #picture.svg marker) from the payload before Pixi tries to decode it.
@@ -362,7 +368,7 @@ class FlowSprite extends Sprite {
 
 	private function loadTexture() : Void {
 		retries++;
-		if (svgImageUrl == null && shouldInspectSvg(url)) {
+		if (svgImageUrl == null && (pixiUsesSvgXhr(url) || shouldInspectSvg(url))) {
 			var xhr = new js.html.XMLHttpRequest();
 			xhr.open("GET", url, true);
 			if (!Platform.isIE && !Platform.isEdge) xhr.overrideMimeType("image/svg+xml");

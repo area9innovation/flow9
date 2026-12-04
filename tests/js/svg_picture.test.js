@@ -27,9 +27,10 @@ after(async () => { if (browser) await browser.close(); });
 async function openPicture(t, url, scale = 1, body, contentType = 'image/svg+xml', requests = [], options = {}) {
 	const context = await browser.newContext({ deviceScaleFactor: scale, serviceWorkers: 'block' });
 	t.after(() => context.close());
+	if (options.cookies) await context.addCookies(options.cookies);
 	const asset = url && new URL(url);
 	if (asset) asset.hash = '';
-	await context.route('**/*', route => {
+	await context.route('**/*', async route => {
 		const request = new URL(route.request().url());
 		if (request.origin === pageOrigin && request.pathname === '/index.html') {
 			const headers = options.csp ? {'content-security-policy': options.csp} : {};
@@ -40,7 +41,8 @@ async function openPicture(t, url, scale = 1, body, contentType = 'image/svg+xml
 			const headers = options.cors === false ? {} : options.cors === 'anonymous'
 				? {'access-control-allow-origin': '*'}
 				: {'access-control-allow-origin': pageOrigin, 'access-control-allow-credentials': 'true'};
-			return route.fulfill({ contentType, headers, body: body ?? pictures[request.pathname] });
+			const responseBody = typeof body === 'function' ? await body(route.request()) : body ?? pictures[request.pathname];
+			return route.fulfill({ contentType, headers, body: responseBody });
 		}
 		return route.abort();
 	});
@@ -177,6 +179,42 @@ test('anonymous canvas image still loads when credentialed inspection is refused
 	});
 	assert.deepEqual(await canvasPixel(page, url, true), [1, 1, 255, 0, 0, 255]);
 });
+
+for (const enabled of [true, false]) {
+	test(`Flow owns Pixi's fragment-triggered SVG request, credentials ${enabled}`, async t => {
+		// Different origins on the same site: an ordinary palette cookie distinguishes the
+		// two XHR modes without depending on third-party cookie settings or a live server.
+		const origin = pageOrigin + ':8443', url = origin + '/image?id=7';
+		const reads = [];
+		const body = async request => {
+			const red = (await request.headerValue('cookie')) === 'palette=red';
+			if (request.resourceType() === 'xhr') reads.push(red);
+			return `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="4"><view id="sample.svg" viewBox="4 0 4 4" preserveAspectRatio="none"/><rect width="8" height="4" fill="blue"/><rect x="4" width="4" height="4" fill="${red ? 'red' : 'blue'}"/></svg>`;
+		};
+		const page = await openPicture(t, url + '#sample.svg', 1, body, 'image/svg+xml', [], {
+			params: {credentials: enabled ? 'on' : 'off'}, cookies: [{name:'palette', value:'red', url:origin+'/', sameSite:'Lax'}]
+		});
+		assert.deepEqual(reads, []); // HTML used a normal image.
+		const canvasPage = new URL(page.url());
+		canvasPage.searchParams.set('renderer', 'canvas');
+		canvasPage.searchParams.set('picture_fixture', 'ready');
+		await page.goto(canvasPage.href);
+		await page.waitForFunction(() => document.title === 'Picture fixture ready');
+		const blue = [8, 4, 0, 0, 255, 255];
+		assert.deepEqual(await canvasPixel(page, url + '#sample.svg'), enabled ? [8, 4, 255, 0, 0, 255] : blue);
+		for (const suffix of ['', '#east.view', '#photo.png?label=sample.svg']) {
+			assert.deepEqual(await canvasPixel(page, url + suffix, true), blue);
+		}
+		assert.deepEqual(reads, [enabled]);
+		await page.evaluate(url => new Promise((resolve, reject) => {
+			const texture = PIXI.Texture.fromImage(url, true);
+			const timeout = setTimeout(() => reject(Error('page texture did not load')), 3000);
+			texture.baseTexture.once('loaded', () => { clearTimeout(timeout); resolve(); });
+			texture.baseTexture.once('error', () => { clearTimeout(timeout); reject(Error('page texture failed')); });
+		}), url + '#page.svg');
+		assert.deepEqual(reads, [enabled, false]); // A separate page-created Pixi texture retains its default.
+	});
+}
 
 for (const scale of [1, 2]) {
 	test(`html2form decodes the legacy SVG at ${scale}x`, async t => {
