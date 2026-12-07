@@ -36,6 +36,31 @@ const createSanitizer = function(purify) {
 	return new Function('DOMPurify', 'return ' + sanitizerSource.trim())(purify || DOMPurify);
 };
 
+test('policy changes recheck short and last-text tokens', function() {
+	const createPurify = require(path.join(root, 'www', 'js', 'purify', 'purify.min.js'));
+	const first = createPurify(window);
+	const second = createPurify(window);
+	const host = new Function('DOMPurify', `return {
+		sanitize: ${sanitizerSource},
+		use: function(purifier) { DOMPurify = purifier; }
+	}`)(first);
+	// Use a single tag per text so a new short token can't force a check of a cached long token.
+	for (const tag of ['<br>', '<br title="' + 'a'.repeat(300) + '">']) {
+		const text = 'Title' + tag + 'Note';
+		host.use(first);
+		assert.strictEqual(host.sanitize(text), text);
+		second.setConfig({FORBID_TAGS: ['br']});
+		host.use(second);
+		assert.strictEqual(host.sanitize(text), 'TitleNote');
+		second.clearConfig();
+		host.sanitize.clearCache();
+		assert.strictEqual(host.sanitize(text), text);
+		second.setConfig({FORBID_TAGS: ['br']});
+		host.sanitize.clearCache();
+		assert.strictEqual(host.sanitize(text), 'TitleNote');
+	}
+});
+
 // The input value is not rendered, the danger is a consumer rendering it as HTML in any context.
 // All dangerous texts call alert, so other handlers and urls (e.g. onerror=</p from '<img onerror=' + '</p>')
 // come from the consumer markup and are not under control of the user.
