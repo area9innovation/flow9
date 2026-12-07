@@ -1,4 +1,4 @@
-var SERVICE_WORKER_VERSION = 28;
+var SERVICE_WORKER_VERSION = 29;
 var INDEXED_DB_NAME = "serviceWorkerDb";
 var INDEXED_DB_VERSION = 1;
 var CACHE_NAME = 'flow-cache';
@@ -1238,11 +1238,10 @@ self.addEventListener('fetch', function(event) {
   function fetchResource(requestData, checkIfNotModified) {
 
     var doCacheFn = function(response) {
-      var fixedRequest = prepareRequestToCache(requestData);
-
       // Cache the request if it's match any customized filter or
       // automatically cache uncached static resources
       if (requestData.isCustomCaching || requestData.isStaticCaching || requestData.isAppMainRequest) {
+        var fixedRequest = prepareRequestToCache(requestData);
         caches.open(requestData.usedCacheName).then(function(cache) {
           cache.put(fixedRequest, response.clone());
 
@@ -1492,17 +1491,26 @@ self.addEventListener('fetch', function(event) {
 
     return fn().then(function(requestData2) {
       addTimingsStep("makeResponse fn");
-      if (requestData2.originalRequest.headers.get('range')) {
+      var response;
+      // The preliminary URL/method check also admits candidates whose parameters
+      // don't match (POST parameters aren't available until the body is read).
+      if (!requestData2.isCustomCaching && !requestData2.isStaticCaching && !requestData2.isAppMainRequest) {
+        if (cacheMode.UseOnlyCacheInOffline && !isOnline) {
+          addRequestStatus("failed");
+          return Promise.reject();
+        }
+        response = fetchResource(requestData2, false);
+      } else if (requestData2.originalRequest.headers.get('range')) {
         return buildRangeResponse(requestData2);
       } else {
-        return buildResponse(requestData2).then(function(result) {
-          addTimingsStep("some last step");
-          requestTimings.duration = (Date.now() - requestTimings.startTimestamp);
-          requestsTimings.push(requestTimings);
-
-          return result;
-        });
+        response = buildResponse(requestData2);
       }
+      return response.then(function(result) {
+        addTimingsStep("some last step");
+        requestTimings.duration = (Date.now() - requestTimings.startTimestamp);
+        requestsTimings.push(requestTimings);
+        return result;
+      });
     });
   }
 
