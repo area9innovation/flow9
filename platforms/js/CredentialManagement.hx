@@ -4,7 +4,6 @@ import haxe.io.UInt8Array;
 import js.html.Uint8Array;
 import js.html.ArrayBuffer;
 import haxe.io.Bytes;
-import haxe.crypto.BaseCode;
 import haxe.crypto.Base64;
 import haxe.Json;
 import PublicKeyCredentialOptions;
@@ -144,12 +143,12 @@ class CredentialManagement {
         ?userVerification : UserVerificationRequirement
     ) : Array<AuthenticatorSelectionCriteria> {
 
+        if (authenticatorAttachment == null && requireResidentKey == null && userVerification == null) return [];
         var asc : AuthenticatorSelectionCriteria = {};
         if (authenticatorAttachment != null) Reflect.setField(asc, "authenticatorAttachment", authenticatorAttachment);
         if (requireResidentKey != null) Reflect.setField(asc, "requireResidentKey", requireResidentKey);
         if (userVerification != null) Reflect.setField(asc, "userVerification", userVerification);
-        var arr : Array<AuthenticatorSelectionCriteria> = (asc != {}) ? [asc] : [];
-        return arr;
+        return [asc];
     }
 
     public static function makePublicKeyCredentialUserEntityNative(
@@ -160,7 +159,7 @@ class CredentialManagement {
     ) : Array<PublicKeyCredentialUserEntity> {
 
         var pkcue : PublicKeyCredentialUserEntity = {
-            id: UInt8Array.fromBytes(Base64.decode(id), 0),
+            id: UInt8Array.fromBytes(decodeUserId(id), 0),
             name: name,
             displayName: displayName,
         };
@@ -183,9 +182,6 @@ class CredentialManagement {
         var arr : Array<PublicKeyCredentialRPEntity> = [pkcrpe];
         return arr;
     }
-
-    // it seems that we need it for php part
-    private static var URL_BYTES : Bytes = Bytes.ofString("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_");
 
     private static function makeCredentialCreationOptions(
         rp : PublicKeyCredentialRPEntity,
@@ -234,11 +230,23 @@ class CredentialManagement {
     }
 
     private static function base64UrlEncode(bytes : Bytes) : String {
-        return new BaseCode(CredentialManagement.URL_BYTES).encodeBytes(bytes).toString();
+        return Base64.urlEncode(bytes);
     }
 
     private static function base64UrlDecode(s : String) : Bytes {
-        return new BaseCode(CredentialManagement.URL_BYTES).decodeBytes(Bytes.ofString(s));
+        var bytes = Base64.urlDecode(s);
+        if (Base64.urlEncode(bytes) != s) throw "Invalid unpadded base64url";
+        return bytes;
+    }
+
+    private static function decodeUserId(id : String) : Bytes {
+        // Older registration options use standard Base64, with or without padding.
+        if (id.indexOf("+") >= 0 || id.indexOf("/") >= 0 || StringTools.endsWith(id, "=")) {
+            var bytes = Base64.decode(id);
+            if (Base64.encode(bytes, StringTools.endsWith(id, "=")) != id) throw "Invalid Base64 user ID";
+            return bytes;
+        }
+        return base64UrlDecode(id);
     }
 
     private static function arrayBufferToBytes(ab : ArrayBuffer) : Bytes {
