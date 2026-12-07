@@ -2043,36 +2043,52 @@ void ByteCodeRunner::DoPlusString(ByteCodeRunner *self, StackSlot &val1, const S
         return;
     }
 
-    const unsigned l1 = self->GetStringSize(val1);
-    const unsigned l2 = self->GetStringSize(val2);
-    if (unlikely(l1 > FLOW_MAX_STRING_LENGTH || l2 > FLOW_MAX_STRING_LENGTH - l1)) {
-        self->ReportError(HeapFull, "Concatenated string is too large.");
+    self->ConcatNonEmptyStrings(val1, val2, NULL);
+}
+
+void ByteCodeRunner::DoPlusString3(ByteCodeRunner *self, StackSlot &first, const StackSlot &second, const StackSlot &third)
+{
+    if (third.IsEmpty()) return DoPlusString(self, first, second);
+    if (second.IsEmpty()) return DoPlusString(self, first, third);
+    if (first.IsEmpty()) {
+        first = second;
+        return DoPlusString(self, first, third);
+    }
+    self->ConcatNonEmptyStrings(first, second, &third);
+}
+
+void ByteCodeRunner::ConcatNonEmptyStrings(StackSlot &first, const StackSlot &second, const StackSlot *third)
+{
+    const unsigned l1 = GetStringSize(first), l2 = GetStringSize(second);
+    const unsigned l3 = third ? GetStringSize(*third) : 0;
+    const uint64_t length = uint64_t(l1) + l2 + l3;
+    if (unlikely(length > FLOW_MAX_STRING_LENGTH)) {
+        ReportError(HeapFull, "Concatenated string is too large.");
         return;
     }
-    const unsigned length = l1 + l2;
     const unsigned bytes1 = l1 * FLOW_CHAR_SIZE, bytes2 = l2 * FLOW_CHAR_SIZE;
+    const uint64_t addr2 = FlowPtrToInt(GetStringAddr(second));
+    StackSlot result;
 
-    if (uint64_t(FlowPtrToInt(self->GetStringAddr(val1))) + bytes1 == FlowPtrToInt(self->GetStringAddr(val2)))
+    if (uint64_t(FlowPtrToInt(GetStringAddr(first))) + bytes1 == addr2 &&
+        (!third || addr2 + bytes2 == FlowPtrToInt(GetStringAddr(*third))))
     {
-        // Merge the strings in-place
-        StackSlot rv;
-        FlowPtr *rp = self->AllocateStringRef(&rv, length); // ALLOC
+        // Adjacent slices already form the complete string.
+        FlowPtr *rp = AllocateStringRef(&result, unsigned(length)); // ALLOC
         if (!rp) return;
-
-        *rp = self->GetStringAddr(val1);
-        val1 = rv;
+        *rp = GetStringAddr(first);
     }
     else
     {
-        StackSlot rv;
-        if (!self->AllocateStringBuffer(&rv, length)) return; // ALLOC
+        unicode_char *dest = AllocateStringBuffer(&result, unsigned(length)); // ALLOC
+        if (!dest) return;
 
-        // Re-read the source addresses after allocation, which can run GC.
-        FlowPtr dest = self->GetStringAddr(rv);
-        self->Memory.Copy(self->GetStringAddr(val1), dest, bytes1);
-        self->Memory.Copy(self->GetStringAddr(val2), dest + bytes1, bytes2);
-        val1 = rv;
+        // Allocation can move the operands. Read their addresses from the rooted slots again.
+        Memory.GetBytes(GetStringAddr(first), dest, bytes1);
+        Memory.GetBytes(GetStringAddr(second), dest + l1, bytes2);
+        if (third) Memory.GetBytes(GetStringAddr(*third), dest + l1 + l2, l3 * FLOW_CHAR_SIZE);
     }
+    first = result;
 }
 
 void ByteCodeRunner::DoMinus(StackSlot &val1, const StackSlot &val2) {
