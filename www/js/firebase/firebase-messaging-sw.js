@@ -85,17 +85,59 @@ importScripts('../db-helper.js');
 // Initialize Firebase using the compat version for service workers
 firebase.initializeApp(firebaseConfig);
 const messaging = firebase.messaging();
+// The legacy entry keeps foreground writes on the page. The opt-in entry owns
+// all badge writes and is identifiable by its scriptURL on each delivered event.
+const ownsForegroundBadge = self.flowBadgeWorkerEntry === true;
 
-var sendMessageToClient = {
-  fn: function(data) { /* Do nothing */ }
+const legacyBackgroundPorts = new Map();
+
+// Keep just live-client subscription metadata, never notification contents. A
+// composite key shares the existing v1 database without changing its count key.
+function subscriberKey(clientId) {
+  return ['firebase-background', self.registration.scope, clientId];
 }
 
-// Helper function to check if object is empty or null
-function isEmpty(obj) {
-  return obj == null || obj == undefined;
+function subscriberRange() {
+  return IDBKeyRange.bound(['firebase-background', self.registration.scope], subscriberKey([]));
 }
 
-// Enhanced logging specifically debugging
+function subscriberStore(mode, operation) {
+  return openBadgeDB().then(db => new Promise((resolve, reject) => {
+    const tx = db.transaction('badge', mode);
+    const request = operation(tx.objectStore('badge'));
+    tx.onabort = () => reject(tx.error);
+    tx.oncomplete = () => resolve(request.result);
+  }));
+}
+
+function removeSubscriber(clientId, subscriptionId) {
+  return subscriberStore('readwrite', store => {
+    const key = subscriberKey(clientId);
+    const read = store.get(key);
+    read.onsuccess = () => {
+      if (read.result && read.result.subscriptionId === subscriptionId) store.delete(key);
+    };
+    return read;
+  });
+}
+
+async function visitSubscribers(deliver) {
+  const records = await subscriberStore('readonly', store => store.getAll(subscriberRange()));
+  await Promise.all(records.map(async sub => {
+    const client = await clients.get(sub.clientId);
+    if (!client) return removeSubscriber(sub.clientId, sub.subscriptionId);
+    if (deliver) await deliver(client, sub);
+  }));
+}
+
+// Activation denotes a version handoff. Ordinary idle stop/wake does not run
+// this handler, so it keeps the same version's acknowledged subscriptions.
+self.addEventListener('activate', event => {
+  event.waitUntil(subscriberStore('readwrite', store => store.delete(subscriberRange()))
+    .catch(err => logMessage('Failed to clear replaced background subscriptions', err)));
+});
+
+// Worker diagnostics.
 function logMessage(message, data) {
   const logMessage = '[firebase-messaging-sw.js] ' + message;
   console.log(logMessage, data || '');
@@ -106,29 +148,42 @@ messaging.onBackgroundMessage(function(payload) {
   logMessage('FCM Background message received', payload);
 
   // Send message to client for internal handling
-  sendMessageToClient.fn({ action: "notification", payload });
-
-  // Handle badge from payload using IndexedDB
-  if (payload.data && payload.data.badge) {
-    var badgeValue = payload.data.badge;
-
-    if (badgeValue === 'inc') {
-      return incrementBadgeCount()
-        .then(function() {
-          return getBadgeCount();
-        })
-        .catch(function(err) {
-          logMessage('Failed to increment badge', err);
-        });
-    } else {
-      var badgeNum = parseInt(badgeValue, 10);
-      if (!isNaN(badgeNum)) {
-        return setBadgeCount(badgeNum)
-          .catch(function(err) {
-            logMessage('Failed to set badge', err);
-          });
-      }
+  const deliveries = [visitSubscribers(async (client, sub) => {
+    await new Promise(resolve => setTimeout(resolve, sub.delay));
+    const current = await subscriberStore('readonly', store => store.get(subscriberKey(sub.clientId)));
+    if (current && current.subscriptionId === sub.subscriptionId) {
+      client.postMessage({action: 'flow_background_notification', subscriptionId: sub.subscriptionId, payload});
     }
+  }).catch(err => logMessage('Failed to forward background message to a subscribed client', err))];
+  legacyBackgroundPorts.forEach(function(sub, key) {
+    deliveries.push(new Promise(resolve => setTimeout(resolve, sub.delay)).then(async () => {
+      if (legacyBackgroundPorts.get(key) !== sub) return;
+      const client = sub.clientId ? await clients.get(sub.clientId) : null;
+      if (sub.clientId && !client) {
+        legacyBackgroundPorts.delete(key);
+        return;
+      }
+      (sub.port || client).postMessage({ action: 'notification', payload });
+    }).catch(err => logMessage('Failed to forward background message', err)));
+  });
+  if (!ownsForegroundBadge && payload.data && payload.data.badge != null) {
+    deliveries.push(applyNotificationBadge(payload.data.badge).catch(function(err) {
+      logMessage('Failed to apply notification badge', err);
+    }));
+  }
+  return Promise.all(deliveries);
+});
+
+// A push event belongs to this worker once, even when Firebase delivers its
+// payload to several visible tabs. Only this receiver changes the shared badge.
+self.addEventListener('push', function(event) {
+  if (!ownsForegroundBadge || !event.data) return;
+  var payload;
+  try { payload = event.data.json(); } catch (err) { return; }
+  if (payload && payload.data && payload.data.badge != null) {
+    event.waitUntil(applyNotificationBadge(payload.data.badge).catch(function(err) {
+      logMessage('Failed to apply notification badge', err);
+    }));
   }
 });
 
@@ -154,49 +209,33 @@ self.addEventListener('message', function(event) {
     var delay = event.data.delay;
     if (delay < 10) delay = 10;
     
-    if (event.ports && event.ports.length > 0) {
-      var port = event.ports[0];
-      sendMessageToClient.fn = function(data) {
-        // Post message with delay - important
-        setTimeout(function() {
-          try {
-            logMessage('Posting message', data);
-            port.postMessage(data);
-          } catch (e) {
-            logMessage('Failed to send message via port', e);
-          }
-        }, delay);
-      };
-
-      respond({ action: "subscribe_on_messages", status: "OK" });
-    } else if (event.source && event.source.id) {
-        var clientId = event.source ? event.source.id : null;
-      sendMessageToClient.fn = function(data) {
-        // Post message with delay - important
-        setTimeout(function() {
-          clients.get(clientId).then(function(client) {
-            if (!isEmpty(client)) {
-              try {
-                logMessage('Posting message', data);
-                client.postMessage(data);
-              } catch (e) {
-                logMessage('Failed to send message to client', e);
-              }
-            }
-          }).catch(function(e) {
-            logMessage('Failed to get client', e);
-          });
-        }, delay);
-      };
-
+    const clientId = event.source && event.source.id;
+    const port = event.ports && event.ports[0];
+    const subscriptionId = event.data.subscriptionId;
+    if (clientId && port && typeof subscriptionId === 'string') {
+      event.waitUntil(subscriberStore('readwrite', store => store.put({clientId, subscriptionId, delay}, subscriberKey(clientId)))
+        .then(() => {
+          legacyBackgroundPorts.delete(clientId);
+          respond({action: 'subscribe_on_messages', status: 'OK', delivery: 'client'});
+          // Clean records left by navigated/closed pages even if no push arrives.
+          return visitSubscribers().catch(err => logMessage('Failed to prune subscriptions', err));
+        }, () => respond({action: 'subscribe_on_messages', status: 'Failed'})));
+    } else if (clientId || port) {
+      legacyBackgroundPorts.set(clientId || port, { clientId, port, delay });
       respond({ action: "subscribe_on_messages", status: "OK" });
     } else {
-      sendMessageToClient.fn = function(data) { /* Do nothing */ };
       respond({ action: "subscribe_on_messages", status: "Failed", error: "No client connection available" });
     }
   } else if (event.data && event.data.action == "unsubscribe_from_messages") {
-    sendMessageToClient.fn = function(data) { /* Do nothing */ };
-    respond({ action: "unsubscribe_from_messages", status: "OK" });
+    const clientId = event.source && event.source.id;
+    legacyBackgroundPorts.delete(clientId || (event.ports && event.ports[0]));
+    if (clientId && typeof event.data.subscriptionId === 'string') {
+      event.waitUntil(removeSubscriber(clientId, event.data.subscriptionId).then(
+        () => respond({action: 'unsubscribe_from_messages', status: 'OK'}),
+        () => respond({action: 'unsubscribe_from_messages', status: 'Failed'})));
+    } else {
+      respond({action: 'unsubscribe_from_messages', status: 'OK'});
+    }
   } else {
     respond({ status: "Failed", error: "Unknown operation: " + (event.data ? event.data.action : 'undefined') });
   }

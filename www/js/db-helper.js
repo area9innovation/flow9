@@ -7,42 +7,23 @@
 var BADGE_DB_NAME = "FlowBadgeDB";
 var BADGE_DB_VERSION = 1;
 
-var badgeDb = null;
-var badgeDbStatus = 'none'; // 'none', 'starting', 'ready', 'error'
+var badgeDbReady = null;
 
 function openBadgeDB() {
-	if (badgeDbStatus === 'ready' && badgeDb) {
-		return Promise.resolve(badgeDb);
-	}
-
-	if (badgeDbStatus === 'starting') {
-		return new Promise(function(resolve, reject) {
-			var checkInterval = setInterval(function() {
-				if (badgeDbStatus === 'ready') {
-					clearInterval(checkInterval);
-					resolve(badgeDb);
-				} else if (badgeDbStatus === 'error') {
-					clearInterval(checkInterval);
-					reject(new Error('Failed to open badge database'));
-				}
-			}, 100);
-		});
-	}
-
-	badgeDbStatus = 'starting';
-
-	return new Promise(function(resolve, reject) {
+	if (badgeDbReady) return badgeDbReady;
+	// All callers join the same open, so their transactions start in call order.
+	badgeDbReady = new Promise(function(resolve, reject) {
 		var request = indexedDB.open(BADGE_DB_NAME, BADGE_DB_VERSION);
 
 		request.onerror = function() {
-			badgeDbStatus = 'error';
 			reject(request.error);
 		};
 
 		request.onsuccess = function() {
-			badgeDb = request.result;
-			badgeDbStatus = 'ready';
-			resolve(badgeDb);
+			var db = request.result;
+			db.onversionchange = function() { db.close(); badgeDbReady = null; };
+			db.onclose = function() { badgeDbReady = null; };
+			resolve(db);
 		};
 
 		request.onupgradeneeded = function(e) {
@@ -51,7 +32,15 @@ function openBadgeDB() {
 				db.createObjectStore('badge');
 			}
 		};
+	}).catch(function(error) {
+		badgeDbReady = null;
+		throw error;
 	});
+	return badgeDbReady;
+}
+
+function normalizeBadgeCount(value) {
+	return Number.isFinite(value) ? Math.max(0, Math.min(0x7fffffff, Math.floor(value))) : 0;
 }
 
 function getBadgeCount() {
@@ -62,8 +51,7 @@ function getBadgeCount() {
 			var request = store.get('count');
 
 			request.onsuccess = function() {
-				var value = request.result;
-				resolve(typeof value === 'number' ? value : 0);
+				resolve(normalizeBadgeCount(request.result));
 			};
 
 			request.onerror = function() {
@@ -75,28 +63,31 @@ function getBadgeCount() {
 	});
 }
 
-function setBadgeCount(count) {
-	var badgeCount = Math.max(0, count);
-
+function writeBadgeCount(count, increment) {
 	return openBadgeDB().then(function(db) {
 		return new Promise(function(resolve, reject) {
 			var tx = db.transaction('badge', 'readwrite');
 			var store = tx.objectStore('badge');
-			var request = store.put(badgeCount, 'count');
-
-			request.onsuccess = function() {
-				if (navigator.setAppBadge) {
-					navigator.setAppBadge(badgeCount).then(resolve).catch(resolve);
-				} else {
-					resolve();
-				}
-			};
-
-			request.onerror = function() {
-				reject(request.error);
-			};
+			var badgeCount = normalizeBadgeCount(count);
+			tx.onabort = function() { reject(tx.error); };
+			tx.oncomplete = function() { resolve(badgeCount); };
+			if (increment) {
+				var read = store.get('count');
+				read.onsuccess = function() {
+					badgeCount = normalizeBadgeCount(normalizeBadgeCount(read.result) + 1);
+					store.put(badgeCount, 'count');
+				};
+			} else {
+				store.put(badgeCount, 'count');
+			}
 		});
+	}).then(function(badgeCount) {
+		if (navigator.setAppBadge) return navigator.setAppBadge(badgeCount).catch(function() {});
 	});
+}
+
+function setBadgeCount(count) {
+	return writeBadgeCount(count, false);
 }
 
 function clearBadgeCount() {
@@ -108,9 +99,19 @@ function clearBadgeCount() {
 }
 
 function incrementBadgeCount() {
-	return getBadgeCount().then(function(current) {
-		return setBadgeCount(current + 1);
-	});
+	return writeBadgeCount(0, true);
+}
+
+function applyNotificationBadge(value) {
+	if (value === 'inc') return incrementBadgeCount();
+	if (typeof value === 'string') {
+		value = value.trim();
+		if (!/^[+-]?\d+$/.test(value)) return Promise.resolve();
+		value = Number(value);
+	}
+	// Flow exposes the count as a signed 32-bit integer.
+	if (!Number.isInteger(value) || value < -0x80000000 || value > 0x7fffffff) return Promise.resolve();
+	return setBadgeCount(value);
 }
 
 if (typeof self !== 'undefined') {
@@ -118,4 +119,5 @@ if (typeof self !== 'undefined') {
 	self.setBadgeCount = setBadgeCount;
 	self.clearBadgeCount = clearBadgeCount;
 	self.incrementBadgeCount = incrementBadgeCount;
+	self.applyNotificationBadge = applyNotificationBadge;
 }
