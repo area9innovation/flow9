@@ -2691,12 +2691,13 @@ Native.memoryLeakReset();
 			var storage = session? untyped sessionStorage : untyped localStorage;
 			if (storage.length == 0) return;
 			if (useMask) {
-				var nextKey : String;
+				var matchingKeys = [];
 				for (i in 0...storage.length) {
-					nextKey = storage.key(i);
-					if (StringTools.startsWith(nextKey, mask))
-						storage.removeItem(nextKey);
+					var nextKey : String = storage.key(i);
+					if (nextKey != null && StringTools.startsWith(nextKey, mask))
+						matchingKeys.push(nextKey);
 				}
+				for (nextKey in matchingKeys) storage.removeItem(nextKey);
 			} else storage.removeItem(key);
 		} catch (e : Dynamic) {
 			Errors.report("Cannot remove key \"" + key + "\": " + e);
