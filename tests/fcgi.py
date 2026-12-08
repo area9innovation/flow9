@@ -15,6 +15,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 JAVA = ROOT / 'platforms/java'
+TEST_JVM = ('java', '-Dfile.encoding=UTF-8')
 CGI_FCGI = shutil.which('cgi-fcgi')
 LIGHTTPD = shutil.which('lighttpd')
 
@@ -34,7 +35,7 @@ def compile_example(work, *, offline=False):
 
 @contextmanager
 def responder(work, classpath, *settings):
-    cmd = ['java', '-Dflow.fastcgi.bindAddress=127.0.0.1', *settings,
+    cmd = [*TEST_JVM, '-Dflow.fastcgi.bindAddress=127.0.0.1', *settings,
            '-cp', classpath, 'tests.fcgi.fcgi', 'port=0']
     log = work / 'server.log'
     with log.open('w') as out, subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT) as server:
@@ -123,7 +124,7 @@ def main():
             check_request(address, 'POST', 'order=coffee', text)
             check_request(address, 'GET', 'page=2', b'')
         offline = compile_example(work / 'offline', offline=True)
-        subprocess.run(['java', '-cp', offline, 'tests.fcgi.fcgi', 'port=0'], input=reference_receipt,
+        subprocess.run([*TEST_JVM, '-cp', offline, 'tests.fcgi.fcgi', 'port=0'], input=reference_receipt,
                        check=True, timeout=15)
     print('FastCGI Flow request and response checks passed')
 
