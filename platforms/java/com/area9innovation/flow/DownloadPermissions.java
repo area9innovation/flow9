@@ -11,13 +11,17 @@ final class DownloadPermissions {
 	private static final Path PYTHON = Path.of("/usr/bin/python3");
 
 	static boolean hasSharedMode(Path target) throws IOException {
-		if (!"Linux".equals(System.getProperty("os.name")) || !target.getFileSystem().supportedFileAttributeViews().contains("unix")) return false;
+		if (!target.getFileSystem().supportedFileAttributeViews().contains("unix")) return false;
 		int mode = (Integer)Files.getAttribute(target, "unix:mode", LinkOption.NOFOLLOW_LINKS);
-		return (mode & 0077) != 0 && (mode & 07111) == 0 && LOCAL_STORES.contains(Files.getFileStore(target).type()) && Files.isExecutable(PYTHON);
+		if ((mode & 0077) == 0) return false;
+		if ((mode & 07111) != 0 || !"Linux".equals(System.getProperty("os.name")) || !LOCAL_STORES.contains(Files.getFileStore(target).type()) || !Files.isExecutable(PYTHON)) {
+			throw new IOException("Cannot preserve shared export permissions");
+		}
+		return true;
 	}
 
 	// NIO's Linux user-attribute view cannot see system ACLs or security labels. Work on open
-	// descriptors, and leave the completed file private if either inode has an unrecognized policy.
+	// descriptors; do not publish if either inode has an unrecognized policy.
 	private static final String RESTORE = """
 		import os, stat, sys
 		flags = os.O_NOFOLLOW | os.O_NONBLOCK
@@ -35,15 +39,15 @@ final class DownloadPermissions {
 		    sys.exit(1)
 		mode = stat.S_IMODE(old.st_mode)
 		if mode & ~0o666 or old.st_nlink != 1 or new.st_nlink != 1:
-		    sys.exit(0)
+		    sys.exit(1)
 		acl, label = 'system.posix_acl_access', 'security.selinux'
 		old_attrs, new_attrs = set(os.listxattr(source)), set(os.listxattr(stage))
 		if (old_attrs | new_attrs) - {acl, label}:
-		    sys.exit(0)
+		    sys.exit(1)
 		def attribute(fd, names, key):
 		    return os.getxattr(fd, key) if key in names else None
 		if attribute(source, old_attrs, label) != attribute(stage, new_attrs, label):
-		    sys.exit(0)
+		    sys.exit(1)
 		access = attribute(source, old_attrs, acl)
 		if old.st_gid != new.st_gid:
 		    os.fchown(stage, -1, old.st_gid)

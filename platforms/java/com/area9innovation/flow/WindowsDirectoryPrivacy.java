@@ -1,16 +1,16 @@
 package com.area9innovation.flow;
 
-import java.io.BufferedWriter;
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Base64;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
-final class WindowsDirectoryPrivacy implements AutoCloseable {
+final class WindowsDirectoryPrivacy {
 	private static final String SYSTEM = "S-1-5-18", ADMINISTRATORS = "S-1-5-32-544", CREATOR_OWNER = "S-1-3-0";
 	private static final int OBJECT_INHERIT = 1, INHERIT_ONLY = 8;
 	private static final Pattern SID = Pattern.compile("S-1-[0-9]+(?:-[0-9]+){1,15}");
@@ -50,11 +50,9 @@ final class WindowsDirectoryPrivacy implements AutoCloseable {
 		} catch { exit 1 }
 		""";
 
-	private Process process;
-	private BufferedWriter requests;
-	private DataInputStream responses;
+	private static Process process;
 
-	private void start() throws IOException {
+	private static Process start() throws IOException {
 		Path shell;
 		try {
 			shell = WindowsSystemDirectory.verifier();
@@ -64,18 +62,34 @@ final class WindowsDirectoryPrivacy implements AutoCloseable {
 		ProcessBuilder builder = new ProcessBuilder(shell.toString(), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", READ_DESCRIPTOR);
 		builder.directory(shell.getParent().toFile());
 		builder.redirectError(ProcessBuilder.Redirect.DISCARD);
-		process = builder.start();
-		process.onExit().orTimeout(10, TimeUnit.SECONDS).exceptionally(error -> process.destroyForcibly());
-		requests = process.outputWriter(StandardCharsets.US_ASCII);
-		responses = new DataInputStream(process.getInputStream());
+		return builder.start();
 	}
 
-	String verify(Path directory, boolean tempRoot) throws IOException {
-		if (process == null) start();
-		requests.write(Base64.getEncoder().encodeToString(directory.toString().getBytes(StandardCharsets.UTF_8)));
-		requests.newLine();
-		requests.flush();
-		return readReport(responses, tempRoot);
+	// Reuse the pipe, never a previous ACL decision. Requests are serialized; EOF on JVM
+	// exit ends the reader. A failed or unresponsive verifier is discarded before retry.
+	static synchronized String verify(Path directory, boolean tempRoot) throws IOException {
+		if (process == null) process = start();
+		Process child = process;
+		var reply = new CompletableFuture<Void>();
+		reply.orTimeout(10, TimeUnit.SECONDS).exceptionally(error -> { child.destroyForcibly(); return null; });
+		try {
+			var requests = child.outputWriter(StandardCharsets.US_ASCII);
+			requests.write(Base64.getEncoder().encodeToString(directory.toString().getBytes(StandardCharsets.UTF_8)));
+			requests.newLine();
+			requests.flush();
+			return readReport(new DataInputStream(child.getInputStream()), tempRoot);
+		} catch (IOException e) {
+			process = null;
+			child.destroyForcibly();
+			try {
+				child.getOutputStream().close();
+			} finally {
+				child.getInputStream().close();
+			}
+			throw e;
+		} finally {
+			reply.complete(null);
+		}
 	}
 
 	static String readReport(DataInputStream responses, boolean tempRoot) throws IOException {
@@ -84,20 +98,6 @@ final class WindowsDirectoryPrivacy implements AutoCloseable {
 		byte[] report = new byte[length];
 		responses.readFully(report);
 		return verifiedAccount(new String(report, StandardCharsets.US_ASCII), tempRoot);
-	}
-
-	@Override public void close() throws IOException {
-		if (process == null) return;
-		try (DataInputStream in = responses) {
-			if (requests == null) return;
-			requests.close(); // EOF ends this operation's request loop.
-			if (process.waitFor() != 0) throw new IOException("Windows directory verifier failed");
-		} catch (InterruptedException e) {
-			Thread.currentThread().interrupt();
-			throw new IOException("Interrupted during Windows directory verification", e);
-		} finally {
-			if (process.isAlive()) process.destroyForcibly();
-		}
 	}
 
 	static String verifiedAccount(String report, boolean tempRoot) throws IOException {
