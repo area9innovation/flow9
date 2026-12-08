@@ -485,28 +485,51 @@ strCountOfHelper(text : string, substr : string, index : int, count : int) -> in
 native strReplace : (string, string, string) -> string = Native.strReplace;
 strReplace(s : string, old : string, new : string) -> string {
 	if (old == "") s
-	else if (strlen(s) > 500) list2string(doStrReplace(s, 0, old, new, makeList(), false))
+	else if (strlen(s) > 500) list2string(doStrReplace(s, s, 0, 0, old, new, makeList()))
 	else doStrReplace2("", s, old, new, false);
 }
 
-doStrReplace(s : string, i : int, old : string, new : string, acc : List<string>, caseInsensitive : bool) -> List<string> {
-	n = strlen(s);
-	if (i < n) {
-		hit = strRangeIndexOf(if (caseInsensitive) toLowerCase(s) else s, old, i, n);
+// Source span to replace, plus the next search position after consuming that span.
+StringReplacementSpan(start : int, end : int, searchEnd : int);
+
+// Advance to the first source boundary at or after a lowercase UTF-16 offset.
+// Default Unicode lowercase keeps supplementary letters two units wide; a BMP
+// character such as İ can expand. Only widths are measured one unit at a time:
+// the actual search uses the contextual lowercase text.
+lowercaseBoundary(s : string, sourcePos : int, lowerPos : int, offset : int) -> Pair<int, int> {
+	if (lowerPos >= offset || sourcePos == strlen(s)) Pair(sourcePos, lowerPos)
+	else lowercaseBoundary(s, sourcePos + 1, lowerPos + strlen(toLowerCase(getCharAt(s, sourcePos))), offset);
+}
+
+replacementSpan(s : string, search : string, sourcePos : int, searchPos : int, hit : int, hitEnd : int) -> StringReplacementSpan {
+	if (strlen(s) == strlen(search)) StringReplacementSpan(hit, hitEnd, hitEnd)
+	else {
+		// The source unit containing hit is the unit just before the boundary for hit + 1.
+		// Consume that entire unit even if the match only covers part of its expansion.
+		firstUnitEnd = lowercaseBoundary(s, sourcePos, searchPos, hit + 1);
+		matchEnd = lowercaseBoundary(s, firstUnitEnd.first, firstUnitEnd.second, hitEnd);
+		StringReplacementSpan(firstUnitEnd.first - 1, matchEnd.first, matchEnd.second);
+	}
+}
+
+doStrReplace(s : string, search : string, sourcePos : int, searchPos : int, old : string, new : string, acc : List<string>) -> List<string> {
+	if (sourcePos < strlen(s)) {
+		hit = strRangeIndexOf(search, old, searchPos, strlen(search));
 		if (hit >= 0) {
-			before = substring(s, i, hit - i);
+			span = replacementSpan(s, search, sourcePos, searchPos, hit, hit + strlen(old));
+			before = substring(s, sourcePos, span.start - sourcePos);
 			nacc = Cons(new, Cons(before, acc));
-			doStrReplace(s, hit + strlen(old), old, new, nacc, caseInsensitive)
-		} else Cons(strRight(s, i), acc);
+			doStrReplace(s, search, span.end, span.searchEnd, old, new, nacc)
+		} else Cons(strRight(s, sourcePos), acc);
 	} else acc;
 }
 
 doStrReplace2(prefix : string, suffix : string, old : string, new : string, caseInsensitive : bool) -> string {
-	i = strIndexOf(if (caseInsensitive) toLowerCase(suffix) else suffix, old);
+	search = if (caseInsensitive) toLowerCase(suffix) else suffix;
+	i = strIndexOf(search, old);
 	if (i >= 0) {
-		l = strlen(suffix);
-		oldLen = strlen(old);
-		doStrReplace2(prefix + substring(suffix, 0, i) + new, substring(suffix, i + oldLen, l - i - oldLen), old, new, caseInsensitive);
+		span = replacementSpan(suffix, search, 0, 0, i, i + strlen(old));
+		doStrReplace2(prefix + strLeft(suffix, span.start) + new, strRight(suffix, span.end), old, new, caseInsensitive);
 	} else {
 		prefix + suffix
 	}
@@ -514,7 +537,7 @@ doStrReplace2(prefix : string, suffix : string, old : string, new : string, case
 
 strIReplace(s : string, old : string, new : string) -> string {
 	if (old == "") s
-	else if (strlen(s) > 500) list2string(doStrReplace(s, 0, toLowerCase(old), new, makeList(), true))
+	else if (strlen(s) > 500) list2string(doStrReplace(s, toLowerCase(s), 0, 0, toLowerCase(old), new, makeList()))
 	else doStrReplace2("", s, toLowerCase(old), new, true);
 }
 
@@ -1299,7 +1322,8 @@ toCapitalization(s : string) -> string {
 
 			res = if ((isFirstWord || isLastWord || ^hyphenCase || !isAuxiliaryWord(w))
 					&& !isSeparator) {
-				toUpperCase(strLeft(v, 1)) + strRight(w, 1)
+				first = strLeft(v, 1);
+				toUpperCase(first) + strRight(w, strlen(toLowerCase(first)))
 			} else {
 				w
 			};
