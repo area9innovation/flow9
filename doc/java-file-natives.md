@@ -2,7 +2,7 @@
 
 `createTempFile(name, content)` reuses a private slot for a single basename, including after a JVM restart with the same account and temp root. Use `fileNameClient(file)` for its path: the parent is no longer the shared temp directory. Empty content leaves previous bytes intact; nonempty content replaces them. An invalid name or unavailable storage returns a file whose `fileNameClient` is `""`. Distinct names have separate directories for extracted files. Slots are not automatically deleted.
 
-`makeFileByBlobUrl` accepts a relative or absolute destination and follows HTTP(S) redirects across origins by default. Supply an application-controlled, stable directory and an owned regular file or new name. The success callback retains the supplied pathname. Downloads honor `http.maxRedirects` (default 20), disallow HTTPS downgrades, use 15 s connect and 30 s read timeouts, and check a ten-minute transfer deadline. Errors omit the request URL.
+`makeFileByBlobUrl` accepts a relative or absolute destination and follows `Location` on HTTP 300, 301, 302, 303, 307 and 308, including across origins by default. Supply an application-controlled, stable directory and an owned regular file or new name. The success callback retains the supplied pathname. Downloads honor `http.maxRedirects` (default 20), disallow HTTPS downgrades, use 15 s connect and 30 s read timeouts, and check a ten-minute transfer deadline. Errors omit the request URL.
 
 | Optional JVM property (`-Dname=value`) | Default | Meaning |
 | --- | --- | --- |

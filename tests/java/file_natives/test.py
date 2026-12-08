@@ -33,9 +33,9 @@ class Fixtures(BaseHTTPRequestHandler):
         self.wfile.write(b'ok')
 
     def do_GET(self):
-        if self.path == '/redirect' or self.path == '/data?start':
-            self.send_response(302)
-            self.send_header('Location', self.server.delivery if self.path == '/redirect' else '?result')
+        if self.path in ('/redirect', '/multiple-choices', '/data?start'):
+            self.send_response(300 if self.path == '/multiple-choices' else 302)
+            self.send_header('Location', '?result' if self.path == '/data?start' else self.server.delivery)
             self.end_headers()
             return
         contents = {'/data': b'hello', '/data?result': b'hello', '/archive': archive.getvalue()}
@@ -81,7 +81,7 @@ with TemporaryDirectory() as tmp, serve() as mirror, serve(mirror + '/data') as 
                main, 'mode=' + mode, f'url={origin}{path}', f'dest={dest}', *[f'{k}={v}' for k, v in args.items()]]
         result = subprocess.run(cmd, cwd=work, capture_output=True, text=True, timeout=30)
         if result.returncode or 'PASS ' + mode not in result.stdout.splitlines():
-            raise AssertionError(result.stdout + result.stderr)
+            raise AssertionError(f'{mode} {path}: {result.stdout}{result.stderr}')
 
     marker = work / 'slot-path'
     exact = ('zip.maxEntries=2', 'zip.maxEntryBytes=3', 'zip.maxBytes=6')
@@ -94,11 +94,13 @@ with TemporaryDirectory() as tmp, serve() as mirror, serve(mirror + '/data') as 
         assert stat.S_IMODE((slot.parent / 'result/notes/one.txt').stat().st_mode) == 0o600
     for limit in ('zip.maxEntries=1', 'zip.maxEntryBytes=2', 'zip.maxBytes=5'):
         flow('zip-limit', work / 'output', properties=[limit], archive=slot)
+    flow('zip-retry', work / 'retry', archive=slot)
     flow('invalid', '')
     flow('upload', '', '/upload')
 
     export = exports / 'shared.txt'
     flow('download', 'relative.txt', '/redirect', ['download.maxBytes=5'])
+    flow('download', 'preferred.txt', '/multiple-choices')
     flow('download', export, '/data?start')
     if os.name == 'posix':
         assert stat.S_IMODE(export.stat().st_mode) == 0o600
@@ -110,6 +112,7 @@ with TemporaryDirectory() as tmp, serve() as mirror, serve(mirror + '/data') as 
     flow('download-error', outside, properties=[root_limit])
     export.write_text('previous')
     flow('download-error', export, '/redirect', [f'download.origins={origin}'])
+    flow('download-error', export, '/multiple-choices', [f'download.origins={origin}'])
     flow('download-error', export, properties=[f'download.origins={mirror}'])
     flow('download-error', export, '/missing?fixture-query')
     for path in ('/data', '/data?result'):

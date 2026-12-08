@@ -260,7 +260,7 @@ public class FlowFileSystem extends NativeHost {
 				connection.setConnectTimeout(15000);
 				connection.setReadTimeout(30000);
 				int status = connection.getResponseCode();
-				if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+				if (status == 300 || status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
 					if (redirects >= maxRedirects) throw new FileConstraintException("Too many download redirects");
 					String location = connection.getHeaderField("Location");
 					if (location == null) throw new FileConstraintException("Missing redirect location");
