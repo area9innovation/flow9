@@ -373,7 +373,9 @@ public class Native extends NativeHost {
 	}
 
 	public static final int strRangeIndexOf(String str, String substr, Integer start, Integer end) {
-		if (str.isEmpty() || start < 0)
+		if (substr.isEmpty())
+			return 0;
+		if (start < 0)
 			return -1;
 		end = (end > str.length() || end < 0) ? str.length() : end;
 
@@ -422,11 +424,11 @@ public class Native extends NativeHost {
 	}
 
 	public static final String toLowerCase(String str) {
-		return str.toLowerCase();
+		return str.toLowerCase(Locale.ROOT);
 	}
 
 	public static final String toUpperCase(String str) {
-		return str.toUpperCase();
+		return str.toUpperCase(Locale.ROOT);
 	}
 
 	public static final Object[] string2utf8(String str) {
