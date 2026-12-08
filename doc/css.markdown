@@ -118,8 +118,12 @@ should handle `CssBorderClears(paint, width)` and `CssBorderCurrentColor(mode, s
 
 ### Reading raw CSS terms
 
-Clients of the CSS PEG (`pegOps4Css`) that switch exhaustively over `CssTerm` must
-add `CssDimension(value, unit)`, where `value : CssNumericLiteral` is the number and `unit : string`
+Switches that enumerate the concrete variants of `CssTerm`, `CssAtom` or `CssUnaryTerm`
+must add `CssDimension(value, unit)` unless an existing branch already covers it.
+For example, a `CssTerm` switch with `CssAtom()` and `CssList(__)` is still exhaustive:
+`CssAtom()` covers `CssDimension`. A `default` branch also covers the new case.
+
+In `CssDimension`, `value : CssNumericLiteral` is the number and `unit : string`
 is the attached suffix with its original spelling. For example, the `1rem` in
 `border:1rem solid blue` is now `CssDimension(CssInt(1), "rem")` rather than two
 terms, `CssInt(1)` and `CssName("rem")`. Attached `px`, `pt` and `em` still use
