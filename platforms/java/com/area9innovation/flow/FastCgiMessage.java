@@ -8,10 +8,14 @@ public final class FastCgiMessage {
     public static final int END_REQUEST_BODY_LENGTH = 8;
 
     public static final byte BEGIN_REQUEST = 1;
+    public static final byte ABORT_REQUEST = 2;
     public static final byte END_REQUEST = 3;
     public static final int PARAMETERS = 4;
     public static final byte STDIN = 5;
     public static final byte STDOUT = 6;
+    public static final byte GET_VALUES = 9;
+    public static final byte GET_VALUES_RESULT = 10;
+    public static final byte UNKNOWN_TYPE = 11;
 
     public byte type;
     public int requestId;
@@ -19,20 +23,19 @@ public final class FastCgiMessage {
     public byte[] content;
 
     public FastCgiMessage(InputStream input) throws IOException {
-        int version = input.read() & 0xff;
-        if (version != VERSION) {
+        byte[] header = new byte[HEADER_LENGTH];
+        readFully(header, input);
+        if (header[0] != VERSION) {
             throw new IOException("Invalid version");
         }
-        type = (byte) (input.read() & 0xff);
-        requestId = ((input.read() & 0xff) << 8) | (input.read() & 0xff);
-        contentLength = ((input.read() & 0xff) << 8) | (input.read() & 0xff);
-        int paddingLength = input.read() & 0xff;
-        skip(1, input);
+        type = header[1];
+        requestId = ((header[2] & 0xff) << 8) | (header[3] & 0xff);
+        contentLength = ((header[4] & 0xff) << 8) | (header[5] & 0xff);
         if (contentLength > 0) {
             content = new byte[contentLength];
             readFully(content, input);
         }
-        skip(paddingLength, input);
+        skip(header[6] & 0xff, input);
     }
 
     public FastCgiMessage(byte type, int requestId, byte content) {
@@ -54,30 +57,22 @@ public final class FastCgiMessage {
     }
 
     public static void readFully(byte[] content, InputStream input) throws IOException {
-        int byteCount = content.length;
-        int offset = 0;
-        while (byteCount > 0) {
-            int result = input.read(content, offset, byteCount);
-            if (result < 0) {
-                throw new EOFException();
-            }
-            offset += result;
-            byteCount -= result;
-        }
+        new DataInputStream(input).readFully(content);
     }
 
     public static void skip(int len, InputStream input) throws IOException {
-        int byteCount = len;
-        while (byteCount > 0) {
-            long result = input.skip(byteCount);
-            if (result < 0) {
-                throw new EOFException();
+        if (len > 0) {
+            DataInputStream data = new DataInputStream(input);
+            byte[] padding = new byte[Math.min(len, 255)];
+            while (len > 0) {
+                int chunk = Math.min(len, padding.length);
+                data.readFully(padding, 0, chunk);
+                len -= chunk;
             }
-            byteCount -= result;
         }
     }
 
-    private static void writeToOutput(byte[] buffer, int offset, int length, int requestId, OutputStream outputStream) throws IOException {
+    static void writeToOutput(byte[] buffer, int offset, int length, int requestId, OutputStream outputStream) throws IOException {
         for (int offs = offset, len = Math.min(length, 0xffff);
              len != 0 && offs + len <= offset + length;
              offs += len, len = Math.min(offset + length - offs, 0xffff)) {
@@ -100,6 +95,10 @@ public final class FastCgiMessage {
     }
 
     public void write(OutputStream output) throws IOException {
+        if (requestId < 0 || requestId > 0xffff || contentLength > 0xffff ||
+                contentLength != (content == null ? 0 : content.length)) {
+            throw new IOException("Invalid FastCGI record size or request ID");
+        }
         byte[] header = new byte[HEADER_LENGTH];
         header[0] = VERSION;
         header[1] = type;
@@ -107,8 +106,6 @@ public final class FastCgiMessage {
         header[3] = (byte) (requestId & 0xff);
         header[4] = (byte) ((contentLength >> 8) & 0xff);
         header[5] = (byte) (contentLength & 0xff);
-//        header[6] = 0;
-//        header[7] = 0;
         output.write(header);
         if (content != null) {
             output.write(content);
