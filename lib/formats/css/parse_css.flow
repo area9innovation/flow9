@@ -524,8 +524,14 @@ cssForeground(color : int) -> int {
 // graphics colors even before an inherited foreground is available.
 bindCssCurrentColor(term : CssTerm, foreground : int) -> CssTerm {
 	switch (term) {
+		CssList(ts): CssList(map(ts, \t -> bindCssAtomCurrentColor(t, foreground)));
+		CssAtom(): bindCssAtomCurrentColor(term, foreground);
+	}
+}
+
+bindCssAtomCurrentColor(term : CssAtom, foreground : int) -> CssAtom {
+	switch (term) {
 		CssName(__): if (isCssName(term, "currentcolor")) CssInt(cssForeground(foreground)) else term;
-		CssList(ts): CssList(map(ts, \t -> bindCssCurrentColor(t, foreground)));
 		CssArray(ts): CssArray(map(ts, \t -> bindCssCurrentColor(t, foreground)));
 		CssLinearGradient(r, stops): CssLinearGradient(r, bindCssCurrentColor(stops, foreground));
 		default: term;
@@ -599,7 +605,7 @@ isBorderWidthComponent(t : CssTerm) -> bool {
 	}
 }
 
-normalizeBorderParts(terms : [CssTerm]) -> Maybe<[CssTerm]> {
+normalizeBorderParts(original : CssTerm, terms : [CssTerm], setZeroWidth : (int) -> CssTerm) -> Maybe<CssTerm> {
 	// Resolve roles before substituting currentColor (which might itself be
 	// black). A decimal zero may stand for a width or a numeric color, never both.
 	colors = countA(terms, \t -> switch (t : CssTerm) {
@@ -613,13 +619,14 @@ normalizeBorderParts(terms : [CssTerm]) -> Maybe<[CssTerm]> {
 		else None();
 	colorCount = if (isSome(zeroWidth)) colors - 1 else colors;
 	if (colorCount > 1) None()
-	else Some(eitherMap(zeroWidth, \i -> replace(terms, i, CssPx(CssInt(0))), terms));
+	else Some(eitherMap(zeroWidth, setZeroWidth, original));
 }
 
 normalizeCssBorder(term : CssTerm) -> Maybe<CssTerm> {
+	zero = CssPx(CssInt(0));
 	switch (term) {
-		CssList(ts): maybeMap(normalizeBorderParts(ts), \parts -> CssList(parts));
-		CssArray(ts): maybeMap(normalizeBorderParts(ts), \parts -> CssArray(parts));
+		CssList(ts): normalizeBorderParts(term, ts, \i -> CssList(replace(ts, i, zero)));
+		CssArray(ts): normalizeBorderParts(term, ts, \i -> CssArray(replace(ts, i, zero)));
 		default: Some(term);
 	}
 }
