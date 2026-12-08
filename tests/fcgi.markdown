@@ -100,7 +100,8 @@ Exception messages and request values are omitted from this diagnostic.
 Requests to http://127.0.0.1/ttt will be forwarded to the responder.
 
 To run the functional check on Unix, use Python 3, a JDK (21 or newer),
-and `cgi-fcgi` (`libfcgi-bin` on Debian/Ubuntu). From the repository root:
+`cgi-fcgi` and `lighttpd` with `mod_fastcgi` (packages `libfcgi-bin` and
+`lighttpd` on Debian/Ubuntu). Both executables must be on `PATH`. From the repository root:
 
 ```sh
 python3 tests/fcgi.py
@@ -111,3 +112,11 @@ starts it on a loopback port, and checks the status, content type and receipt
 (method, path, query and SHA-256 of the body as received by Flow). It sends a
 GET, a UTF-8 POST and one 20 MiB text-file POST with default input settings,
 then a POST at a small configured body limit and a GET with an idle timeout set.
+
+For multi-record output, an HTTP client posts a 73,728-byte UTF-8 document to
+`/echo` through a one-request lighttpd proxy. It compares the entire response
+body byte for byte. For input parameters, `cgi-fcgi` supplies the reference
+GET receipt. An offline build of the same Flow program uses a test native host
+to pass the same parameters to the Java request reader in one record or two,
+with the query value spanning the boundary. Both Flow callbacks must return
+the complete reference response. The offline build does not open a socket.

@@ -108,11 +108,11 @@ public final class FastCgi extends NativeHost {
         output.flush();
     }
 
-    private static final class Request {
-        final int id;
-        final boolean keepConnection;
-        final ByteArrayOutputStream stream = new ByteArrayOutputStream();
-        Map<String, String> params; // Set once the parameter stream has ended.
+    static final class Request {
+        private final int id;
+        private final boolean keepConnection;
+        private final ByteArrayOutputStream stream = new ByteArrayOutputStream();
+        private Map<String, String> params; // Set once the parameter stream has ended.
 
         Request(int id, boolean keepConnection) {
             this.id = id;
