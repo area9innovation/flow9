@@ -24,8 +24,8 @@ public final class FastCgi extends NativeHost {
     public static Object runFastCGIServer(int port, Func5<String, String, String, String, String, Object[]> callback, Func0<String> onError) {
         try (ServerSocket listener = new ServerSocket()) {
             int maxParams = positiveSetting("maxParamsBytes", 256 * 1024);
-            int maxBody = positiveSetting("maxBodyBytes", 16 * 1024 * 1024);
-            int readTimeout = positiveSetting("readTimeoutMillis", 60000);
+            int maxBody = positiveSetting("maxBodyBytes", 0);
+            int readTimeout = positiveSetting("readTimeoutMillis", 0);
             String address = System.getProperty("flow.fastcgi.bindAddress");
             listener.bind(address == null ? new InetSocketAddress(port) : new InetSocketAddress(address, port));
             System.out.println("FastCGI server started " + listener);
@@ -60,7 +60,7 @@ public final class FastCgi extends NativeHost {
         throw new IllegalArgumentException(key + " must be a positive integer");
     }
 
-    static void serveConnection(InputStream input, OutputStream output, int maxParams, int maxBody,
+    private static void serveConnection(InputStream input, OutputStream output, int maxParams, int maxBody,
             Func5<String, String, String, String, String, Object[]> callback, Func0<String> onError) throws IOException {
         Request request = null;
         while (true) {
@@ -132,7 +132,7 @@ public final class FastCgi extends NativeHost {
                 stream.reset();
             } else {
                 int limit = readingParams ? maxParams : maxBody;
-                if (record.contentLength > limit - stream.size()) {
+                if (limit > 0 && record.contentLength > limit - stream.size()) {
                     throw new IOException("FastCGI input exceeds configured limit");
                 }
                 stream.write(record.content, 0, record.contentLength);

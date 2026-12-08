@@ -6,8 +6,13 @@ This is a test for FastCGI implementation for Flow language.
 To run FastCGI server, there is a native method `runFastCGIServer()`,
 which is implemented in Java backend.
 
-If you use in your code, you have to compile JAR file.
-Please see [build-fcgi.sh](build-fcgi.sh)([build-fcgi.bat](build-fcgi.bat))
+To build the example as a JAR, run this from the repository root:
+
+```sh
+bin/flowc1 tests/fcgi.flow jar=fcgi.jar
+```
+
+On Windows, use `bin\flowc1.bat` with the same arguments.
 
 Next, you have to enable FastCGI in web server. It depends on server, of course.
 
@@ -53,20 +58,22 @@ For a proxy on the same host, start the Java responder with:
 java -Dflow.fastcgi.bindAddress=127.0.0.1 -jar fcgi.jar
 ```
 
-The port comes from the Flow program. Omitting `flow.fastcgi.bindAddress`
-retains the default of listening on all interfaces. Only the trusted web
-server should be able to connect to this port; for a remote proxy, select
-the appropriate local interface and restrict access to the proxy in the
-network configuration.
+The example uses port 9000; pass `port=9001` after the JAR name to change it.
+Omitting `flow.fastcgi.bindAddress` retains the default of listening on all
+interfaces. Only the trusted web server should be able to connect to this
+port; for a remote proxy, select the appropriate local interface and restrict
+access to the proxy in the network configuration.
 
 The single-threaded responder buffers each request for the Flow callback.
-The following JVM properties accept positive decimal integers:
+The following JVM properties accept positive decimal integers. The body limit
+and idle read timeout are opt-in: omit the corresponding property to disable
+it. An explicitly configured zero is invalid.
 
 | Property | Default | Applies to |
 | --- | ---: | --- |
-| `flow.fastcgi.maxBodyBytes` | 16777216 (16 MiB) | Total bytes of request body |
+| `flow.fastcgi.maxBodyBytes` | No responder limit | Total bytes of request body |
 | `flow.fastcgi.maxParamsBytes` | 262144 (256 KiB) | Total encoded CGI parameter bytes per request |
-| `flow.fastcgi.readTimeoutMillis` | 60000 (60 s) | Idle time waiting for the proxy to send more data |
+| `flow.fastcgi.readTimeoutMillis` | No timeout | Idle time waiting for the proxy to send more data, in milliseconds |
 
 If the JVM runs with the legacy Java Security Manager enabled, add this
 read permission to the application’s existing policy grant:
@@ -92,12 +99,15 @@ Exception messages and request values are omitted from this diagnostic.
 
 Requests to http://127.0.0.1/ttt will be forwarded to the responder.
 
-To check startup, record I/O and sequential requests without a web server,
-run these commands from the repository root. The separate source and class
-paths ensure the check uses the current runtime sources even after a JAR build.
+To run the functional check on Unix, use Python 3, a JDK (21 or newer),
+and `cgi-fcgi` (`libfcgi-bin` on Debian/Ubuntu). From the repository root:
 
 ```sh
-classes=$(mktemp -d)
-javac -classpath "$classes" -sourcepath platforms/java -d "$classes" tests/java/fastcgi/FastCgiRecordTest.java
-java -cp "$classes" com.area9innovation.flow.FastCgiRecordTest
+python3 tests/fcgi.py
 ```
+
+The check compiles `tests/fcgi.flow` against the current Java runtime sources,
+starts it on a loopback port, and checks the status, content type and receipt
+(method, path, query and SHA-256 of the body as received by Flow). It sends a
+GET, a UTF-8 POST and one 20 MiB text-file POST with default input settings,
+then a POST at a small configured body limit and a GET with an idle timeout set.
