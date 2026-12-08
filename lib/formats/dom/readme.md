@@ -1,7 +1,8 @@
-# DOM structures
+# CSS and XML types
 
-These types model the HTML DOM. `dom2element` converts an `EDom` to an `Element`.
-The typed DOM no longer has a built-in markup serializer.
+`formats/dom/css` defines CSS values used by `formats/css/stylesheet`, including
+`CssBox` and `CssWhiteSpace`. The experimental typed HTML and SVG trees and
+their `dom2element` conversion have been removed.
 
 Import `formats/dom/xml` for `IXmlNode` and its constructors. `formats/dom/render`
 is a deprecated import path for those types. To convert an ordinary `XmlNode`
@@ -27,39 +28,3 @@ with `appendChild` or `insertBefore`. To preserve the old pruning behavior,
 walk back up the saved parents: remove each owned container while
 `getElementChildren(container)` is empty, stopping at the first nonempty
 container or the stage.
-
-After having used these, it turns out they are really verbose and not that helpful.
-
-TODO:
-- Figure out a better way to do this.
-
-- Replace events QExp with lambdas. Can events be considered as structures, or RAssigns?
-  They probably can. Decide which is better.
-  
-- Complete the types and conversions
-
-- Add FRP version for interactives
-
-- Add default constructors for each element to make code easier
-
-- Add helpers without crazy amount of parameters:
-  Define what parameters are commonly used, and have sane defaults for others:
-
-  // EP(html : string, children : [EDom], style : CssValues, attributes : GlobalAttributes, events : [DomEvent])
-
-	// Easy:
-	eP(html : string) -> EP;
-	// Use:
-	EP(eP("Hello world") with children = [whatever]);
-
-- Add converters to/from lvalue:
-	html.body.p = "Hello world"
-	html.body.p.style = "Bold"
-
-  is the same as
-
-	  EHtml(EBody(EP("Hello world", style=Bold)))
-
-  in some shape or form.
-
-- Add "extraction" function which takes the real DOM or an lvalue, and returns EDom?
