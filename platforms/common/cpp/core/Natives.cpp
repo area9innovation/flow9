@@ -607,7 +607,7 @@ int ByteCodeRunner::strRangeIndexOf(const unicode_char *pstr, const unicode_char
         end = l1;
 
     if (l2 == 0) {
-        return 0;
+        return start <= end ? static_cast<int>(start) : -1;
     } else if (!pstr || start > end || l2 > end - start) {
         return -1;
     } else if (l2 == 1) {

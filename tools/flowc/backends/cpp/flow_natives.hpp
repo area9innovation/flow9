@@ -289,7 +289,12 @@ int strIndexOf(const flow::string& str, const flow::string& substr) {
 }
 
 int strRangeIndexOf(const flow::string& str, const flow::string& substr, int start, int end) {
-	
+	if (substr.size() == 0) {
+		const int len = static_cast<int>(str.size());
+		const int effectiveEnd = end < 0 || end > len ? len : end;
+		return start >= 0 && start <= effectiveEnd ? start : -1;
+	}
+
 	// TODO: rewrite the whole function using std::search() later
 	if (start + substr.size() == end && start >= 0 && end <= str.size()) {
 		for (int i = start; i < end; i++) {

@@ -1814,15 +1814,12 @@ Native.memoryLeakReset();
 		  we can select method depending on source string length and range width.
 		*/
 
-		if (str == "" || start < 0)
-			return -1;
-
 		var s = start;
 		var e = (end > str.length || end < 0) ? str.length : end;
 
 		if (substr.length == 0) {
-			return 0;
-		} else if (substr.length > e - s) {
+			return s >= 0 && s <= e ? s : -1;
+		} else if (str == "" || s < 0 || substr.length > e - s) {
 			return -1;
 		}
 		if (2*(e-s) < str.length - s) {

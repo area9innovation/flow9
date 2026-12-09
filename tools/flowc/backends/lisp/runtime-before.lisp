@@ -471,6 +471,9 @@
 (defun strRangeIndexOfNative (string substring start end)
   (declare (type fixnum start end)
 	   (type (simple-array character (*)) string substring))
+  (when (zerop (length substring))
+    (let ((effective-end (if (minusp end) (length string) (min end (length string)))))
+      (return-from strRangeIndexOfNative (if (<= 0 start effective-end) start -1))))
   (let* ((ln (length string))
 	 (res (search substring
 		      string

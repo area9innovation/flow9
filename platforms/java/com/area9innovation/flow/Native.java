@@ -373,11 +373,11 @@ public class Native extends NativeHost {
 	}
 
 	public static final int strRangeIndexOf(String str, String substr, Integer start, Integer end) {
-		if (substr.isEmpty())
-			return 0;
 		if (start < 0)
 			return -1;
 		end = (end > str.length() || end < 0) ? str.length() : end;
+		if (substr.isEmpty())
+			return start <= end ? start : -1;
 
 		if (end >= str.length())
 			return str.indexOf(substr, start);
