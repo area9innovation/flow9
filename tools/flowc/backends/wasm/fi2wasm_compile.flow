@@ -107,6 +107,21 @@ fiWasmCompileFunctionDecl(cfg : FiWasmConfig, decl : FiFunctionDec, acc : WasmAc
 	doWasmCompileFunctionDecl(cfg, acc, context, decl.name, wasmBodyConverted, wasmType);
 }
 
+// Ordinary calls borrow arguments from the caller. A tail loop must hold its
+// own reference to a heap parameter if an iteration can replace that parameter.
+wasmOwnedTailParams(params : [WasmFunArg], calls : [WasmExp]) -> Tree<int, WasmScopeVar> {
+	if (calls == []) makeTree() else foldi(params, makeTree(), \i, owned, param -> {
+		changes = param.name != "" && wasmTypeUsesWasmHeap(param.type) && exists(calls, \call -> {
+			args = cast(call : WasmExp -> WasmCall).args;
+			i < length(args) && (switch (args[i]) {
+				WasmVar(arg, __, __): arg != param.name;
+				default: true;
+			});
+		});
+		if (changes) setTree(owned, i, WasmScopeVar(param.name, param.type, false)) else owned;
+	});
+}
+
 // compiles a function or lambda declaration
 doWasmCompileFunctionDecl(cfg : FiWasmConfig, acc : WasmAcc, context : WasmContext, 
 	name : string, lambdaBody : WasmExp, type : WasmTypeFunction) {
@@ -120,9 +135,12 @@ doWasmCompileFunctionDecl(cfg : FiWasmConfig, acc : WasmAcc, context : WasmConte
 		if (fiWasmFunctionNeedsClosureParam(name) && strContains(name, "__lambda__")) [Pair("__closure__", WasmTypeStruct("", []))]
 			else []);
 	tailCalls = fiWasmCollectTailCalls(name, lambdaBody, []);
+	ownedTailParams = wasmOwnedTailParams(type.args, tailCalls);
+	ownedVars = getTreeValues(ownedTailParams);
 	compiled = compileWasmExp(acc, lambdaBody, 
 		WasmContext(context with 
 			tailCalls = tailCalls, 
+			ownedTailParams = ownedTailParams,
 			localNames = mergeTree(locals, pairs2tree(paramPairs))),
 		cfg.doinline,
 		cfg.threadId
@@ -136,10 +154,12 @@ doWasmCompileFunctionDecl(cfg : FiWasmConfig, acc : WasmAcc, context : WasmConte
 	fiWasmBuildFunctionDecl(name, type, false, false, cfg.threadId) + "\n"
 	//   (local $x i32)
 	+ strGlue(convertTreeToArray(localsEx, \n, t -> "(local $" + n + " " + compileWasmType(t, false) + ") "), "\n")
+	+ superglue(ownedVars, \v -> "\nget_local $" + v.name + "\ncall $wasm_inc_refcnt\n", "")
 	+ (if (length(tailCalls) > 0) // tail call requires wrapping in a loop
 		"(block $exit " + resultClause + "\n(loop $cont " + resultClause + "\n" else "")
 	+ (if (isSameStructType(lambdaBody, FiVoid(0))) "" else "\n" + compiled.code)
 	+ (if (length(tailCalls) > 0) "br $exit))" else "") // finalizing tail call wrapper
+	+ (if (ownedVars == []) "" else "\n" + wasm2string(Wasm2Seq(compileDestructors(ownedVars, context)), "   "))
 	+ "\n)"
 }
 
@@ -360,11 +380,7 @@ compileWasmExp(acc : WasmAcc, ex : WasmExp, context : WasmContext, doinline : bo
 	WasmCompileResult(wasm2string(code, "   "), ^locals);
 }
 
-compileDestructors(destructedVars : [WasmScopeVar], localsOnly : bool, 
-	context : WasmContext, doinline : bool, locals : ref Tree<string, WasmTypeDescriptor>) -> [Wasm2Cmd] {
-
-	// only filter locals if asked for
-	vars = if (localsOnly) filter(destructedVars, \v -> v.local) else destructedVars;
+compileDestructors(vars : [WasmScopeVar], context : WasmContext) -> [Wasm2Cmd] {
 	concatA(map(vars, \v -> {
 		// when freeing a function, we shall actually free its closure - it is hidden in its type
 		adjustedType = switch (v.type) {
@@ -389,13 +405,14 @@ compileWasmExp2(acc : WasmAcc, ex : WasmExp, context : WasmContext, doinline : b
 	conv = \s -> Wasm2Code(s);
 	rec = \e -> compileWasmExp2(acc, e, context, doinline, locals, threadId);
 	error = \reason -> wasmError(acc, reason, threadId) |> conv;
-	destructors = compileDestructors(ex.destructedVars, false, context, doinline, locals);
+	destructors = compileDestructors(ex.destructedVars, context);
 	addDestructors = \cmd -> Wasm2Seq(arrayPush(destructors, cmd));
 	
 	switch (ex) {
 		WasmLambda(args, body, type, __): Wasm2Seq(destructors);	// does not happen after lifted lambdas
 		WasmCall(f, args, type, calltype, __): {
-			argCommands = map(args, \e -> {
+			tailCall = contains(context.tailCalls, ex);
+			argCommands = mapi(args, \i, e -> {
 				expType = wasmExpType(e);
 				isDeref = switch (e) { // see below
 					WasmCallPrim(op, __, __, __): switch (op) {
@@ -409,21 +426,23 @@ compileWasmExp2(acc : WasmAcc, ex : WasmExp, context : WasmContext, doinline : b
 				// a special case is dereferencing void ref - it returns i32 already
 				if (expType == WasmTypeVoid() && !isDeref) 
 					Wasm2Seq([rec(e), Wasm2I32Const(0)]) 
+				else if (tailCall && containsKeyTree(context.ownedTailParams, i))
+					Wasm2Seq([rec(e), Wasm2Call("$wasm_inc_refcnt_passthru")])
 				else rec(e);
 			}); 
 			callCmd = switch (calltype) {
 				WasmCallSimple(): {					
 					switch (f) {
 						WasmVar(fname, ftype, __): {
-							if (contains(context.tailCalls, ex)) {
+							if (tailCall) {
 								// emitting tail call: insert set_local's to save to parameters 
 								// in reverse order (as values are on stack already)
 								// it is important we do all set_local's later when parameters are computed
 								// otherwise we can overwrite parameters used in computed other parameters
-								// destructors go between the args pushed on stack and the actual call
-								// recompiling them to only destruct locals, not params
+								// The new arguments have been retained, so it is safe to drop
+								// the locals and the previous iteration's owned arguments.
 								Wasm2Seq(concat3(
-									destructors,
+									concat(destructors, compileDestructors(getTreeValues(context.ownedTailParams), context)),
 									mapi(args, \i,e -> Wasm2SetLocalI(length(args) - i - 1)),
 									[Wasm2Br("$cont")]
 								))
