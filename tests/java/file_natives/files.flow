@@ -1,0 +1,94 @@
+import fs/filesystem;
+import net/http;
+import net/url_parameter;
+import runtime;
+import text/binary;
+
+check(condition : bool, message : string) -> void {
+	if (!condition) {
+		println("FAIL: " + message);
+		quit(1);
+	}
+}
+
+download(url : string, path : string, success : bool) -> void {
+	done = ref 0;
+	errors = ref 0;
+	makeFileByBlobUrl(url, path, \file -> {
+		check(isSamePath(fileNameClient(file), resolveRelativePath(path)), "downloaded filename");
+		done := ^done + 1;
+	}, \message -> {
+		check(message != "" && !strContains(message, url) && !strContains(message, "fixture-query"), "download error message");
+		errors := ^errors + 1;
+	});
+	check(if (success) ^done == 1 && ^errors == 0 else ^done == 0 && ^errors == 1, "download callbacks");
+}
+
+checkExtraction(archive : string, output : string, success : bool) -> void {
+	done = ref 0;
+	errors = ref 0;
+	extractZipFile(archive, output, \ -> done := ^done + 1, \message -> {
+		check(message != "", "extraction error message");
+		errors := ^errors + 1;
+	});
+	check(if (success) ^done == 1 && ^errors == 0 else ^done == 0 && ^errors == 1, "extraction callbacks");
+}
+
+main() {
+	mode = getUrlParameter("mode");
+	url = getUrlParameter("url");
+	dest = getUrlParameter("dest");
+	if (mode == "slot") {
+		file = createTempFile("bundle.zip", "previous");
+		path = fileNameClient(file);
+		check(fileNameOnly(path) == "bundle.zip" && fileTypeClient(file) == "zip", "slot name and extension");
+		check(fileNameClient(createTempFile("bundle.zip", "")) == path && getFileContent(path) == "previous", "empty prepare");
+		check(dirName(fileNameClient(createTempFile("other.zip", ""))) != dirName(path), "separate slot");
+		packed = toBinary(0xd800);
+		packedPath = fileNameClient(createTempFile("value.bin", packed));
+		check(setFileContent(dest, packed) && fileChecksum(packedPath) == fileChecksum(dest) && fileSize(packedPath) > 0.0, "Flow encoder");
+		download(url, path, true);
+		out = pathCombine(dirName(path), "result");
+		checkExtraction(path, out, true);
+		check(getFileContent(pathCombine(out, "notes/one.txt")) == "one", "extracted bytes");
+		check(setFileContent(dest, path), "save slot path");
+	} else if (mode == "reuse") {
+		path = fileNameClient(createTempFile("bundle.zip", ""));
+		check(path == getFileContent(dest) && fileSize(path) > 0.0, "slot reused after restart");
+		check(getFileContent(pathCombine(dirName(path), "result/notes/two.txt")) == "two", "retained result");
+	} else if (mode == "invalid") {
+		path = fileNameClient(createTempFile("notes/report.txt", "x"));
+		check(path == "", "invalid slot");
+		download(url, path, false);
+	} else if (mode == "upload") {
+		file = createTempFile("note.txt", "hello");
+		uploadClientFile(file, url, [], [], [UploadData(\reply -> {
+			check(reply == "ok\n", "upload reply");
+			println("PASS upload");
+			quit(0);
+		}), UploadError(\message -> check(false, message))]) |> ignore;
+	} else if (mode == "zip-limit") {
+		checkExtraction(getUrlParameter("archive"), dest, false);
+		check(!fileExists(dest), "quota checked before extraction");
+	} else if (mode == "zip-retry") {
+		archive = getUrlParameter("archive");
+		first = pathCombine(dest, "notes/one.txt");
+		second = pathCombine(dest, "notes/two.txt");
+		check(createDirectory(second) == "", "reserve the second entry's name as a directory");
+		checkExtraction(archive, dest, false);
+		check(getFileContent(first) == "one" && isDirectory(second), "first entry published before the conflict");
+		check(deleteDirectory(second) == "", "remove the empty conflicting directory");
+		checkExtraction(archive, dest, true);
+		check(getFileContent(first) == "one" && getFileContent(second) == "two", "complete files after retry");
+	} else if (mode == "download") {
+		download(url, dest, true);
+		if (!isUrlParameterTrue("writeOnly")) check(getFileContent(dest) == "hello", "downloaded bytes");
+	} else if (mode == "download-error") {
+		download(url, dest, false);
+		check(getFileContent(dest) == "previous", "previous export intact");
+	} else check(false, "unknown test");
+	if (mode != "upload") {
+		println("PASS " + mode);
+		quit(0);
+	}
+}

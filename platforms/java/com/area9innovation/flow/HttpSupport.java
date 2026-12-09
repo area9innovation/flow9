@@ -20,6 +20,8 @@ import java.lang.reflect.InvocationTargetException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 
 @SuppressWarnings("unchecked")
 public class HttpSupport extends NativeHost {
@@ -462,16 +464,27 @@ public class HttpSupport extends NativeHost {
 		callbackOnData.alternativeCallbackIds = new Integer[]{callbackOnError.id};
 		callbackOnError.alternativeCallbackIds = new Integer[]{callbackOnData.id};
 
+		if (!(file instanceof File)) {
+			callbackOnError.setReady("Temporary file is unavailable");
+			return no_op;
+		}
+		File upload = (File)file;
+		Path source;
+		try {
+			source = upload.toPath();
+		} catch (InvalidPathException e) {
+			callbackOnError.setReady("Temporary file is unavailable");
+			return no_op;
+		}
 		FlowRuntime.runParallel(() -> {
-			File _file = (File)file;
 			String contentType = null;
 			try {
-				contentType = Files.probeContentType(_file.toPath());
+				contentType = Files.probeContentType(source);
 			} catch (FileNotFoundException e) {
-				callbackOnError.setReady("File not found " + _file.toPath() + " " + e.getMessage());
+				callbackOnError.setReady("File not found " + source + " " + e.getMessage());
 				return;
 			} catch (IOException e) {
-				callbackOnError.setReady("IO exception while getting file info " + _file.toPath() + " " + e.getMessage());
+				callbackOnError.setReady("IO exception while getting file info " + source + " " + e.getMessage());
 				return;
 			}
 
@@ -518,11 +531,11 @@ public class HttpSupport extends NativeHost {
 
 					// Send binary file.
 					writer.append("--" + boundary).append(CRLF);
-					writer.append("Content-Disposition: form-data; name=\"binaryFile\"; filename=\"" + _file.getName() + "\"").append(CRLF);
+					writer.append("Content-Disposition: form-data; name=\"binaryFile\"; filename=\"" + upload.getName() + "\"").append(CRLF);
 					writer.append("Content-Type: " + contentType).append(CRLF);
 					writer.append("Content-Transfer-Encoding: binary").append(CRLF);
 					writer.append(CRLF).flush();
-					Files.copy(_file.toPath(), output);
+					Files.copy(source, output);
 					output.flush(); // Important before continuing with writer!
 					writer.append(CRLF).flush(); // CRLF is important! It indicates end of boundary.
 

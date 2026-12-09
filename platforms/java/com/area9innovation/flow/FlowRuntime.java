@@ -163,7 +163,27 @@ public abstract class FlowRuntime {
 			return runAndWait(null, callable);
 		}
 
-		public <T> T runAndWait(String taskDescription, Callable<T> callable) throws Exception {
+		// Task descriptions are kept for diagnostics only. They can be huge (e.g. an SQL query with hundreds of MB of inlined data),
+		// so we never keep or print more than this number of chars.
+		private static final int MAX_TASK_DESCRIPTION_LENGTH = 2000;
+
+		public static String shortenTaskDescription(String taskDescription) {
+			if (taskDescription == null || taskDescription.length() <= MAX_TASK_DESCRIPTION_LENGTH) {
+				return taskDescription;
+			}
+			int tailLength = 200;
+			int headLength = MAX_TASK_DESCRIPTION_LENGTH - tailLength;
+			return taskDescription.substring(0, headLength)
+				+ "\n		... [" + (taskDescription.length() - MAX_TASK_DESCRIPTION_LENGTH) + " chars skipped, total length: " + taskDescription.length() + "] ...\n"
+				+ taskDescription.substring(taskDescription.length() - tailLength);
+		}
+
+		public <T> T runAndWait(String taskDescription0, Callable<T> callable) throws Exception {
+			// Callers usually shorten the description themselves (to avoid copying huge strings) and add some short details to it,
+			// so here we shorten only obviously long descriptions, otherwise the shortened one would be cut twice.
+			String taskDescription = (taskDescription0 != null && taskDescription0.length() > 2 * MAX_TASK_DESCRIPTION_LENGTH)
+				? shortenTaskDescription(taskDescription0)
+				: taskDescription0;
 			if (activeTask != null) {
 				System.out.println("SingleExecutor.runAndWait: name: " + description
 					+ "\n	thread: " + getThreadIdLong()
@@ -179,34 +199,40 @@ public abstract class FlowRuntime {
 				 + "\n		Stack size: " + Thread.currentThread().getStackTrace().length;
 			}
 			lastTaskDescription = taskDescription;
+			// The executor must be released whatever happens while we are waiting, including an Error
+			// (e.g. OutOfMemoryError thrown from a timer that is executed in the loop below).
+			// Otherwise activeTask stays set forever and all the next calls fail with "Multiple access is not allowed!".
 			try {
-				activeTask = callable;
-				future = submit(callable);
-				if (taskDescription != null) {
-					taskDescription += "\n		THIS: " + this.toString();
-					lastTaskDescription = taskDescription;
-				}
-			} catch (RejectedExecutionException e) {
-				StringWriter writer = new StringWriter();
-				PrintWriter printWriter = new PrintWriter(writer);
-				e.printStackTrace(printWriter);
-				printWriter.flush();
-				String stackTrace = writer.toString();
+				try {
+					activeTask = callable;
+					future = submit(callable);
+					if (taskDescription != null) {
+						taskDescription += "\n		THIS: " + this.toString();
+						lastTaskDescription = taskDescription;
+					}
+				} catch (RejectedExecutionException e) {
+					StringWriter writer = new StringWriter();
+					PrintWriter printWriter = new PrintWriter(writer);
+					e.printStackTrace(printWriter);
+					printWriter.flush();
+					String stackTrace = writer.toString();
 
-				System.out.println("SingleExecutor.runAndWait: name: " + description
-					+ "\n	thread: " + getThreadIdLong()
-					+ "\n	Prev. task: " + ld
-					+ "\n	Curr. task: " + taskDescription
-					+ "\n	Exception: " + e.getMessage()
-					+ "\n	Stack trace: " + stackTrace
-				);
-				throw new Exception("Multiple access is not allowed! Resource: " + description);
+					System.out.println("SingleExecutor.runAndWait: name: " + description
+						+ "\n	thread: " + getThreadIdLong()
+						+ "\n	Prev. task: " + ld
+						+ "\n	Curr. task: " + taskDescription
+						+ "\n	Exception: " + e.getMessage()
+						+ "\n	Stack trace: " + stackTrace
+					);
+					throw new Exception("Multiple access is not allowed! Resource: " + description);
+				}
+				while (!future.isDone()) {
+					executeActions(true, false);	// Allow execute timers recursively because runAndWait can be called from a timer, and we should have a chance to finish this while loop.
+					if (!sleep("wait for " + description)) break;
+				}
+			} finally {
+				activeTask = null;
 			}
-			while (!future.isDone()) {
-				executeActions(true, false);	// Allow execute timers recursively because runAndWait can be called from a timer, and we should have a chance to finish this while loop.
-				if (!sleep("wait for " + description)) break;
-			}
-			activeTask = null;
 			try {
 				return future.get();
 			} catch (InterruptedException | ExecutionException e) {
