@@ -38,7 +38,7 @@ const
   UNI_REPL* = 0xFFFD
 
 # Convert the utf8, implementation is adapted from lib/system/widestrs.nim
-proc rt_utf8_to_utf16*(s: string): RtString =
+proc rt_utf8_to_utf16*(s: string): seq[Utf16Char] =
   result = newSeqOfCap[Utf16Char](s.len)
   for r in runes(s):
     let ch = int32(r)
@@ -70,6 +70,12 @@ template rt_concat_strings*(s1: RtString, s2: RtString): RtString =
 
 template rt_string_len*(s: RtString): int32 =
   when use16BitString: int32(s.len) else: int32(s.len)
+
+func rt_string_utf16_len*(s: RtString): int32 =
+  when use16BitString: return int32(s.len)
+  else:
+    for c in s.runes:
+      result += (if int32(c) > 0xffff: 2 else: 1)
 
 template rt_string_char_code*(s: RtString, i: int32): int32 =
   when use16BitString: int32(cast[uint16](s[i])) else: int32(s[i])
@@ -295,8 +301,9 @@ proc rt_runtime_error*(what: string): void =
   echo getStackTrace()
   quit(1)
 
-proc rt_runtime_error*(what: RtString): void =
-  rt_runtime_error(rt_string_to_utf8(what))
+when use16BitString:
+  proc rt_runtime_error*(what: RtString): void =
+    rt_runtime_error(rt_string_to_utf8(what))
 
 #[ General conversions ]#
 

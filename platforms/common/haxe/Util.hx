@@ -159,11 +159,25 @@ class Util
 		return 0;
 	}
 
+	public static function utf16Length(s : String) : Int {
+		#if sys
+		var units = 0;
+		haxe.Utf8.iter(s, function(c) { units += c > 0xffff ? 2 : 1; });
+		return units;
+		#else
+		return s.length;
+		#end
+	}
+
 	public static inline function fromCharCode(code : Int) : String {
 		#if neko
 			// nekos String.fromCharcode() takes utf8, so we have to manually convert to that.
-			return if (code >= 128) {
-				if (code >= 0x7ff) {
+			return if (code > 0xffff && code <= 0x10ffff) {
+				var utf8 = new haxe.Utf8();
+				utf8.addChar(code);
+				utf8.toString();
+			} else if (code >= 128) {
+				if (code >= 0x800) {
 					var lo = code & 0x3f | 0x80;
 					var mi = (code >> 6) & 0x3f | 0x80;
 					var hi = (code >> 12) & 0x0f | 0xe0;

@@ -596,9 +596,10 @@ static void checkProperSubstringArguments(int *idx, int *len, int strLen) {
 		const unicode_char *pstr = RUNNER->GetStringPtrSize(str, &lstr);
 		const unicode_char *psub = RUNNER->GetStringPtrSize(sub, &lsub);
 
-		if (ppos + lsub > lstr) {
+		if (ppos > lstr || lsub > lstr - ppos) {
 			return StackSlot::MakeBool(false);
 		}
+		if (lsub == 0) return StackSlot::MakeBool(true);
 
 		const unicode_char *pstrpos = pstr + ppos;
 		unsigned size = lsub * FLOW_CHAR_SIZE;

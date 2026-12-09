@@ -468,12 +468,16 @@
     (declare (type (or null fixnum) res))
     (if res res -1)))
 
+(defun strRangeUtf16LengthNative (string)
+  (+ (length string) (count-if (lambda (c) (> (char-code c) #xffff)) string)))
+
 (defun strRangeIndexOfNative (string substring start end)
   (declare (type fixnum start end)
 	   (type (simple-array character (*)) string substring))
   (when (zerop (length substring))
-    (let ((effective-end (if (minusp end) (length string) (min end (length string)))))
-      (return-from strRangeIndexOfNative (if (<= 0 start effective-end) start -1))))
+    (return-from strRangeIndexOfNative
+      (if (and (<= 0 start) (or (minusp end) (<= start end))
+               (<= start (strRangeUtf16LengthNative string))) start -1)))
   (let* ((ln (length string))
 	 (res (search substring
 		      string

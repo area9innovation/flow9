@@ -443,6 +443,11 @@ FlowInteger strlenNative(FlowString str) {
   return str.length();
 }
 
+FlowInteger strRangeUtf16LengthNative(FlowString str) {
+  import std.utf : codeLength;
+  return new FlowInteger(cast(int)codeLength!wchar(str.value));
+}
+
 FlowString substringNative(FlowString s, FlowInteger start, FlowInteger len) {
   writeln("TODO: substringNative stub called");
   return new FlowString("");

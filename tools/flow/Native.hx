@@ -225,6 +225,10 @@ class Native {
 		return ConstantI32((l), pos);
 	}
 	
+	public function strRangeUtf16Length(args : FlowArray<Flow>, pos : Position) : Flow {
+		return ConstantI32(Util.utf16Length(FlowUtil.getString(args[0])), pos);
+	}
+
 	public function strIndexOf(args : FlowArray<Flow>, pos : Position) : Flow {
 		var s1 = FlowUtil.getString(args[0]);
 		var s2 = FlowUtil.getString(args[1]);

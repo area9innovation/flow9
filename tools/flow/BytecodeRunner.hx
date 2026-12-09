@@ -257,7 +257,7 @@ class BytecodeRunner implements Interpreter {
 				var args = code.readInt31();
 				var fn = readString();
 				try {
-					var nativeFn = makeNativeFn(fn, args);
+					var nativeFn = makeNativeFn(fn, args, true);
 					var id = natives.length;
 					natives[id] = nativeFn;
 					#if profilecalls
@@ -1062,7 +1062,7 @@ class BytecodeRunner implements Interpreter {
 	}
 	var infoByAddress : Map<Int, {name:String, start:Int, end:Int} >;
 	
-	function makeNativeFn(name : String, numberargs : Int) : Void -> Void {
+	function makeNativeFn(name : String, numberargs : Int, optional = false) : Void -> Void {
 		if (name == "Native.mapi") {
 			return nativeMapi;
 		} else if (name == "Native.map") {
@@ -1123,6 +1123,10 @@ class BytecodeRunner implements Interpreter {
 				}
 				var obj = Type.createInstance(cl, [this]);
 				var meth = Reflect.field(obj, method);
+				if (optional && meth == null) {
+					// COptionalNativeFn keeps the Flow closure already on the stack.
+					throw "Missing optional native " + name;
+				}
 
 				return function() : Void {
 					// Read numberargs from the stack and put them into args 
