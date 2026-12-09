@@ -71,17 +71,19 @@ template rt_concat_strings*(s1: RtString, s2: RtString): RtString =
 template rt_string_len*(s: RtString): int32 =
   when use16BitString: int32(s.len) else: int32(s.len)
 
+when not use16BitString:
+  func rt_utf16_units(s: string): int {.noinline.} =
+    for c in s.runes:
+      result += (if int32(c) > 0xffff: 2 else: 1)
+
 func rt_has_utf16_units*(s: RtString, units: int32): bool =
   when use16BitString: return units <= s.len
   else:
     # Even at four bytes per unit there is enough text; no rune decoding needed.
     if units <= s.len div 4: return true
     if units > s.len: return false
-    var remaining = units
-    for c in s.runes:
-      remaining -= (if int32(c) > 0xffff: 2 else: 1)
-      if remaining <= 0: return true
-    return false
+    # Here s.len < 4 * units. Count exactly without testing a threshold per rune.
+    return units <= rt_utf16_units(s)
 
 template rt_string_char_code*(s: RtString, i: int32): int32 =
   when use16BitString: int32(cast[uint16](s[i])) else: int32(s[i])
