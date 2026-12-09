@@ -1079,6 +1079,10 @@ class BytecodeRunner implements Interpreter {
 			return nativeReplace;
 		} else if (name == "Native.strlen") {
 			return nativeStrlen;
+		#if (neko || (cpp && !utf16))
+		} else if (name == "Native.strRangeHasUtf16Units") {
+			return nativeStrRangeHasUtf16Units;
+		#end
 		} else if (name == "Native.substring") {
 			return nativeSubstring;
 		} else if (name == "Native.strIndexOf") {
@@ -1589,6 +1593,19 @@ class BytecodeRunner implements Interpreter {
 			memory.setI32(sp - stackslot + 4, (hp));
 		}
 	}
+
+	#if (neko || (cpp && !utf16))
+	private function nativeStrRangeHasUtf16Units() : Void {
+		sp -= 2 * stackslot;
+		if (memory.getByte(sp) != TString || memory.getByte(sp + stackslot) != TInt)
+			throw "nativeStrRangeHasUtf16Units expected string and int";
+		var address = I2i.toInt(memory.getI32(sp + 4));
+		var bytes = I2i.toInt(memory.getI32(sp + 8));
+		var units = I2i.toInt(memory.getI32(sp + stackslot + 4));
+		var fits = Util.hasUtf16Units(bytes, units, function(i) return memory.getByte(address + i));
+		pushbool(fits ? 1 : 0);
+	}
+	#end
 
 	private function nativeStrlen() : Void {
 		if (memory.getByte(sp - stackslot) != TString) {

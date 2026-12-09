@@ -5,7 +5,7 @@ from strutils import find
 func $F_0(strRangeIndexOf)*(s : RtString, sub : RtString, start : int32, aend0 : int32) : int32 =
   if sub.len == 0:
     if start < 0 or (aend0 >= 0 and start > aend0): return -1
-    return if start <= rt_string_utf16_len(s): start else: -1
+    return if rt_has_utf16_units(s, start): start else: -1
   let aend = min(aend0, s.len)
   if start >= aend or start >= s.len or s.len < sub.len: return -1
   when use16BitString:

@@ -443,9 +443,15 @@ FlowInteger strlenNative(FlowString str) {
   return str.length();
 }
 
-FlowInteger strRangeUtf16LengthNative(FlowString str) {
-  import std.utf : codeLength;
-  return new FlowInteger(cast(int)codeLength!wchar(str.value));
+FlowBool strRangeHasUtf16UnitsNative(FlowString str, FlowInteger units) {
+  int remaining = units.value;
+  if (remaining <= 0) return new FlowBool(true);
+  if (remaining > str.value.length) return new FlowBool(false);
+  foreach (dchar c; str.value) {
+    remaining -= c > 0xffff ? 2 : 1;
+    if (remaining <= 0) return new FlowBool(true);
+  }
+  return new FlowBool(false);
 }
 
 FlowString substringNative(FlowString s, FlowInteger start, FlowInteger len) {

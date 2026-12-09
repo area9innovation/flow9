@@ -473,29 +473,37 @@ StringReplacementSpan(start : int, end : int, searchEnd : int);
 // the actual search uses the contextual lowercase text.
 lowercaseBoundary(s : string, sourcePos : int, lowerPos : int, offset : int) -> Pair<int, int> {
 	if (lowerPos >= offset || sourcePos == strlen(s)) Pair(sourcePos, lowerPos)
-	else lowercaseBoundary(s, sourcePos + 1, lowerPos + strlen(toLowerCase(getCharAt(s, sourcePos))), offset);
-}
-
-replacementSpan(s : string, search : string, sourcePos : int, searchPos : int, hit : int, hitEnd : int) -> StringReplacementSpan {
-	if (strlen(s) == strlen(search)) StringReplacementSpan(hit, hitEnd, hitEnd)
 	else {
-		// The source unit containing hit is the unit just before the boundary for hit + 1.
-		// Consume that entire unit even if the match only covers part of its expansion.
-		firstUnitEnd = lowercaseBoundary(s, sourcePos, searchPos, hit + 1);
-		matchEnd = lowercaseBoundary(s, firstUnitEnd.first, firstUnitEnd.second, hitEnd);
-		StringReplacementSpan(firstUnitEnd.first - 1, matchEnd.first, matchEnd.second);
+		// ASCII case mappings always occupy one unit. Only measure the others.
+		width = if (getCharCodeAt(s, sourcePos) < 128) 1 else strlen(toLowerCase(getCharAt(s, sourcePos)));
+		lowercaseBoundary(s, sourcePos + 1, lowerPos + width, offset);
 	}
 }
 
+replacementSpan(s : string, sourcePos : int, searchPos : int, hit : int, hitEnd : int) -> StringReplacementSpan {
+	// The source unit containing hit is the unit just before the boundary for hit + 1.
+	// Consume that entire unit even if the match only covers part of its expansion.
+	firstUnitEnd = lowercaseBoundary(s, sourcePos, searchPos, hit + 1);
+	matchEnd = lowercaseBoundary(s, firstUnitEnd.first, firstUnitEnd.second, hitEnd);
+	StringReplacementSpan(firstUnitEnd.first - 1, matchEnd.first, matchEnd.second);
+}
+
 doStrReplace(s : string, search : string, sourcePos : int, searchPos : int, old : string, new : string, acc : List<string>) -> List<string> {
-	if (sourcePos < strlen(s)) {
-		hit = strRangeIndexOf(search, old, searchPos, strlen(search));
+	size = strlen(s);
+	if (sourcePos < size) {
+		searchSize = strlen(search);
+		hit = strRangeIndexOf(search, old, searchPos, searchSize);
 		if (hit >= 0) {
-			span = replacementSpan(s, search, sourcePos, searchPos, hit, hit + strlen(old));
-			before = substring(s, sourcePos, span.start - sourcePos);
-			nacc = Cons(new, Cons(before, acc));
-			doStrReplace(s, search, span.end, span.searchEnd, old, new, nacc)
-		} else Cons(strRight(s, sourcePos), acc);
+			hitEnd = hit + strlen(old);
+			if (size == searchSize) {
+				before = substring(s, sourcePos, hit - sourcePos);
+				doStrReplace(s, search, hitEnd, hitEnd, old, new, Cons(new, Cons(before, acc)))
+			} else {
+				span = replacementSpan(s, sourcePos, searchPos, hit, hitEnd);
+				before = substring(s, sourcePos, span.start - sourcePos);
+				doStrReplace(s, search, span.end, span.searchEnd, old, new, Cons(new, Cons(before, acc)))
+			}
+		} else Cons(substring(s, sourcePos, size - sourcePos), acc);
 	} else acc;
 }
 
@@ -503,8 +511,14 @@ doStrReplace2(prefix : string, suffix : string, old : string, new : string, case
 	search = if (caseInsensitive) toLowerCase(suffix) else suffix;
 	i = strIndexOf(search, old);
 	if (i >= 0) {
-		span = replacementSpan(suffix, search, 0, 0, i, i + strlen(old));
-		doStrReplace2(prefix + strLeft(suffix, span.start) + new, strRight(suffix, span.end), old, new, caseInsensitive);
+		size = strlen(suffix);
+		hitEnd = i + strlen(old);
+		if (!caseInsensitive || size == strlen(search)) {
+			doStrReplace2(prefix + substring(suffix, 0, i) + new, substring(suffix, hitEnd, size - hitEnd), old, new, caseInsensitive)
+		} else {
+			span = replacementSpan(suffix, 0, 0, i, hitEnd);
+			doStrReplace2(prefix + substring(suffix, 0, span.start) + new, substring(suffix, span.end, size - span.end), old, new, caseInsensitive)
+		}
 	} else {
 		prefix + suffix
 	}

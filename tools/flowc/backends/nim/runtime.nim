@@ -71,11 +71,16 @@ template rt_concat_strings*(s1: RtString, s2: RtString): RtString =
 template rt_string_len*(s: RtString): int32 =
   when use16BitString: int32(s.len) else: int32(s.len)
 
-func rt_string_utf16_len*(s: RtString): int32 =
-  when use16BitString: return int32(s.len)
+func rt_has_utf16_units*(s: RtString, units: int32): bool =
+  when use16BitString: return units <= s.len
   else:
+    if units <= 0: return true
+    if units > s.len: return false
+    var remaining = units
     for c in s.runes:
-      result += (if int32(c) > 0xffff: 2 else: 1)
+      remaining -= (if int32(c) > 0xffff: 2 else: 1)
+      if remaining <= 0: return true
+    return false
 
 template rt_string_char_code*(s: RtString, i: int32): int32 =
   when use16BitString: int32(cast[uint16](s[i])) else: int32(s[i])

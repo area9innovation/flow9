@@ -159,6 +159,20 @@ class Util
 		return 0;
 	}
 
+	#if (neko || (cpp && !utf16))
+	// A UTF-8 lead byte contributes one UTF-16 unit, or two for a four-byte scalar.
+	// This also counts a separately encoded surrogate as one. Do not materialize the text.
+	public static inline function hasUtf16Units(byteLength : Int, units : Int, byteAt : Int -> Int) : Bool {
+		if (units > byteLength) return false;
+		var i = 0;
+		while (units > 0 && i < byteLength) {
+			var b = byteAt(i++);
+			if ((b & 0xc0) != 0x80) units -= b >= 0xf0 ? 2 : 1;
+		}
+		return units <= 0;
+	}
+	#end
+
 	public static function utf16Length(s : String) : Int {
 		#if sys
 		var units = 0;
