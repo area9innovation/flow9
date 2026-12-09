@@ -1602,7 +1602,9 @@ class BytecodeRunner implements Interpreter {
 		var address = I2i.toInt(memory.getI32(sp + 4));
 		var bytes = I2i.toInt(memory.getI32(sp + 8));
 		var units = I2i.toInt(memory.getI32(sp + stackslot + 4));
-		var fits = Util.hasUtf16Units(bytes, units, function(i) return memory.getByte(address + i));
+		var data = memory.memory;
+		var fits = Util.hasUtf16Units(bytes, units, function(i) return data.get(address + i),
+			function(pos, len) return data.getString(address + pos, len));
 		pushbool(fits ? 1 : 0);
 	}
 	#end

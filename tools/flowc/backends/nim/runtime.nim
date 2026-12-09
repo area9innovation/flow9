@@ -74,7 +74,8 @@ template rt_string_len*(s: RtString): int32 =
 func rt_has_utf16_units*(s: RtString, units: int32): bool =
   when use16BitString: return units <= s.len
   else:
-    if units <= 0: return true
+    # Even at four bytes per unit there is enough text; no rune decoding needed.
+    if units <= s.len div 4: return true
     if units > s.len: return false
     var remaining = units
     for c in s.runes:
