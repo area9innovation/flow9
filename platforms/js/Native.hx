@@ -1800,17 +1800,6 @@ Native.memoryLeakReset();
 		return s.length;
 	}
 
-	#if js
-	public static function lowercaseMappingStep(s : String, pos : Int, limit : Int) : Int {
-		if (limit < 16 || s.charCodeAt(pos) >= 128) return 1;
-		// Bound both the slice and the scan on mixed text. Only ASCII units may
-		// advance both cursors without measuring their lowercase contribution.
-		var length = Std.int(Math.min(4096, Math.min(limit, s.length - pos)));
-		var firstNonAscii : Int = untyped __js__("{0}.substr({1}, {2}).search(/[^\\x00-\\x7f]/)", s, pos, length);
-		return firstNonAscii < 0 ? length : firstNonAscii;
-	}
-	#end
-
 	public static inline function strIndexOf(str : String, substr : String) : Int {
 		return str.indexOf(substr, 0);
 	}
