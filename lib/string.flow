@@ -460,48 +460,55 @@ strCountOfHelper(text : string, substr : string, index : int, count : int) -> in
 native strReplace : (string, string, string) -> string = Native.strReplace;
 strReplace(s : string, old : string, new : string) -> string {
 	if (old == "") s
-	else if (strlen(s) > 500) list2string(doStrReplace(s, s, 0, 0, old, new, makeList()))
+	else if (strlen(s) > 500) list2string(doStrReplace(s, s, true, 0, 0, old, new, makeList()))
 	else doStrReplace2("", s, old, new, false);
 }
 
 // Source span to replace, plus the next search position after consuming that span.
 StringReplacementSpan(start : int, end : int, searchEnd : int);
 
-// Advance to the first source boundary at or after a lowercase UTF-16 offset.
-// Default Unicode lowercase keeps supplementary letters two units wide; a BMP
-// character such as İ can expand. Only widths are measured one unit at a time:
-// the actual search uses the contextual lowercase text.
-lowercaseBoundary(s : string, sourcePos : int, lowerPos : int, offset : int) -> Pair<int, int> {
+// Default Unicode lowercase can expand but not contract UTF-16 widths. On a
+// byte-indexed host a contraction can cancel an expansion elsewhere.
+native lowercaseOffsetsAligned : (string, string) -> bool = Native.lowercaseOffsetsAligned;
+lowercaseOffsetsAligned(s, search) { strlen(s) == strlen(search) }
+
+// One source unit on UTF-16 hosts, one decoded character on byte-indexed hosts,
+// or a verified run of ASCII no longer than the distance to the requested offset.
+native lowercaseMappingStep : (string, int, int) -> int = Native.lowercaseMappingStep;
+lowercaseMappingStep(s, pos, limit) { if (pos < strlen(s) && limit > 0) 1 else 0 }
+
+// Round the start down and the end up if a match covers part of an expansion.
+// Only measure widths here; the actual search uses the contextual lowercase text.
+lowercaseBoundary(s : string, sourcePos : int, lowerPos : int, offset : int, roundUp : bool) -> Pair<int, int> {
 	if (lowerPos >= offset || sourcePos == strlen(s)) Pair(sourcePos, lowerPos)
 	else {
-		// ASCII case mappings always occupy one unit. Only measure the others.
-		width = if (getCharCodeAt(s, sourcePos) < 128) 1 else strlen(toLowerCase(getCharAt(s, sourcePos)));
-		lowercaseBoundary(s, sourcePos + 1, lowerPos + width, offset);
+		step = lowercaseMappingStep(s, sourcePos, offset - lowerPos);
+		width = if (getCharCodeAt(s, sourcePos) < 128) step else strlen(toLowerCase(substring(s, sourcePos, step)));
+		if (!roundUp && width > offset - lowerPos) Pair(sourcePos, lowerPos)
+		else lowercaseBoundary(s, sourcePos + step, lowerPos + width, offset, roundUp);
 	}
 }
 
 replacementSpan(s : string, sourcePos : int, searchPos : int, hit : int, hitEnd : int) -> StringReplacementSpan {
-	// The source unit containing hit is the unit just before the boundary for hit + 1.
-	// Consume that entire unit even if the match only covers part of its expansion.
-	firstUnitEnd = lowercaseBoundary(s, sourcePos, searchPos, hit + 1);
-	matchEnd = lowercaseBoundary(s, firstUnitEnd.first, firstUnitEnd.second, hitEnd);
-	StringReplacementSpan(firstUnitEnd.first - 1, matchEnd.first, matchEnd.second);
+	start = lowercaseBoundary(s, sourcePos, searchPos, hit, false);
+	end = lowercaseBoundary(s, start.first, start.second, hitEnd, true);
+	StringReplacementSpan(start.first, end.first, end.second);
 }
 
-doStrReplace(s : string, search : string, sourcePos : int, searchPos : int, old : string, new : string, acc : List<string>) -> List<string> {
+doStrReplace(s : string, search : string, aligned : bool, sourcePos : int, searchPos : int, old : string, new : string, acc : List<string>) -> List<string> {
 	size = strlen(s);
 	if (sourcePos < size) {
 		searchSize = strlen(search);
 		hit = strRangeIndexOf(search, old, searchPos, searchSize);
 		if (hit >= 0) {
 			hitEnd = hit + strlen(old);
-			if (size == searchSize) {
+			if (aligned) {
 				before = substring(s, sourcePos, hit - sourcePos);
-				doStrReplace(s, search, hitEnd, hitEnd, old, new, Cons(new, Cons(before, acc)))
+				doStrReplace(s, search, aligned, hitEnd, hitEnd, old, new, Cons(new, Cons(before, acc)))
 			} else {
 				span = replacementSpan(s, sourcePos, searchPos, hit, hitEnd);
 				before = substring(s, sourcePos, span.start - sourcePos);
-				doStrReplace(s, search, span.end, span.searchEnd, old, new, Cons(new, Cons(before, acc)))
+				doStrReplace(s, search, aligned, span.end, span.searchEnd, old, new, Cons(new, Cons(before, acc)))
 			}
 		} else Cons(substring(s, sourcePos, size - sourcePos), acc);
 	} else acc;
@@ -513,7 +520,7 @@ doStrReplace2(prefix : string, suffix : string, old : string, new : string, case
 	if (i >= 0) {
 		size = strlen(suffix);
 		hitEnd = i + strlen(old);
-		if (!caseInsensitive || size == strlen(search)) {
+		if (!caseInsensitive || lowercaseOffsetsAligned(suffix, search)) {
 			doStrReplace2(prefix + substring(suffix, 0, i) + new, substring(suffix, hitEnd, size - hitEnd), old, new, caseInsensitive)
 		} else {
 			span = replacementSpan(suffix, 0, 0, i, hitEnd);
@@ -526,7 +533,10 @@ doStrReplace2(prefix : string, suffix : string, old : string, new : string, case
 
 strIReplace(s : string, old : string, new : string) -> string {
 	if (old == "") s
-	else if (strlen(s) > 500) list2string(doStrReplace(s, toLowerCase(s), 0, 0, toLowerCase(old), new, makeList()))
+	else if (strlen(s) > 500) {
+		search = toLowerCase(s);
+		list2string(doStrReplace(s, search, lowercaseOffsetsAligned(s, search), 0, 0, toLowerCase(old), new, makeList()))
+	}
 	else doStrReplace2("", s, toLowerCase(old), new, true);
 }
 
