@@ -1800,6 +1800,21 @@ Native.memoryLeakReset();
 		return s.length;
 	}
 
+	#if js
+	public static function lowercaseWidth(s : String, pos : Int, count : Int) : Int {
+		if (count == 1 && StringTools.fastCodeAt(s, pos) < 128) return 1;
+		var probe = s.substring(pos, pos + count);
+		var minScan = 64;
+		if (count >= minScan) {
+			// Search this probe once. Only the verified ASCII prefix can skip lowercasing.
+			var firstNonAscii : Int = untyped __js__("{0}.search(/[^\\x00-\\x7f]/)", probe);
+			if (firstNonAscii < 0) return probe.length;
+			if (firstNonAscii >= minScan) return firstNonAscii + probe.substring(firstNonAscii).toLowerCase().length;
+		}
+		return probe.toLowerCase().length;
+	}
+	#end
+
 	public static inline function strIndexOf(str : String, substr : String) : Int {
 		return str.indexOf(substr, 0);
 	}
