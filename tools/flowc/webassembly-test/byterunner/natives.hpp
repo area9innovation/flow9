@@ -596,9 +596,10 @@ static void checkProperSubstringArguments(int *idx, int *len, int strLen) {
 		const unicode_char *pstr = RUNNER->GetStringPtrSize(str, &lstr);
 		const unicode_char *psub = RUNNER->GetStringPtrSize(sub, &lsub);
 
-		if (ppos + lsub > lstr) {
+		if (ppos > lstr || lsub > lstr - ppos) {
 			return StackSlot::MakeBool(false);
 		}
+		if (lsub == 0) return StackSlot::MakeBool(true);
 
 		const unicode_char *pstrpos = pstr + ppos;
 		unsigned size = lsub * FLOW_CHAR_SIZE;
@@ -615,6 +616,13 @@ static void checkProperSubstringArguments(int *idx, int *len, int strLen) {
 		const unicode_char *pstr = RUNNER->GetStringPtrSize(str, &l1);
 		const unicode_char *psub = RUNNER->GetStringPtrSize(sub, &l2);
 
+		if (l2 == 0) {
+			const int pos = start.GetInt();
+			const int limit = end.GetInt();
+			const int len = static_cast<int>(l1);
+			const int effectiveEnd = limit < 0 || limit > len ? len : limit;
+			return StackSlot::MakeInt(pos >= 0 && pos <= effectiveEnd ? pos : -1);
+		}
 		return StackSlot::MakeInt(strRangeIndexOf(pstr, psub, l1, l2, start.GetInt(), end.GetInt()));
 	}
 

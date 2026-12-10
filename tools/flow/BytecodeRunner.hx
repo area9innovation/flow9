@@ -257,7 +257,7 @@ class BytecodeRunner implements Interpreter {
 				var args = code.readInt31();
 				var fn = readString();
 				try {
-					var nativeFn = makeNativeFn(fn, args);
+					var nativeFn = makeNativeFn(fn, args, true);
 					var id = natives.length;
 					natives[id] = nativeFn;
 					#if profilecalls
@@ -1062,7 +1062,7 @@ class BytecodeRunner implements Interpreter {
 	}
 	var infoByAddress : Map<Int, {name:String, start:Int, end:Int} >;
 	
-	function makeNativeFn(name : String, numberargs : Int) : Void -> Void {
+	function makeNativeFn(name : String, numberargs : Int, optional = false) : Void -> Void {
 		if (name == "Native.mapi") {
 			return nativeMapi;
 		} else if (name == "Native.map") {
@@ -1079,6 +1079,10 @@ class BytecodeRunner implements Interpreter {
 			return nativeReplace;
 		} else if (name == "Native.strlen") {
 			return nativeStrlen;
+		#if (neko || (cpp && !utf16))
+		} else if (name == "Native.strRangeHasUtf16Units") {
+			return nativeStrRangeHasUtf16Units;
+		#end
 		} else if (name == "Native.substring") {
 			return nativeSubstring;
 		} else if (name == "Native.strIndexOf") {
@@ -1123,6 +1127,10 @@ class BytecodeRunner implements Interpreter {
 				}
 				var obj = Type.createInstance(cl, [this]);
 				var meth = Reflect.field(obj, method);
+				if (optional && meth == null) {
+					// COptionalNativeFn keeps the Flow closure already on the stack.
+					throw "Missing optional native " + name;
+				}
 
 				return function() : Void {
 					// Read numberargs from the stack and put them into args 
@@ -1585,6 +1593,21 @@ class BytecodeRunner implements Interpreter {
 			memory.setI32(sp - stackslot + 4, (hp));
 		}
 	}
+
+	#if (neko || (cpp && !utf16))
+	private function nativeStrRangeHasUtf16Units() : Void {
+		sp -= 2 * stackslot;
+		if (memory.getByte(sp) != TString || memory.getByte(sp + stackslot) != TInt)
+			throw "nativeStrRangeHasUtf16Units expected string and int";
+		var address = I2i.toInt(memory.getI32(sp + 4));
+		var bytes = I2i.toInt(memory.getI32(sp + 8));
+		var units = I2i.toInt(memory.getI32(sp + stackslot + 4));
+		var data = memory.memory;
+		var fits = Util.hasUtf16Units(bytes, units, function(i) return data.get(address + i),
+			function(pos, len) return data.getString(address + pos, len));
+		pushbool(fits ? 1 : 0);
+	}
+	#end
 
 	private function nativeStrlen() : Void {
 		if (memory.getByte(sp - stackslot) != TString) {

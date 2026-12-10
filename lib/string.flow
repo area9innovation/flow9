@@ -2,20 +2,11 @@
 
 import timer;
 import ds/tuples;
+// strRangeIndexOf and strContainsAt are also available without the higher-level library.
+import string/range;
 
 
 export {
-	// The length of a string. Considering the string as UCS-2
-	native strlen : (string) -> int = Native.strlen;
-
-
-	// strIndexOf(text, substring) = index of substring in text, -1 if not found. Considering the string as UCS-2.
-	// returns 0 if substring is "" on cpp and js
-	native strIndexOf : (str : string, substr : string) -> int = Native.strIndexOf;
-
-	// index of substring in a sub-range of str specified as [start, end)
-	strRangeIndexOf : (str : string, substr : string, start : int, end : int) -> int;
-
 	// Find the last occurrence of a given substring. Returns -1 if not found. Considering the string as UCS-2
 	strLastIndexOf : (str : string, substr : string) -> int;
 
@@ -31,9 +22,6 @@ export {
 
 	// Whether string contains a substring
 	strContains: (str: string, substr: string) -> bool;
-
-	// Whether the string contains the given substring at a given index
-	strContainsAt(str : string, index : int, substr : string) -> bool;
 
 	// count of substr in text, 0 if not found. Considering the string as UCS-2.
 	strCountOf : (text : string, substr : string) -> int;
@@ -57,10 +45,6 @@ export {
 	strLastIndexOfM : (string, string) -> Maybe<int>;
 
 
-	// Extract a substring. Considering the string as UCS-2
-	// do not use negative values here (because of some logical exceptions
-	// for Flash target, see flow/flowunit/lib/test_string.flow, UnitTest "substring")
-	native substring : (s : string, start : int, length : int) -> string = Native.substring;
 	// In JS in Chrome, it force to make a copy of string, not sliced chained list of substrings
 	// it is usefull if we parsing long string into some structure that point to small pices of the string.
 	// in sliced mode, the size of the chain could be very large (1000+ levels with 32+ bytes costs each)
@@ -408,14 +392,6 @@ endsWith(s, end) {
 	}
 }
 
-// Implemented natively by targets where substring actually copies characters & cpp
-native strRangeIndexOf : (string, string, int, int) -> int = Native.strRangeIndexOf;
-
-strRangeIndexOf(str, substr, start, end) {
-	rv = strIndexOf(substring(str, start, end-start), substr);
-	if (rv < 0) rv else start+rv;
-}
-
 strLastIndexOf(s, p) {
 	i = strIndexOf(s, p);
 	if (i == -1) {
@@ -484,28 +460,100 @@ strCountOfHelper(text : string, substr : string, index : int, count : int) -> in
 native strReplace : (string, string, string) -> string = Native.strReplace;
 strReplace(s : string, old : string, new : string) -> string {
 	if (old == "") s
-	else if (strlen(s) > 500) list2string(doStrReplace(s, 0, old, new, makeList(), false))
-	else doStrReplace2("", s, old, new, false);
+	else if (strlen(s) > 500) list2string(doAlignedStrReplace(s, s, 0, old, new, makeList()))
+	else doStrReplace2("", s, old, new, false, true);
 }
 
-doStrReplace(s : string, i : int, old : string, new : string, acc : List<string>, caseInsensitive : bool) -> List<string> {
-	n = strlen(s);
-	if (i < n) {
-		hit = strRangeIndexOf(if (caseInsensitive) toLowerCase(s) else s, old, i, n);
+// Source span to replace, plus the next search position after consuming that span.
+StringReplacementSpan(start : int, end : int, searchEnd : int);
+
+// Default Unicode lowercase can expand but not contract UTF-16 widths. On a
+// byte-indexed host a contraction can cancel an expansion elsewhere.
+native lowercaseOffsetsAligned : (string, string) -> bool = Native.lowercaseOffsetsAligned;
+lowercaseOffsetsAligned(s, search) { strlen(s) == strlen(search) }
+
+// The proposed probe is a code-unit boundary. A byte-indexed host must instead
+// advance to a decoded character boundary before slicing either side.
+native lowercaseProbeStep : (string, int, int) -> int = Native.lowercaseProbeStep;
+lowercaseProbeStep(s, pos, count) { min(count, strlen(s) - pos) }
+
+native lowercaseWidth : (string, int, int) -> int = Native.lowercaseWidth;
+lowercaseWidth(s, pos, count) {
+	if (count == 1 && getCharCodeAt(s, pos) < 128) 1
+	else strlen(toLowerCase(substring(s, pos, count)))
+}
+
+// Round the start down and the end up if a match covers part of an expansion.
+// Both ends of the interval have known lowercase offsets. Measure the shorter
+// side of a probe: default contextual sigma changes spelling, not width. The
+// actual match always comes from the contextual lowercase text.
+lowercaseBoundary(s : string, lo : int, lowerLo : int, hi : int, lowerHi : int, offset : int, roundUp : bool) -> Pair<int, int> {
+	if (offset <= lowerLo) Pair(lo, lowerLo)
+	else if (offset >= lowerHi) Pair(hi, lowerHi)
+	else {
+		left = offset - lowerLo;
+		right = lowerHi - offset;
+		size = hi - lo;
+		half = size / 2;
+		guess = if (left <= half) left else if (right <= half) size - right else half;
+		step = lowercaseProbeStep(s, lo, max(1, guess));
+		mid = lo + step;
+		if (mid == hi) { // The requested offset is inside one source unit's mapping.
+			if (roundUp) Pair(hi, lowerHi) else Pair(lo, lowerLo)
+		} else {
+			lowerMid = if (step <= hi - mid) lowerLo + lowercaseWidth(s, lo, step)
+				else lowerHi - lowercaseWidth(s, mid, hi - mid);
+			if (offset == lowerMid) Pair(mid, lowerMid)
+			else if (offset < lowerMid) lowercaseBoundary(s, lo, lowerLo, mid, lowerMid, offset, roundUp)
+			else lowercaseBoundary(s, mid, lowerMid, hi, lowerHi, offset, roundUp)
+		}
+	}
+}
+
+replacementSpan(s : string, searchSize : int, sourcePos : int, searchPos : int, hit : int, hitEnd : int) -> StringReplacementSpan {
+	size = strlen(s);
+	start = lowercaseBoundary(s, sourcePos, searchPos, size, searchSize, hit, false);
+	end = lowercaseBoundary(s, start.first, start.second, size, searchSize, hitEnd, true);
+	StringReplacementSpan(start.first, end.first, end.second);
+}
+
+doAlignedStrReplace(s : string, search : string, pos : int, old : string, new : string, acc : List<string>) -> List<string> {
+	size = strlen(s);
+	if (pos < size) {
+		hit = strRangeIndexOf(search, old, pos, size);
 		if (hit >= 0) {
-			before = substring(s, i, hit - i);
-			nacc = Cons(new, Cons(before, acc));
-			doStrReplace(s, hit + strlen(old), old, new, nacc, caseInsensitive)
-		} else Cons(strRight(s, i), acc);
+			before = substring(s, pos, hit - pos);
+			doAlignedStrReplace(s, search, hit + strlen(old), old, new, Cons(new, Cons(before, acc)))
+		} else Cons(substring(s, pos, size - pos), acc);
 	} else acc;
 }
 
-doStrReplace2(prefix : string, suffix : string, old : string, new : string, caseInsensitive : bool) -> string {
-	i = strIndexOf(if (caseInsensitive) toLowerCase(suffix) else suffix, old);
+doMappedStrReplace(s : string, search : string, sourcePos : int, searchPos : int, hit : int, old : string, new : string, acc : List<string>) -> List<string> {
+	size = strlen(s);
+	searchSize = strlen(search);
+	span = replacementSpan(s, searchSize, sourcePos, searchPos, hit, hit + strlen(old));
+	parts = Cons(new, Cons(substring(s, sourcePos, span.start - sourcePos), acc));
+	if (span.end == size) parts else {
+		nextHit = strRangeIndexOf(search, old, span.searchEnd, searchSize);
+		if (nextHit < 0) Cons(substring(s, span.end, size - span.end), parts)
+		else doMappedStrReplace(s, search, span.end, span.searchEnd, nextHit, old, new, parts)
+	}
+}
+
+doStrReplace2(prefix : string, suffix : string, old : string, new : string, caseInsensitive : bool, aligned : bool) -> string {
+	search = if (caseInsensitive) toLowerCase(suffix) else suffix;
+	i = strIndexOf(search, old);
 	if (i >= 0) {
-		l = strlen(suffix);
-		oldLen = strlen(old);
-		doStrReplace2(prefix + substring(suffix, 0, i) + new, substring(suffix, i + oldLen, l - i - oldLen), old, new, caseInsensitive);
+		size = strlen(suffix);
+		hitEnd = i + strlen(old);
+		// Once aligned, a suffix stays aligned: contextual default lowercase can
+		// change the spelling of sigma, but not its width. Still search the new suffix.
+		if (aligned || lowercaseOffsetsAligned(suffix, search)) {
+			doStrReplace2(prefix + substring(suffix, 0, i) + new, substring(suffix, hitEnd, size - hitEnd), old, new, caseInsensitive, true)
+		} else {
+			span = replacementSpan(suffix, strlen(search), 0, 0, i, hitEnd);
+			doStrReplace2(prefix + substring(suffix, 0, span.start) + new, substring(suffix, span.end, size - span.end), old, new, caseInsensitive, false)
+		}
 	} else {
 		prefix + suffix
 	}
@@ -513,8 +561,17 @@ doStrReplace2(prefix : string, suffix : string, old : string, new : string, case
 
 strIReplace(s : string, old : string, new : string) -> string {
 	if (old == "") s
-	else if (strlen(s) > 500) list2string(doStrReplace(s, 0, toLowerCase(old), new, makeList(), true))
-	else doStrReplace2("", s, toLowerCase(old), new, true);
+	else if (strlen(s) > 500) {
+		search = toLowerCase(s);
+		needle = toLowerCase(old);
+		hit = strRangeIndexOf(search, needle, 0, strlen(search));
+		if (hit < 0) s
+		else if (lowercaseOffsetsAligned(s, search)) {
+			parts = Cons(new, Cons(substring(s, 0, hit), makeList()));
+			list2string(doAlignedStrReplace(s, search, hit + strlen(needle), needle, new, parts))
+		} else list2string(doMappedStrReplace(s, search, 0, 0, hit, needle, new, makeList()))
+	}
+	else doStrReplace2("", s, toLowerCase(old), new, true, false);
 }
 
 strReplaces(s : string, oldnew : [string]) -> string {
@@ -1083,13 +1140,6 @@ strContains(str, substr) {
 	strIndexOf(str, substr) >= 0
 }
 
-// Implemented natively for cpp targets
-native strContainsAt : (str : string, index : int, substr : string) -> bool = Native.strContainsAt;
-
-strContainsAt(str : string, index : int, substr : string) -> bool {
-	strRangeIndexOf(str, substr, index, index + strlen(substr)) == index;
-}
-
 strLastIndexOfM(s, s1) {
 	i = strLastIndexOf(s, s1);
 	if (i < 0) None() else Some(i)
@@ -1298,7 +1348,8 @@ toCapitalization(s : string) -> string {
 
 			res = if ((isFirstWord || isLastWord || ^hyphenCase || !isAuxiliaryWord(w))
 					&& !isSeparator) {
-				toUpperCase(strLeft(v, 1)) + strRight(w, 1)
+				first = strLeft(v, 1);
+				toUpperCase(first) + strRight(w, strlen(toLowerCase(first)))
 			} else {
 				w
 			};

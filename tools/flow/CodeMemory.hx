@@ -46,12 +46,24 @@ class CodeMemory {
 	}
 	
 	public function readWideString(l : Int) : String {
-		var s: String = "";		
-		for (i in 0...l) {
+		var s = new StringBuf();
+		var i = 0;
+		while (i < l) {
 			var code = readByte() | (readByte() << 8);
-			s += Util.fromCharCode(code);
+			i++;
+			#if neko
+			if (code >= 0xd800 && code <= 0xdbff && i < l) {
+				var low = memory.getByte(position) | (memory.getByte(position + 1) << 8);
+				if (low >= 0xdc00 && low <= 0xdfff) {
+					code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+					position += 2;
+					i++;
+				}
+			}
+			#end
+			s.add(Util.fromCharCode(code));
 		}
-		return s;
+		return s.toString();
 	}
 
 	public function skipInt() {

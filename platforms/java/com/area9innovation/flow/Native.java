@@ -373,9 +373,11 @@ public class Native extends NativeHost {
 	}
 
 	public static final int strRangeIndexOf(String str, String substr, Integer start, Integer end) {
-		if (str == "" || start < 0)
+		if (start < 0)
 			return -1;
 		end = (end > str.length() || end < 0) ? str.length() : end;
+		if (substr.isEmpty())
+			return start <= end ? start : -1;
 
 		if (end >= str.length())
 			return str.indexOf(substr, start);
@@ -422,11 +424,11 @@ public class Native extends NativeHost {
 	}
 
 	public static final String toLowerCase(String str) {
-		return str.toLowerCase();
+		return str.toLowerCase(Locale.ROOT);
 	}
 
 	public static final String toUpperCase(String str) {
-		return str.toUpperCase();
+		return str.toUpperCase(Locale.ROOT);
 	}
 
 	public static final Object[] string2utf8(String str) {
@@ -1026,7 +1028,7 @@ public class Native extends NativeHost {
 	}
 
 	public static final String getTargetName() {
-		String osName = System.getProperty("os.name").toLowerCase();
+		String osName = System.getProperty("os.name").toLowerCase(Locale.ROOT);
 		int space_ind = osName.indexOf(" ");
 		osName = osName.substring(0, space_ind == -1 ? osName.length() : space_ind);
 		return  osName + ",java";

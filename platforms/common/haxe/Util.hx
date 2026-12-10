@@ -159,11 +159,44 @@ class Util
 		return 0;
 	}
 
+	#if (neko || (cpp && !utf16))
+	// Between one and four UTF-8 bytes per UTF-16 unit. Outside these bounds
+	// the byte length alone answers the question, without fetching any string.
+	public static inline function hasUtf16Units(byteLength : Int, units : Int, byteAt : Int -> Int, slice : Int -> Int -> String) : Bool {
+		var i = 0;
+		var available = byteLength;
+		while (units > (available >>> 2) && units <= available) {
+			// This many bytes cannot cover more than the outstanding units.
+			// Finish the last character so the native decoder gets a complete prefix.
+			var end = i + units;
+			while (end < byteLength && (byteAt(end) & 0xc0) == 0x80) end++;
+			units -= utf16Length(slice(i, end - i));
+			i = end;
+			available = byteLength - i;
+		}
+		return units <= available;
+	}
+	#end
+
+	public static function utf16Length(s : String) : Int {
+		#if sys
+		var units = 0;
+		haxe.Utf8.iter(s, function(c) { units += c > 0xffff ? 2 : 1; });
+		return units;
+		#else
+		return s.length;
+		#end
+	}
+
 	public static inline function fromCharCode(code : Int) : String {
 		#if neko
 			// nekos String.fromCharcode() takes utf8, so we have to manually convert to that.
-			return if (code >= 128) {
-				if (code >= 0x7ff) {
+			return if (code > 0xffff && code <= 0x10ffff) {
+				var utf8 = new haxe.Utf8();
+				utf8.addChar(code);
+				utf8.toString();
+			} else if (code >= 128) {
+				if (code >= 0x800) {
 					var lo = code & 0x3f | 0x80;
 					var mi = (code >> 6) & 0x3f | 0x80;
 					var hi = (code >> 12) & 0x0f | 0xe0;
