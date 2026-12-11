@@ -238,18 +238,66 @@ service worker the progressive-web natives drive), `platforms/js/Util.hx`,
 `platforms/js/RenderSupport.hx` and `platforms/js/TextClip.hx` (the remaining
 DOMPurify callers), `lib/math/crypto.flow`.
 
+### 2026-12-11 — slice 7: the rest of area 3, the renderer and widget DOM surface, and the service worker
+
+This slice closes area 3. It takes the files the earlier browser-runtime slice
+named but did not read: the renderer itself and the widget classes that write to
+the DOM, the Pixi monkey-patches they install, the image, video, sound and
+media-capture clips, the shared request queue behind them, the font loader, and
+the service worker under `www_source/`. `platforms/common/haxe/Util.hx` is the
+file slice 6 recorded as `platforms/js/Util.hx`; it lives under
+`platforms/common/haxe/` and is read here.
+
+- `platforms/common/haxe/Util.hx`
+- `platforms/js/AccessWidget.hx`
+- `platforms/js/BluetoothSupport.hx`
+- `platforms/js/DisplayObjectHelper.hx`
+- `platforms/js/DropAreaClip.hx`
+- `platforms/js/FlowCanvas.hx`
+- `platforms/js/FlowContainer.hx`
+- `platforms/js/FlowGraphics.hx`
+- `platforms/js/FlowSprite.hx`
+- `platforms/js/FontLoader.hx`
+- `platforms/js/GeolocationSupport.hx`
+- `platforms/js/HTMLStage.hx`
+- `platforms/js/MediaRecorderSupport.hx`
+- `platforms/js/MediaStreamSupport.hx`
+- `platforms/js/NativeWidgetClip.hx`
+- `platforms/js/PixiWorkarounds.hx`
+- `platforms/js/Platform.hx`
+- `platforms/js/RenderSupport.hx`
+- `platforms/js/RenderSupportNodeJs.hx`
+- `platforms/js/RequestQueue.hx`
+- `platforms/js/SoundSupport.hx`
+- `platforms/js/TextClip.hx`
+- `platforms/js/VideoClip.hx`
+- `platforms/js/nw/gui/Window.hx`
+- `www_source/sw.js`
+
+`platforms/js/nw/gui/Window.hx` holds extern declarations only and
+`platforms/js/RenderSupportNodeJs.hx` is almost all stubs; both are read whole
+and counted.
+
+Named by the files above but not read, and so **not** counted as covered — a
+later slice takes them whole: `www/sw.min.js` (the built copy of the service
+worker read here), `platforms/js/RenderSupport3D.hx`,
+`platforms/js/ThreeJSStage.hx`, `platforms/js/Object3DHelper.hx`,
+`platforms/js/FlowFontStyle.hx`, `platforms/js/GesturesDetector.hx`,
+`platforms/js/Mediabunny.hx`, `lib/math/crypto.flow`.
+
 ## Next
 
-141 of roughly 350 files in the listed surface are covered. Areas 1 and 2 are
-done. Area 3 is started: the HTTP, frame, service-worker, WebAuthn, WebSocket,
-file and core natives are read.
+166 of roughly 350 files in the listed surface are covered. Areas 1, 2 and 3 are
+done.
 
-Remaining in area 3: the renderer and widget files that also touch the DOM —
-`RenderSupport.hx`, `TextClip.hx`, `DisplayObjectHelper.hx`,
-`AccessWidget.hx`, `PixiWorkarounds.hx`, `VideoClip.hx`, `SoundSupport.hx`,
-`Util.hx` — and the service worker under `www_source/`.
+Left over from area 3, to pick up with area 5 or in a filler slice: the 3D
+renderer (`RenderSupport3D.hx`, `ThreeJSStage.hx`, `Object3DHelper.hx`,
+`RenderSupport3DNodeJs.hx`, `Texture3DHelper.hx`), the media and gesture helpers
+(`Mediabunny.hx`, `GesturesDetector.hx`, `CameraHx.hx`, `PDF.hx`,
+`PrintingSupport.hx`, `FlowFontStyle.hx`), the small node-side natives, and the
+built service worker `www/sw.min.js`.
 
-Then area 4, the server natives and libraries: `platforms/java` http,
+Next is area 4, the server natives and libraries: `platforms/java` http,
 websocket, `Database.java`, `FlowJwt`, `FlowCrypto`, `FlowPassword`; the Node
 natives in `platforms/js`; and `lib/server/**`, `lib/net/**`, `lib/fs/**`,
 `lib/sys/process.flow`, `lib/jwt.flow`, `lib/math/crypto.flow`,
