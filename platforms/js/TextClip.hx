@@ -1985,7 +1985,7 @@ class TextClip extends NativeWidgetClip {
 				visibleText += child.textContent;
 			}
 		}
-		var cacheKey = visibleText + '\n${nativeWidget.style.fontSize}\n${nativeWidget.style.fontWeight}';
+		var cacheKey = visibleText + '\n${nativeWidget.style.fontSize}\n${nativeWidget.style.fontWeight}\n${nativeWidget.style.fontStyle}';
 		var cachedMetrics = metricsCache.get(cacheKey);
 		if (cachedMetrics != null) {
 			metrics.width = cachedMetrics.width;
@@ -1996,6 +1996,7 @@ class TextClip extends NativeWidgetClip {
 		measureElement.style.fontFamily = nativeWidget.style.fontFamily;
 		measureElement.style.fontSize = nativeWidget.style.fontSize;
 		measureElement.style.fontWeight = nativeWidget.style.fontWeight;
+		measureElement.style.fontStyle = nativeWidget.style.fontStyle;
 		measureElement.style.letterSpacing = nativeWidget.style.letterSpacing;
 		measureElement.style.wrap = nativeWidget.style.wrap;
 		measureElement.style.whiteSpace = nativeWidget.style.whiteSpace;
