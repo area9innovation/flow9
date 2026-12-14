@@ -1,4 +1,6 @@
-"""Run from any directory with Python 3 and JDK 21+: python3 tests/java/file_natives/test.py"""
+"""Run from any directory with Python 3 and JDK 21+: python3 tests/java/file_natives/test.py
+Node 22+ additionally checks the uploaded files with Fetch.
+"""
 from contextlib import contextmanager
 from email import policy
 from email.parser import BytesParser
@@ -19,8 +21,19 @@ import zipfile
 here = Path(__file__).resolve().parent
 root = here.parents[2]
 main = 'tests.java.file_natives.files.files'
-upload_name = 'café 50% "draft"\\notes.bin' if os.name == 'posix' else 'café 50% draft.bin'
-uploads = {'/upload': ('note.txt', b'hello'), '/upload-file': (upload_name, b'\x00\x80\xff\r\n')}
+node = shutil.which('node')
+fetch_probe = 'typeof Request === "function" && parseInt(process.versions.node) >= 22'
+if not node or subprocess.run([node, '-p', fetch_probe], capture_output=True).stdout.strip() != b'true':
+    node = None
+    print('Skipped Fetch upload checks (need Node 22+ with Fetch)')
+binary = b'\x00\x80\xff\r\n'
+uploads = {'/upload': ('note.txt', b'hello'), '/upload-file': ('café 50% draft.bin', binary)}
+if os.name == 'posix':
+    uploads.update({
+        '/upload-quote': ('report "draft".bin', binary),
+        '/upload-backslash': (r'set\notes.bin', binary),
+        '/upload-combined': (r'café 50% "draft"\notes.bin', binary),
+    })
 archive = io.BytesIO()
 with zipfile.ZipFile(archive, 'w') as z:
     z.writestr('notes/one.txt', 'one')
@@ -40,7 +53,17 @@ class Fixtures(BaseHTTPRequestHandler):
         assert field.get_param('name', header='content-disposition') == 'notes+%5B1%5D'
         assert field.get_payload(decode=True) == b'a%2Bb+%26+c'
         assert attachment.get_param('name', header='content-disposition') == 'binaryFile'
-        assert (attachment.get_filename(), attachment.get_payload(decode=True)) == uploads[self.path]
+        name, content = uploads[self.path]
+        assert attachment.get_payload(decode=True) == content
+        # Check the wire header directly: email treats literal backslashes as MIME escapes.
+        wire_name = name.replace('"', '%22')
+        disposition = f'Content-Disposition: form-data; name="binaryFile"; filename="{wire_name}"'
+        assert disposition.encode('utf-8') in body.split(b'\r\n'), name
+        if '\\' not in name:
+            assert attachment.get_filename() == wire_name
+        if node:
+            subprocess.run([node, here / 'upload.mjs', self.headers['Content-Type'], name, content.hex()],
+                           input=body, check=True, timeout=10)
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b'ok')
@@ -110,10 +133,15 @@ with TemporaryDirectory() as tmp, serve() as mirror, serve(mirror + '/data') as 
         flow('zip-limit', work / 'output', properties=[limit], archive=slot)
     flow('zip-retry', work / 'retry', archive=slot)
     flow('invalid', '')
-    flow('upload', '', '/upload')
-    binary = work / upload_name
-    binary.write_bytes(uploads['/upload-file'][1])
-    flow('upload', binary, '/upload-file')
+    for path, (name, content) in uploads.items():
+        if path == '/upload':  # Flow creates the temporary file itself.
+            flow('upload', '', path)
+        else:
+            source = work / name
+            source.write_bytes(content)
+            flow('upload', source, path)
+    if node:
+        print('Fetch upload checks passed')
 
     export = exports / 'shared.txt'
     flow('download', 'relative.txt', '/redirect', ['download.maxBytes=5'])

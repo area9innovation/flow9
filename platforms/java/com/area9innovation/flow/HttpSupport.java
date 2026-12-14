@@ -481,7 +481,8 @@ public class HttpSupport extends NativeHost {
 			callbackOnError.setReady("Upload filename contains a control character");
 			return no_op;
 		}
-		String quotedFileName = fileName.replace("\\", "\\\\").replace("\"", "\\\"");
+		// Match browser FormData filename escaping: encode quotes and leave backslashes literal.
+		String quotedFileName = fileName.replace("\"", "%22");
 		FlowRuntime.runParallel(() -> {
 			String contentType = null;
 			try {
