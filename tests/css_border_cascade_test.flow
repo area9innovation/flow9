@@ -1,0 +1,302 @@
+import formats/css/parse_css;
+import form/graphics2html;
+import tropic/css_style2style;
+
+failures : ref int = ref 0;
+
+selectorStyle(css : string, selector : string) -> CssStyle {
+	lookupTreeDef(parseCss(css).styles, selector, StyleWithSelectors(defCssStyle, makeTree())).style
+}
+
+checkBorderSvg(css : string, selector : string, color : int, width : double) -> void {
+	checkRenderedBorder(css + " (" + selector + ")", selectorStyle(css, selector), color, width);
+}
+
+checkRenderedBorder(label : string, style : CssStyle, color : int, width : double) -> void {
+	checkBorderGraphics(label, style, [Stroke(color), StrokeWidth(width)]);
+}
+
+checkBorderGraphics(label : string, style : CssStyle, expectedBorder : [GraphicsStyle]) -> void {
+	path = [MoveTo(0.0, 0.0), LineTo(8.0, 8.0)];
+	actual = graphics2svg(path, style.border);
+	expected = graphics2svg(path, expectedBorder);
+	if (actual != expected) {
+		println(label + ": expected " + expected + ", got " + actual);
+		failures := ^failures + 1;
+	}
+}
+
+checkDirectBorder(label : string, style : CssStyle, expected : [GraphicsStyle]) -> void {
+	if (style.border != expected) {
+		println(label + ": expected " + toString(expected) + ", got " + toString(style.border));
+		failures := ^failures + 1;
+	}
+}
+
+main() {
+	purple = 0x800080;
+	blue = 0x0000ff;
+	base = "p{border:5px solid purple}";
+	iter(["#000f", "#000000ff", "BLACK", "-0", "0.0", "\"#000f\""], \value -> {
+		checkBorderSvg(base + "p{border-color:" + value + "}", "p", 0, 5.0);
+	});
+	checkBorderSvg(base + "p{border-color:\"#A2f0\"}", "p", 0xaa22ff, 5.0);
+	checkBorderSvg(base + "p{border-color:255}", "p", blue, 5.0);
+	checkBorderSvg(base + "p{border:solid #000f}", "p", 0, 1.0);
+	checkBorderSvg(base + "p{border-color:black;border:solid black}", "p", 0, 1.0);
+	checkBorderSvg(base + "p{border:solid black;border-color:blue}", "p", blue, 1.0);
+	checkBorderSvg(base + "p{border-color:blue;border:solid #ggg}", "p", blue, 5.0);
+	checkBorderSvg(base + "p{border:solid #ggg;border-color:blue}", "p", blue, 5.0);
+	checkBorderSvg(base + "p{border-color:blue}p{color:red}p{border-color:#abz}", "p", blue, 5.0);
+
+	shared = base + "q{border:7px solid red}p,q{border-color:OLIVE}q{border-color:blue}";
+	checkBorderSvg(shared, "p", 0x808000, 5.0);
+	checkBorderSvg(shared, "q", blue, 7.0);
+	checkBorderSvg(shared + "p,q{border:solid black}", "q", 0, 1.0);
+	// Callers may combine styles that have already been cascaded independently.
+	prior = selectorStyle(base, "p");
+	colors = selectorStyle("p{border-color:black}p{border-color:blue}", "p");
+	full = selectorStyle("p{border:solid black}p{border-color:blue}", "p");
+	checkRenderedBorder("merge color-only style", mergeCssStyle(prior, colors), blue, 5.0);
+	checkRenderedBorder("merge full border", mergeCssStyle(prior, full), blue, 1.0);
+
+	iter(["p{border:5px solid purple;border:inherit;border-color:blue}",
+		base + "p{border:inherit;border-color:blue}",
+		base + "p{border:inherit}p{color:red}p{border-color:blue}"], \css -> {
+		checkBorderSvg(css, "p", blue, 1.0);
+	});
+	iter(["p{border:5px solid purple;border:inherit}", base + "p{border:inherit}",
+		base + "p{border-color:blue;border:inherit}p{color:red}"], \css -> {
+		checkBorderGraphics(css, selectorStyle(css, "p"), []);
+	});
+	checkBorderSvg(base + "p{border:inherit}p{border:7px solid red}p{border-color:blue}", "p", blue, 7.0);
+
+	badGradient = "linear-gradient(0deg,red,bluue)";
+	iter(["thin " + badGradient, "7px " + badGradient, badGradient + " 7px solid"], \value -> {
+		checkBorderSvg("p{border:5px solid purple;border:" + value + "}", "p", purple, 5.0);
+		checkBorderSvg(base + "p{border:" + value + "}", "p", purple, 5.0);
+	});
+	checkBorderSvg(base + "p{border:7px " + badGradient + ";border-color:blue}", "p", blue, 5.0);
+	gradientCss = base + "p{border:7px linear-gradient(0deg,red,blue)}";
+	checkDirectBorder(gradientCss, selectorStyle(gradientCss, "p"), [
+		StrokeLineGradient(270.0, [GradientPoint(0xff0000, 1.0, 0.0), GradientPoint(blue, 1.0, 1.0)]), StrokeWidth(7.0)
+	]);
+	checkDirectBorder("reset gradient", selectorStyle(gradientCss + "p{border:inherit}", "p"), []);
+	gradient = selectorStyle(gradientCss, "p");
+	lime = selectorStyle("p{border-color:lime}", "p");
+	checkRenderedBorder("solid over gradient", mergeCssStyle(gradient, lime), 0x00ff00, 7.0);
+	manual = CssStyle(gradient with border=concat(gradient.border, [StrokeOpacity(0.5), Fill(0x123456)]));
+	checkDirectBorder("replace gradient paint only", mergeCssStyle(manual, lime),
+		[StrokeWidth(7.0), StrokeOpacity(0.5), Fill(0x123456), Stroke(0x00ff00)]);
+	opacity = CssStyle(lime with border=[StrokeOpacity(0.5)]);
+	checkDirectBorder("non-paint overlay", mergeCssStyle(gradient, opacity), concat(gradient.border, opacity.border));
+	// Transparent suppresses the paint, while the specified width survives.
+	hiddenBorder = selectorStyle("p{border:5px solid transparent}", "p");
+	hideColor = selectorStyle("p{border-color:TRANSPARENT}", "p");
+	reveal = selectorStyle("p{border-color:blue}", "p");
+	checkDirectBorder("hidden shorthand emits no graphics", hiddenBorder, []);
+	checkDirectBorder("no visible gradient stops", selectorStyle("p{border:5px linear-gradient(0deg,transparent,transparent)}", "p"), []);
+	independentStroke = selectorStyle("p{stroke:red;border:5px solid transparent}", "p");
+	if (getGraphicStyleFromCss(independentStroke) != [Stroke(0xff0000)]) {
+		println("Hidden border width affected an independent SVG stroke"); failures := ^failures + 1;
+	}
+	iter(["p{border:5px solid transparent;border-color:blue}", "p{border:5px solid transparent}p{border-color:blue}",
+		base + "p{border-color:transparent}p{border-color:blue}"], \css -> checkBorderSvg(css, "p", blue, 5.0));
+	checkRenderedBorder("reveal independent shorthand", mergeCssStyle(hiddenBorder, reveal), blue, 5.0);
+	checkRenderedBorder("group hide/reveal before applying", mergeCssStyle(prior, mergeCssStyle(hideColor, reveal)), blue, 5.0);
+	removedOverride = CssStyle(mergeCssStyle(hideColor, reveal) with border=[]);
+	checkRenderedBorder("removed visible override stays unspecified", mergeCssStyle(prior, removedOverride), purple, 5.0);
+	states = ".item{border:2px solid transparent}.selected{border-color:blue}";
+	checkRenderedBorder("selected state", mergeCssStyle(selectorStyle(states, ".item"), selectorStyle(states, ".selected")), blue, 2.0);
+	hiddenManual = mergeCssStyle(manual, hideColor);
+	checkDirectBorder("hide gradient and width, keep opacity and fill", hiddenManual, [StrokeOpacity(0.5), Fill(0x123456)]);
+	checkDirectBorder("reveal with independent opacity", mergeCssStyle(hiddenManual, reveal),
+		[StrokeWidth(7.0), StrokeOpacity(0.5), Fill(0x123456), Stroke(blue)]);
+	modifiers = mergeCssStyle(hideColor, opacity);
+	checkDirectBorder("unresolved transparent color with an opacity", mergeCssStyle(prior, modifiers), [StrokeOpacity(0.5)]);
+	checkBorderGraphics("reveal after grouped modifiers", mergeCssStyle(prior, mergeCssStyle(modifiers, reveal)),
+		[Stroke(blue), StrokeWidth(5.0), StrokeOpacity(0.5)]);
+	checkBorderSvg(base + "p{border:9gizmo solid transparent;border-color:transparentx}", "p", purple, 5.0);
+	checkBorderSvg(base + "p{border:9px solid transparent bogus}", "p", purple, 5.0);
+	checkBorderSvg("p{color:teal;border:2px solid TrAnSpArEnT}p{border-color:currentColor}", "p", 0x008080, 2.0);
+	checkBorderSvg(base + "p{border:solid transparent}p{border-color:blue}", "p", blue, 1.0);
+	checkBorderSvg("p{border:0px solid transparent;border-color:blue}", "p", blue, 0.0);
+	iter(["transparent", "red", "#000f", "currentColor", "255"], \paint -> {
+		iter(["solid " + paint + " 0", "solid 0 " + paint, "0 " + paint + " solid", "0 solid " + paint,
+			paint + " 0 solid", paint + " solid 0"], \value -> {
+			checkBorderSvg(base + "p{border:" + value + "}p{border-color:blue}", "p", blue, 0.0);
+		});
+	});
+	iter(["transparent red", "red transparent", "red #000f", "currentColor red", "blue 0"], \pair ->
+		checkBorderSvg(base + "p{border:9px solid " + pair + "}", "p", purple, 5.0));
+	checkBorderSvg(base + "p{color:black;border:solid currentColor transparent}", "p", purple, 5.0);
+	cleared = CssStyle(hiddenBorder with border=[], borderMode=CssBorderReplace());
+	checkRenderedBorder("manual reset discards hidden width", mergeCssStyle(cleared, reveal), blue, 1.0);
+	// An explicit replacement owns its border, irrespective of the donor's
+	// transparent longhand or saved width. Check the normalized style as well as its paint.
+	visibleReset = CssStyle(prior with border=[], borderMode=CssBorderReplace());
+	iter([hideColor, hiddenBorder], \donor -> {
+		manualReset = CssStyle(donor with border=[], borderMode=CssBorderReplace());
+		if (mergeCssStyle(hiddenBorder, manualReset) != mergeCssStyle(hiddenBorder, visibleReset)) {
+			println("Copied transparency survived an explicit border reset"); failures := ^failures + 1;
+		}
+		checkRenderedBorder("grouped manual reset then color", mergeCssStyle(hiddenBorder, mergeCssStyle(manualReset, reveal)), blue, 1.0);
+	});
+	checkBorderSvg("p{border:5px solid 0}", "p", 0, 5.0);
+	iter(["-0", ".0", "+0", "0e1", "-0.0E-3"], \z -> checkBorderSvg("p{border:solid transparent " + z + ";border-color:blue}", "p", blue, 0.0));
+	iter(["-+0", "-+0e1", "-/**/+0", "--0", "+-0", "++0", "- 0", "- /* gap */ 0e-1"], \z -> {
+		css = base + "p{border:solid " + z + " red}";
+		checkBorderSvg(css, "p", purple, 5.0);
+		checkBorderSvg(css + "p{border-color:blue}", "p", blue, 5.0);
+	});
+	checkDirectBorder("transparent gradient stop", selectorStyle("p{border:7px linear-gradient(0deg,red,transparent,blue)}", "p"),
+		[StrokeLineGradient(270.0, [GradientPoint(0xff0000, 1.0, 0.0), GradientPoint(0, 0.0, 0.5), GradientPoint(blue, 1.0, 1.0)]), StrokeWidth(7.0)]);
+	current = selectorStyle("p{color:red;border:5px solid currentColor}", "p");
+	changedColor = selectorStyle("p{color:lime}", "p");
+	manualPaint = CssStyle(current with border=[Stroke(255)], borderMode=CssBorderReplace());
+	checkDirectBorder("manual replacement ends foreground binding", mergeCssStyle(manualPaint, changedColor), [Stroke(255)]);
+	withOpacity = mergeCssStyle(current, opacity);
+	checkDirectBorder("repaint preserves other graphics styles", mergeCssStyle(withOpacity, changedColor),
+		[Stroke(0x00ff00), StrokeWidth(5.0), StrokeOpacity(0.5)]);
+	checkBorderSvg(base + "p{border:9px solid currentColour}", "p", purple, 5.0);
+
+	iter(["bluue,red,blue", "RED,bluue,BLUE", "red,blue,#12fg", "red,\"#00\",blue",
+		"red,3px,blue", "red,rgb(1,bad,3),blue", "red,rgb(0,0),blue", "red,#,blue",
+		"red,,blue", "red,rgb(1,,2),blue", "red,rgb(100%,0,2),blue", "red,RGB(0,50%,0),blue",
+		"red,rgb(0,0,-5%),blue", "0xffffffff,rgb(-5%,0%,0x02)",
+		"red,RGB(0%,100 %,0%),blue", "red,RGB (0,255,0),blue", "red,RGB(0,255,- 1),blue",
+		"red,RGB(0,255,0'),blue", "red,rGb('0,255,0\"),blue", "red,rgb(\"0,255,0),blue",
+		"red,rgb/**/(0 255 0),blue", "red,rgb(0 100/**/% 0),blue", "red,rgb(0 -/**/5% 0),blue",
+		"red,rgb(0,+ 128,0),blue", "red,rgb(0%,100 // }\n %,0%),blue",
+		"red,RGB(0 +255. 0),blue", "red,rgb(-1.,128,0),blue", "red,rgb(0%,50.%,0%),blue",
+		"red,rgb('0,128,0.'),blue"], \stops -> {
+		declaration = "border:9px linear-gradient(90deg," + stops + ")";
+		checkBorderSvg("p{border:5px solid purple;" + declaration + "}", "p", purple, 5.0);
+		checkBorderSvg("p{border:5px solid purple;" + declaration + ";border-color:blue}", "p", blue, 5.0);
+		checkBorderSvg(base + "p{" + declaration + "}p{border-color:blue}", "p", blue, 5.0);
+		checkDirectBorder(stops, mergeCssStyle(gradient, selectorStyle("p{" + declaration + "}", "p")), gradient.border);
+	});
+	// Recovery must leave both subsequent declarations and other selectors readable,
+	// even when they contain quotes of the same kind as a stray one in rgb().
+	iter(["RGB(\"))\")", "rgb('))')", "rgb(var(--tone, \"right)\"))", "rgb(\"escaped \\\" ))\")",
+		"rgb('escaped \\' ))')", "rgb(\"));color:red\")", "rgb(\"))}q{color:red}\")", "rgb('data:;x{y}))')", "RGB(\"0,255,0)",
+		"RGB(0,255,0')"], \stop -> {
+		prefix = "p{border:5px solid purple;border:9px linear-gradient(45deg,red," + stop + ",blue)";
+		nextRule = "q{border:3px solid \"gold\"}";
+		checkBorderSvg(prefix + "}" + nextRule, "p", purple, 5.0);
+		checkBorderSvg(prefix + "}" + nextRule, "q", 0xffd700, 3.0);
+		checkBorderSvg(prefix + ";border-color:\"#00f\"}" + nextRule, "p", blue, 5.0);
+	});
+	strayQuote = "p{border:5px solid purple;border:9px linear-gradient(45deg,red,RGB(\"bad),blue)}";
+	iter(["q{border:3px solid gold /* \" )) */}", "/* \" )) */ q{border:3px solid gold}"], \next -> {
+		checkBorderSvg(strayQuote + next, "p", purple, 5.0);
+		checkBorderSvg(strayQuote + next, "q", 0xffd700, 3.0);
+	});
+	// Neither a mismatched closer nor declaration-looking text inside a group
+	// may expose its semicolons. A real longhand after the gradient still applies.
+	iter(["0,255];0", "0;]255;0", "0,255];border-color:red;0", "0,255};0", "0,255}};0", "0,{255;0",
+		"f([x);y]),255,0", "f({x];y}),255,0", "f([x; /* ] */ \"a);b\"]),255,0"], \args -> {
+		css = "p{border:5px solid purple;border:9px linear-gradient(90deg,red,RGB(" + args + "),blue)";
+		checkBorderSvg(css + "}q{border:3px solid gold}", "p", purple, 5.0);
+		checkBorderSvg(css + "}q{border:3px solid gold}", "q", 0xffd700, 3.0);
+		checkBorderSvg(css + ";border-color:blue}", "p", blue, 5.0);
+	});
+	unclosed = "p{border:5px solid purple;border:9px linear-gradient(90deg,red,RGB(0,255];0";
+	checkBorderSvg(unclosed + ";border-color:blue}q{border:3px solid gold}", "p", blue, 5.0);
+	checkBorderSvg(unclosed + "}q{border:3px solid gold}", "q", 0xffd700, 3.0);
+	checkBorderSvg(unclosed + "{x;not-a-declaration;border-color:blue}", "p", blue, 5.0);
+	checkBorderSvg(unclosed + "[x};not-a-declaration;border-color:blue}", "p", blue, 5.0);
+	// Even an unsupported next selector must not lend its declarations to p.
+	checkBorderSvg(unclosed + "}q[lang~=en]{color:red;border-color:blue}", "p", purple, 5.0);
+	// A quote in another stop or in a CSS comment must not repair a bad channel.
+	// Check declaration recovery as well as the draw styles of the next selector.
+	iter(["\"", "'"], \quote -> {
+		// Discarding an unsupported direction uses the same string/comment and
+		// group boundaries as rejecting a stop inside a recognized gradient.
+		iter(["red," + quote + "x);y" + quote + ",blue", "to right,red,var(--c," + quote + "a);b" + quote + "),blue",
+			"red,fn([" + quote + "a\\" + quote + ");}/*z*/" + quote + "]),blue",
+			"to right,red,fn({x;y},[" + quote + "[)];a" + quote + "]),blue",
+			"45deg,red,RGB(" + quote + "0,/* " + quote + " */255,0" + quote + "),blue",
+			"45deg,red,RGB(" + quote + "0,/* " + quote + "\n */255,0" + quote + "),blue"], \stops -> {
+			css = "p{border:5px solid purple;border:9px linear-gradient(" + stops + ")";
+			checkBorderSvg(css + "}q{border:3px solid gold}", "p", purple, 5.0);
+			checkBorderSvg(css + "}q{border:3px solid gold}", "q", 0xffd700, 3.0);
+			checkBorderSvg(css + ";border-color:blue}", "p", blue, 5.0);
+		});
+		iter(["", "\n", "\u000d\n", "\u000d", "\u000c"], \newline -> {
+			badStop = "RGB(0,255,0" + quote + newline + ")";
+			iter([badStop + ",blue) /* " + quote + " */", badStop + ",blue) /* " + quote + " )); } */",
+				badStop + ",/* " + quote + " */blue)", badStop + "," + quote + "blue" + quote + ")"], \tail -> {
+				css = "p{border:5px solid purple;border:9px linear-gradient(45deg,red," + tail;
+				checkBorderSvg(css + "}q{border:3px solid gold}", "p", purple, 5.0);
+				checkBorderSvg(css + "}q{border:3px solid gold}", "q", 0xffd700, 3.0);
+				checkBorderSvg(css + ";border-color:blue}", "p", blue, 5.0);
+			});
+		});
+		iter(["\n", "\u000d\n"], \newline -> {
+			brokenList = "rgb(" + quote + "0," + newline + "255,0" + quote + ")";
+			checkBorderSvg(base + "p{border:9px linear-gradient(45deg,red," + brokenList + ",blue)}", "p", purple, 5.0);
+			badString = "p{border:5px solid purple;border:9px linear-gradient(45deg,red,rgb(" + quote + "data;{)}" + newline + "),blue)}q{border:3px solid gold}";
+			checkBorderSvg(badString, "p", purple, 5.0);
+			checkBorderSvg(badString, "q", 0xffd700, 3.0);
+			stop = "RGB(var(x," + quote + "data\\" + newline + "));}\\" + quote + quote + "))";
+			css = "p{border:5px solid purple;border:9px linear-gradient(45deg,red," + stop + ",blue)}q{border:3px solid gold}";
+			checkBorderSvg(css, "p", purple, 5.0);
+			checkBorderSvg(css, "q", 0xffd700, 3.0);
+		});
+	});
+	threeStops = [
+		StrokeLineGradient(315.0, [GradientPoint(0xff0000, 1.0, 0.0), GradientPoint(0x008000, 1.0, 0.5),
+			GradientPoint(blue, 1.0, 1.0)]), StrokeWidth(9.0)
+	];
+	iter(["rgb(0,128,0)", "RGB(0,128,0)", "rGb(0,128,0)", "RgB(-1%,50%,0%)",
+		"rgb(-1% 128 0)", "rGB(0/**/50% 0)", "rgb(0,0x80,0)", "rgb(0 /*a*/,\t128, -1 )",
+		"RGB('0,128,0')", "rGb( \"0% , 50% , 0%\" )", "rgb('+0 128 -1%')",
+		"RGB(-.5 +128.0 0)", "rgb(+0.0%,50.0%,-.5%)", "rgb(0,127.5,0)", "rgb(0,/* \" */128,0)",
+		"rgb(\"0,/* ' */128,0\")", "rgb('0,/* \" */128,0')", "rgb(\"0,/* \\\" */128,0\")"], \stop -> {
+		style = selectorStyle(base + "p{border:9px linear-gradient(45deg,#f008," + stop + ",BLUE)}", "p");
+		checkDirectBorder(stop, style, threeStops);
+		checkBorderGraphics(stop, style, threeStops);
+	});
+	// The parser also accepts an array as the value of a border declaration.
+	checkBorderSvg(base + "p{border:[linear-gradient(45deg,red,rgb(100%,0,2),blue)]}", "p", purple, 5.0);
+	checkDirectBorder("RGB in a border array", selectorStyle("p{border:[linear-gradient(45deg,#f008,RGB(0,128,0),BLUE)]}", "p"), [threeStops[0]]);
+	numericStops = "p{border:thin linear-gradient(0deg,0xffffffff,rgb(100%,50%,0%),rgb(0,-5,0))}";
+	checkDirectBorder("numeric stops and RGB channels", selectorStyle(numericStops, "p"), [StrokeLineGradient(270.0, [
+		GradientPoint(-1, 1.0, 0.0), GradientPoint(0xff8000, 1.0, 0.5), GradientPoint(0, 1.0, 1.0)])]);
+	// The generic function and number grammars outside border gradients still allow
+	// space before '(' and a number ending in a dot.
+	background = selectorStyle("p{background:linear-gradient(0deg,rgb (255.,0,0),bluue,blue)}", "p").background;
+	if (background != [GradientFill(270.0, [GradientPoint(0xff0000, 1.0, 0.0), GradientPoint(blue, 1.0, 1.0)])])
+		fail("Unexpected background gradient: " + toString(background));
+
+	reset = selectorStyle("p{border:inherit}", "p");
+	unrelated = selectorStyle("p{font-size:12px}", "p");
+	checkDirectBorder("unspecified leaves full border", mergeCssStyle(prior, unrelated), prior.border);
+	checkDirectBorder("removed color override leaves full border", mergeCssStyle(prior, CssStyle(colors with border=[])), prior.border);
+	checkDirectBorder("reset clears full border", mergeCssStyle(prior, reset), []);
+	checkDirectBorder("later unrelated layer preserves reset", mergeCssStyle(prior, mergeCssStyle(reset, unrelated)), []);
+	checkDirectBorder("reset after color", mergeCssStyle(prior, mergeCssStyle(colors, reset)), []);
+	checkDirectBorder("color after reset (left grouped)", mergeCssStyle(mergeCssStyle(prior, reset), colors), [Stroke(blue)]);
+	checkDirectBorder("color after reset (right grouped)", mergeCssStyle(prior, mergeCssStyle(reset, colors)), [Stroke(blue)]);
+
+	iter(["1BLUE solid", "solid 1BLUE", "solid 3pxBLUE", "2emred solid", "1 rem solid blue",
+		"blue solid 1/**/rem", "solid blue 1\tPX", "rem solid blue", "1wrong solid blue"], \value -> {
+		checkBorderSvg(base + "p{border:" + value + "}", "p", purple, 5.0);
+	});
+	checkBorderSvg(base + "p{border:1/**/BLUE solid}", "p", purple, 5.0); // numeric color plus a second color
+	iter(["solid/**/1rem/**/blue", "blue .5ReM solid", "1vh solid blue", "solid 255"], \value -> {
+		checkBorderSvg(base + "p{border:" + value + "}", "p", blue, 1.0);
+	});
+	checkBorderSvg(base + "p{border:blue/**/solid/**/2Px}", "p", blue, 2.0);
+	checkBorderSvg(base + "p{border:blue 2PT solid}", "p", blue, 2.0);
+	checkBorderSvg(base + "p{border:1.5eM solid blue}", "p", blue, 24.0);
+	checkBorderSvg(base + "p{border:0x10px solid #00f8}", "p", blue, 16.0);
+
+	iter(["-0px", "-0%", "0px", "0%", "-2em", "#00", "\"#00\"", "\"#12345\"", "\"#123z\""], \value -> {
+		checkBorderSvg(base + "p{border-color:" + value + "}", "p", purple, 5.0);
+	});
+	if (^failures != 0) fail(i2s(^failures) + " border cascade checks failed");
+	println("CSS border cascade: all checks passed");
+	quit(0);
+}
