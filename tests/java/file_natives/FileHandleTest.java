@@ -25,13 +25,18 @@ public class FileHandleTest {
 				file.toPath();
 				throw new AssertionError("usable NIO path");
 			} catch (InvalidPathException expected) { }
-			AtomicInteger errors = new AtomicInteger();
-			HttpSupport.uploadNativeFile(file, "unused", new Object[0], new Object[0],
-				() -> { throw new AssertionError("started upload"); }, value -> { throw new AssertionError("uploaded"); },
-				message -> { errors.incrementAndGet(); return null; }, (sent, total) -> { throw new AssertionError("sent bytes"); });
-			FlowRuntime.getCallbacks().execute();
-			if (errors.get() != 1 || !FlowRuntime.getCallbacks().isEmpty()) throw new AssertionError("upload callback");
+			checkUploadRejected(file);
 		}
+		checkUploadRejected(new File("note\u007f.txt"));
 		System.out.println("Java File handle checks passed");
+	}
+
+	private static void checkUploadRejected(File file) {
+		AtomicInteger errors = new AtomicInteger();
+		HttpSupport.uploadNativeFile(file, "unused", new Object[0], new Object[0],
+			() -> { throw new AssertionError("started upload"); }, value -> { throw new AssertionError("uploaded"); },
+			message -> { errors.incrementAndGet(); return null; }, (sent, total) -> { throw new AssertionError("sent bytes"); });
+		FlowRuntime.getCallbacks().execute();
+		if (errors.get() != 1 || !FlowRuntime.getCallbacks().isEmpty()) throw new AssertionError("upload callback");
 	}
 }

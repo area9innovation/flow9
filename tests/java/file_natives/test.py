@@ -1,5 +1,7 @@
 """Run from any directory with Python 3 and JDK 21+: python3 tests/java/file_natives/test.py"""
 from contextlib import contextmanager
+from email import policy
+from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import os
@@ -10,12 +12,15 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
+from uuid import UUID
 import zipfile
 
 
 here = Path(__file__).resolve().parent
 root = here.parents[2]
 main = 'tests.java.file_natives.files.files'
+upload_name = 'café 50% "draft"\\notes.bin' if os.name == 'posix' else 'café 50% draft.bin'
+uploads = {'/upload': ('note.txt', b'hello'), '/upload-file': (upload_name, b'\x00\x80\xff\r\n')}
 archive = io.BytesIO()
 with zipfile.ZipFile(archive, 'w') as z:
     z.writestr('notes/one.txt', 'one')
@@ -25,9 +30,17 @@ with zipfile.ZipFile(archive, 'w') as z:
 class Fixtures(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers['Content-Length']))
-        if self.path != '/upload' or b'filename="note.txt"' not in body or b'\r\n\r\nhello\r\n' not in body:
-            self.send_error(400)
-            return
+        content_type = self.headers['Content-Type'].encode('ascii')
+        message = BytesParser(policy=policy.default).parsebytes(b'Content-Type: ' + content_type + b'\r\n\r\n' + body)
+        assert message.get_content_type() == 'multipart/form-data' and not message.defects
+        boundary = UUID(message.get_boundary())
+        assert boundary.version == 4 and boundary not in self.server.upload_boundaries
+        self.server.upload_boundaries.add(boundary)
+        field, attachment = message.iter_parts()
+        assert field.get_param('name', header='content-disposition') == 'notes+%5B1%5D'
+        assert field.get_payload(decode=True) == b'a%2Bb+%26+c'
+        assert attachment.get_param('name', header='content-disposition') == 'binaryFile'
+        assert (attachment.get_filename(), attachment.get_payload(decode=True)) == uploads[self.path]
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b'ok')
@@ -56,6 +69,7 @@ class Fixtures(BaseHTTPRequestHandler):
 def serve(delivery=None):
     with ThreadingHTTPServer(('127.0.0.1', 0), Fixtures) as server:
         server.delivery = delivery
+        server.upload_boundaries = set()
         Thread(target=server.serve_forever, daemon=True).start()
         try:
             yield f'http://127.0.0.1:{server.server_port}'
@@ -97,6 +111,9 @@ with TemporaryDirectory() as tmp, serve() as mirror, serve(mirror + '/data') as 
     flow('zip-retry', work / 'retry', archive=slot)
     flow('invalid', '')
     flow('upload', '', '/upload')
+    binary = work / upload_name
+    binary.write_bytes(uploads['/upload-file'][1])
+    flow('upload', binary, '/upload-file')
 
     export = exports / 'shared.txt'
     flow('download', 'relative.txt', '/redirect', ['download.maxBytes=5'])
