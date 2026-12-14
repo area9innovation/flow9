@@ -1,0 +1,389 @@
+import formats/html/html2form;
+
+// Recognize the table's Grid by the size inspector installed on each cell.
+inspectTable(rows : string, inspect : (Form, [[Form]]) -> ?) -> ? {
+	inspectTableWithSpecial(rows, [], inspect)
+}
+
+inspectTableWithSpecial(rows : string, special : [HTMLSpecial], inspect : (Form, [[Form]]) -> ?) -> ? {
+	inspectTableDocument("<table>" + rows + "</table>", special, inspect)
+}
+
+inspectTableDocument(html : string, special : [HTMLSpecial], inspect : (Form, [[Form]]) -> ?) -> ? {
+	f = html2form(html, makeTree(), special);
+	r = renderForm(f, const(WidthHeight(400.0, 100.0)), [], []);
+	result = inspect(f, tableGrid(f));
+	applyall(r.disposers);
+	result
+}
+
+tableGrid(f : Form) -> [[Form]] {
+	grid = ref [];
+	FindForm(f, \form -> switch (form) {
+		Grid(cells): if (length(cells) > 0 && length(cells[0]) > 0) switch (cells[0][0]) {
+			Inspect(inspectors, __): if (containsStruct(inspectors, ISize(makeWH()))) {
+				grid := cells; true
+			} else false;
+			default: false;
+		} else false;
+		default: false;
+	});
+	^grid
+}
+
+tableColumns(rows : string) -> int {
+	inspectTable(rows, \__, grid -> length(firstElement(grid, [])))
+}
+
+cellLabels(grid : [[Form]]) -> [[string]] {
+	map(grid, \row -> map(row, \cell -> strGlue(tableWords(cell), " ")))
+}
+
+tableWords(form : Form) -> [string] {
+	filter(strSplit(getFormText(form), " "), \s -> s != "")
+}
+
+checkOptionalTableTags() -> void {
+	labels = \rows -> inspectTable(rows, \__, grid -> cellLabels(grid));
+	assertEquals(labels("<tr><td>Spring</td><tr><td>Summer</td></tr>"), [["Spring"], ["Summer"]]);
+	rows = "<colgroup><col><col><THEAD><TR><TH>City<TH>Mean"
+		+ "<tbody><tr><td>Rome<td>Warm<tbody><tr><td>Oslo<td>Cold"
+		+ "<tfoot><tr><td>All<td>Done";
+	assertEquals(labels(rows), [["City", "Mean"], ["Rome", "Warm"], ["Oslo", "Cold"], ["All", "Done"]]);
+	assertEquals(html2formGetWordCount("<table>" + rows + "</table>"), 8);
+	assertEquals(labels("<tbody><td>North<th>South<tr><td>West<td>East"), [["North", "South"], ["West", "East"]]);
+	assertEquals(labels("<thead><th><span>City</span></th><th>Mean</th></thead><tbody><tr><td>Rome</td><td>Warm</td></tr></tbody>"),
+		[["City", "Mean"], ["Rome", "Warm"]]);
+	iter(["div", "span"], \wrapper -> {
+		open = "<" + wrapper + ">";
+		close = "</" + wrapper + ">";
+		wrapped = "<tr><th>Day</th><th>Weather</th></tr>" + open + "<tr><td>One</td>" + close
+			+ open + "<td>Rain</td></tr><tr>" + close + open + "<td>Two</td><td>Sun</td></tr>" + close;
+		assertEquals(labels(wrapped), [["Day", "Weather"], ["One", "Rain"], ["Two", "Sun"]])
+	});
+	inner = "<table><tr><td>North<tr><td>South</table>";
+	assertEquals(labels("<tr><td>City<td>" + inner + "<tr><td>Year<td>End"), [["City", "North South"], ["Year", "End"]]);
+	// A wrapper wholly inside a cell keeps its style even if it encloses another table.
+	inspectTable("<tr><td><span style='font-weight:bold'>Legend" + inner + "</span></td><td>End</td></tr>", \f, grid -> {
+		assertEquals(cellLabels(grid), [["Legend North South", "End"]]);
+		styled = FindForm(f, \form -> switch (form) {
+			Text(s, style): trim(s) == "Legend" && contains(style, FontFamily("RobotoMedium"));
+			default: false;
+		});
+		assert(isSome(styled), "Expected the cell's span style")
+	});
+}
+
+checkTableReadingOrder() -> void {
+	labelTag = HTMLTagHandler("label", \__, __, __ -> Text("Handled", []));
+	rows = "<caption><b>Heading</b></caption><tbody><tr><td>Amount</td><span>Tax</span><label/><td>Total</td></tr></tbody>"
+		+ "<caption style='caption-side:bottom'><b>Footnote</b></caption><caption>Details</caption>";
+	inspectTableWithSpecial(rows, [labelTag], \f, grid -> {
+		assertEquals(cellLabels(grid), [["Amount", "Total"]]);
+		assertEquals(tableWords(f), ["Heading", "Tax", "Handled", "Amount", "Total", "Footnote", "Details"])
+	});
+	inspectTable("<caption style='caption-side: bottom'>Below</caption><tr><td>A</td><td>B</td></tr>",
+		\f, __ -> assertEquals(tableWords(f), ["A", "B", "Below"]));
+}
+
+checkEmbeddedTableMarkup(space : string) -> void {
+	// A row template in a cell is not a row of the surrounding table. It must
+	// not close that cell or make its styled span look like a crossing wrapper.
+	row = "<tr><td></td></tr>";
+	raw = map(["iframe", "xmp", "noembed", "noframes", "title", "textarea"], \tag -> "<" + tag + ">" + row + "</" + tag + ">");
+	iter(concat(raw, ["<script type='text/html'><tr><td>Sample</td></tr></script>",
+		"<template><template>" + row + "</template>" + row + "</template>"]), \embedded -> {
+		rows = "<tr>" + space + "<td><span style='font-weight:bold'>Left" + embedded + "</span></td>" + space
+			+ "<td>Right</td></tr>" + space + "<tr><td>Lower</td>" + space + "<td>End</td></tr>";
+		inspectTable(rows, \f, grid -> {
+			assertEquals(cellLabels(grid), [["Left", "Right"], ["Lower", "End"]]);
+			assertEquals(tableWords(f), ["Left", "Right", "Lower", "End"]);
+			bold = FindForm(f, \part -> switch (part) {
+				Text(s, style): trim(s) == "Left" && contains(style, FontFamily("RobotoMedium"));
+				default: false;
+			});
+			assert(isSome(bold), "Expected the style around the row template")
+		})
+	});
+}
+
+checkEmbeddedTableScopes() -> void {
+	// A table inside a template still gets its own implied ends.
+	implicit = "<template><table><tr><td>One<td>Two<tr><td>Three<td>Four</table></template>";
+	explicit = "<template><table><tr><td>One</td><td>Two</td></tr><tr><td>Three</td><td>Four</td></tr></table></template>";
+	assertEquals(parseHtml2FormNodes(implicit, []), parseXml3(explicit));
+	// No scripting in this renderer: noscript fallback can hold an actual nested table.
+	assertEquals(parseHtml2FormNodes("<noscript>" + implicit + "</noscript>", []), parseXml3("<noscript>" + explicit + "</noscript>"));
+	// Custom handlers still see their parsed fallback children, even when a stray
+	// end tag in the raw body would otherwise close the surrounding row.
+	fallback = HTMLTagHandler("iframe", \__, node, __ -> {
+		assertEquals(getXmlChildren(node), [XmlElement("b", [], [XmlText("Hint")])]);
+		Text("Handled", [])
+	});
+	inspectTableWithSpecial("<tr><td><iframe></tr><b>Hint</b></iframe></td><td>Right</td></tr>", [fallback],
+		\__, grid -> assertEquals(cellLabels(grid), [["Handled", "Right"]]));
+	assertEquals(parseHtml2FormNodes("<style>p</notstyle>q", []), [XmlElement("style", [], [XmlText("p"), XmlText("q")])]);
+	assertEquals(parseHtml2FormNodes("<plaintext>A</plaintext>B", []), [XmlElement("plaintext", [], [XmlText("A"), XmlText("B")])])
+}
+
+rowsWithExample(example : string) -> string {
+	"<tr><td><span style='font-weight:bold'>A" + example + "</span></td><td>B</td></tr><tr><td>C</td><td>D</td></tr>"
+}
+
+checkScriptTableBoundaries() -> void {
+	row = "<tr><td>Sample</td></tr>";
+	open = "<script type='text/plain'>";
+	close = "</script>";
+	htmlScript = open + "<!--<ScRiPt >Example</sCrIpT>" + row + "-->" + close;
+	svgScript = "<svg>" + open + "<![CDATA[Example " + close + row + "]]>" + close + "</svg>";
+	iter([htmlScript, svgScript, "<svg>" + open + row + close + "</svg>",
+		"<svg><foreignObject>" + htmlScript + "</foreignObject></svg>",
+		open + "<!--Note" + close, open + "<!--<scripted>Example" + close,
+		open + "<!--<script> -->Example" + close, open + "<!--><script>Example" + close,
+		open + "<![CDATA[Example" + close], \example -> {
+		inspectTable(rowsWithExample(example), \form, grid -> {
+			assertEquals(tableWords(form), ["A", "B", "C", "D"]);
+			assertEquals(cellLabels(grid), [["A", "B"], ["C", "D"]]);
+		})
+	});
+}
+
+checkSvgTableBoundaries() -> void {
+	script = "<script type='text/plain'><tr><td>Sample</td></tr></script>";
+	table = "<table>" + rowsWithExample(script) + "</table>";
+	check = \html, words -> inspectTableDocument(html, [], \f, grid -> {
+		assertEquals(tableWords(f), words);
+		assertEquals(cellLabels(grid), [["A", "B"], ["C", "D"]]);
+	});
+	iter([" ", "\t", "\n", "\x0d", "\x0c"], \space -> {
+		check("<svg" + space + "role='img'><circle/></SvG" + space + ">" + table, ["A", "B", "C", "D"]);
+	});
+	check("<svg><g><circle/><p>Legend</p>" + table, ["Legend", "A", "B", "C", "D"]);
+	check("<svg><g><circle/>" + table, ["A", "B", "C", "D"]);
+	check("<svg><g></p>" + table, ["A", "B", "C", "D"]);
+	check("<svg><g><font color='navy'>Legend</font>" + table, ["Legend", "A", "B", "C", "D"]);
+	check("<svg><foreignObject><svg><g><p>Legend</p>" + table + "</foreignObject></svg>", ["Legend", "A", "B", "C", "D"]);
+	// The paragraph is already outside SVG before the table arrives. A plain SVG font
+	// stays inside, and the end left after a breakout does not close another scope.
+	assertEquals(parseHtml2FormNodes("<svg><g><font/><p>Legend</p></svg>", []),
+		parseXml3("<svg><g><font/></g></svg><p>Legend</p>"));
+	// The HTML scanner splits attributes on tag whitespace without altering quoted text.
+	assertEquals(parseHtml2FormNodes("<svg><g\x0cid=x\x0cy='a\x0cb'/></svg>", []),
+		[XmlElement("svg", [], [XmlElement("g", [XmlAttribute("id", "x"), XmlAttribute("y", "a\x0cb")], [])])]);
+	assertEquals(parseXml3("<item\x0c/>"), [XmlElement("item\x0c", [], [])]);
+}
+
+checkSvgScriptSiblings() -> void {
+	open = "<script type='text/plain'>";
+	label = "<text x='0' y='16'>North</text>";
+	iter(["Note</SCRIPT>", "Width < 40</script>", "Width &lt; 40</script>",
+		"<![CDATA[Width < 40 and </script>]]></script>", "<!-- </script> --></script>",
+		"<g data-note='</script>'/></sCrIpT\x0c>"], \body -> {
+		svg = "<svg>" + open + body + label + open + "Note</script></svg>";
+		inspectTable("<tr><td>" + svg + "</td><td>B</td></tr><tr><td>C</td><td>D</td></tr>", \f, grid -> {
+			assertEquals(tableWords(f), ["North", "B", "C", "D"]);
+			assertEquals(cellLabels(grid), [["North", "B"], ["C", "D"]]);
+		});
+	});
+}
+
+checkHtmlFontAttributes() -> void {
+	label = "<text>North</text>";
+	graphic = \attrs -> "<svg><defs><font " + attrs + "></font></defs>";
+	fontTree = \attrs -> parseHtml2FormNodes(graphic(attrs) + label + "</svg>", []);
+	inside = \attrs -> [XmlElement("svg", [], [XmlElement("defs", [], [XmlElement("font", attrs, [])]), XmlElement("text", [], [XmlText("North")])])];
+	iter(["", " ", "\t", "\n", "\x0d", "\x0c"], \space -> {
+		forAttr = \name, value -> name + space + "=" + space + value;
+		iter(["'", "\""], \q -> {
+			assertEquals(fontTree(forAttr("aria-label", q + "Chart > color key" + q) + " hidden"),
+				inside([XmlAttribute("aria-label", "Chart > color key"), XmlAttribute("hidden", "")]))
+		});
+		assertEquals(fontTree(forAttr("id", "face") + " " + forAttr("class", "size")),
+			inside([XmlAttribute("id", "face"), XmlAttribute("class", "size")]));
+		iter(["color", "FACE", "size"], \name -> {
+			assertEquals(fontTree("hidden " + forAttr(name, "navy")), [XmlElement("svg", [], [XmlElement("defs", [], [])]),
+				XmlElement("font", [XmlAttribute("hidden", ""), XmlAttribute(name, "navy")], []), XmlElement("text", [], [XmlText("North")])])
+		});
+	});
+	// XML keeps its existing spelling rules. HTML quotes have no backslash escape,
+	// and a slash at the end of an unquoted value is data, not a self-closing flag.
+	assertEquals(fontTree("aria-label='Path\\'"), inside([XmlAttribute("aria-label", "Path\\")]));
+	assertEquals(fontTree("aria-label=Grey's"), inside([XmlAttribute("aria-label", "Grey's")]));
+	assertEquals(parseHtml2FormNodes("<svg><g id = chart/>" + label + "</g></svg>", []),
+		parseXml3("<svg><g id='chart/'>" + label + "</g></svg>"));
+	assertEquals(parseHtml2FormNodes("<svg><g id = chart />" + label + "</svg>", []),
+		parseXml3("<svg><g id='chart'/>" + label + "</svg>"));
+	assertEquals(parseXml3("<g id= chart/>"), [XmlElement("g", [XmlAttribute("id", ""), XmlAttribute("chart", "")], [])]);
+	script = "<script type='text/plain'><![CDATA[A name ends </script> here.]]></script>";
+	inner = "<table><tr><td>" + graphic("aria-label = \"Chart color key\"") + script + label + "</svg><td>E<tr><td>S<td>W</table>";
+	inspectTable(rowsWithExample(inner), \form, outer -> {
+		assertEquals(tableWords(form), ["A", "North", "E", "S", "W", "B", "C", "D"]);
+		assertEquals(cellLabels(outer), [["A North E S W", "B"], ["C", "D"]]);
+		assertEquals(cellLabels(tableGrid(outer[0][0])), [["North", "E"], ["S", "W"]])
+	});
+}
+
+checkNestedFallbackTables() -> void {
+	iter(["iframe", "noembed", "noframes", "xmp"], \tag -> {
+		// The fallback is rendered by Flow. Normalize its table as its own input,
+		// including script isolation, without making any of its cells outer cells.
+		script = "<script type='text/plain'><!--<script>X</script><tr><td>Sample</td></tr>--></script>";
+		iter(["", script], \example -> {
+			inner = "<table><tr><td>N" + example + "</td><td>E</td><tr><td>S</td><td>W</td></tr></table>";
+			inspectTable(rowsWithExample("<" + tag + ">" + inner + "</" + tag + ">"), \form, outer -> {
+				assertEquals(tableWords(form), ["A", "N", "E", "S", "W", "B", "C", "D"]);
+				assertEquals(cellLabels(outer), [["A N E S W", "B"], ["C", "D"]]);
+				assertEquals(cellLabels(tableGrid(outer[0][0])), [["N", "E"], ["S", "W"]]);
+			})
+		})
+	});
+}
+
+checkRawTextBeforeTable(space : string) -> void {
+	// The '<' in CSS is text. Starting an XML tag scan there would consume </style>.
+	// A longer end-tag name in the body and a quoted end tag in an attribute are not closers.
+	css = "<STYLE title='</style>'>/* </stylesheet> */ @media (width < 40em) { .n { color: navy; } }</sTyLe\t>";
+	rows = "<tr><td>A</td><td>B</td><tr><td>C</td><td>D</td></tr>";
+	doc = "<html><head>" + css + "</head><body><table>" + strReplace(rows, "><", ">" + space + "<") + "</table></body></html>";
+	inspectTableDocument(doc, [], \f, grid -> {
+		assertEquals(tableWords(f), ["A", "B", "C", "D"]);
+		assertEquals(cellLabels(grid), [["A", "B"], ["C", "D"]]);
+		assertEquals(html2formGetWordCount(doc), 4)
+	})
+}
+
+checkTableCaption(space : string) -> void {
+	markup = "<CAPTION>Monthly <strong>Temperature</strong> report</CAPTION>"
+		+ "<tbody><tr><th>City</th><th>Mean</th></tr><tr><td>Rome</td><td>19</td></tr></tbody>";
+	rows = strReplace(markup, "><", ">" + space + "<");
+	inspectTable(rows, \form, grid -> {
+		assertEquals(cellLabels(grid), [["City", "Mean"], ["Rome", "19"]]);
+		words = filter(strSplit(getFormText(form), " "), \s -> s != "");
+		assertEquals(words, ["Monthly", "Temperature", "report", "City", "Mean", "Rome", "19"]);
+		assertEquals(html2formGetWordCount("<table>" + rows + "</table>"), length(words));
+		boldTitle = FindForm(form, \f -> switch (f) {
+			Text(s, style): trim(s) == "Temperature" && contains(style, FontFamily("RobotoMedium"));
+			default: false;
+		});
+		assert(isSome(boldTitle), "Expected strong caption text");
+	})
+}
+
+checkTableRowGroups(space : string) -> void {
+	header = "<thead><tr><th colspan='2' rowspan='2'>Head</th></tr></thead>";
+	pair = "<tr><td rowspan='4'>A</td><td>B</td></tr><tr><td>C</td></tr>";
+	footer = "<tfoot><tr><td>F</td><td>G</td></tr></tfoot>";
+	labels = \s -> inspectTable(strReplace(s, "><", ">" + space + "<"), \__, grid -> cellLabels(grid));
+	assertEquals(labels(header + pair + footer), [["Head", ""], ["A", "B"], ["", "C"], ["F", "G"]]);
+	assertEquals(labels(header + "<tbody>" + pair + "</tbody><tbody><tr><td>D</td><td>E</td></tr></tbody>" + footer),
+		[["Head", ""], ["A", "B"], ["", "C"], ["D", "E"], ["F", "G"]]);
+}
+
+// Feed deterministic measurements through the actual cell inspectors. The
+// border layer must follow both axes, including when a former maximum shrinks.
+checkTableBorderMeasurements() -> void {
+	measured = inspectTableDocument("<table border='1'><tr><td>A</td><td>B</td></tr><tr><td>C</td><td>D</td></tr></table>", [], \f, grid -> {
+		measure = \row, col, width, height -> switch (grid[row][col]) {
+			Inspect(inspectors, __): next(extractStruct(inspectors, ISize(makeWH())).widthHeight, WidthHeight(width, height));
+			default: assert(false, "Expected cell size inspector");
+		};
+		check = \widths, heights -> {
+			expected = map(heights, \height -> map(widths, \width -> Fixed(width, height)));
+			matched = FindForm(f, \form -> switch (form) {
+				Grid(cells): map(cells, \line -> map(line, \cell -> switch (cell) {
+					Group(fs): firstElement(fs, Empty());
+					default: Empty();
+				})) == expected;
+				default: false;
+			});
+			assert(isSome(matched), "Border dimensions must equal the maximum measured width of each column and height of each row")
+		};
+		measure(0, 0, 11.0, 7.0); measure(0, 1, 6.0, 17.0);
+		measure(1, 0, 21.0, 13.0); measure(1, 1, 3.0, 23.0);
+		check([21.0, 6.0], [17.0, 23.0]);
+		measure(0, 0, 31.0, 27.0);
+		check([31.0, 6.0], [27.0, 23.0]);
+		measure(1, 0, 31.0, 5.0); // Tie in the first column.
+		measure(0, 0, 1.0, 1.0);
+		check([31.0, 6.0], [17.0, 23.0]);
+		measure(1, 0, 2.0, 33.0);
+		check([2.0, 6.0], [17.0, 33.0]);
+		switch (grid[0][0]) {
+			Inspect(inspectors, __): extractStruct(inspectors, ISize(makeWH())).widthHeight;
+			default: makeWH();
+		}
+	});
+	assertEquals(lengthDList(measured.subscribers), 0)
+}
+
+checkNestedTableWordCount() -> void {
+	body = "<tbody><tr><td>Harbor</td></tr></tbody>";
+	nestedRow = "<tr><td><table><caption>Port totals</caption><tr><td>Dover</td></tr></table></td></tr>";
+	iter(["tbody", "tfoot"], \section -> {
+		rows = body + "<" + section + ">" + nestedRow + "</" + section + ">";
+		inspectTable(rows, \form, __ -> {
+			words = filter(strSplit(getFormText(form), " "), \s -> s != "");
+			assertEquals(words, ["Harbor", "Port", "totals", "Dover"]);
+			assertEquals(html2formGetWordCount("<table>" + rows + "</table>"), length(words));
+		});
+	});
+}
+
+// Check content and whether a rectangular grid was built, without mounting its slots.
+constructedCells(rows : string) -> Pair<int, bool> {
+	count = ref 0;
+	mark = HTMLTagHandler("testcell", \__, __, renderChildren -> {
+		count := ^count + 1;
+		renderChildren(true)
+	});
+	form = html2form("<table>" + rows + "</table>", makeTree(), [mark]);
+	grid = FindForm(form, \f -> switch (f) {
+		Grid(cells): length(cells) > 1 && length(cells[0]) > 1;
+		default: false;
+	});
+	Pair(^count, isSome(grid))
+}
+
+main() {
+	checkOptionalTableTags();
+	checkTableReadingOrder();
+	checkEmbeddedTableScopes();
+	checkScriptTableBoundaries();
+	checkSvgTableBoundaries();
+	checkSvgScriptSiblings();
+	checkHtmlFontAttributes();
+	checkNestedFallbackTables();
+	countWithCaption = \caption -> html2formGetWordCount("<table>" + caption + "<tr><td>London</td></tr></table>");
+	assertEquals(countWithCaption("<caption>January rainfall</caption>"), 3);
+	assertEquals(countWithCaption("<caption></caption>"), 1);
+	assertEquals(countWithCaption(""), 1);
+	checkNestedTableWordCount();
+	checkTableBorderMeasurements();
+	assertEquals(tableColumns("<tr><td colspan=\"2\" rowspan=\"2\">A</td></tr><tr><td>B</td></tr>"), 3);
+	assertEquals(tableColumns("<tr><td colspan=\"0\">A</td><td colspan=\"-2\">B</td></tr>"), 2);
+	assertEquals(tableColumns("<tr><td colspan=\"1001\">A</td><td>B</td></tr>"), 1001);
+	// Individually valid spans can still describe a mostly empty dense grid.
+	assertEquals(tableColumns("<tr><td colspan=\"1000\">A</td></tr>" + strRepeat("<tr><td>B</td></tr>", 69)), 0);
+	first = "<tr><th colspan=\"1000\"><testcell>A</testcell></th></tr>";
+	row = "<tr><td><testcell>B</testcell></td></tr>";
+	iter(["", "\n  "], \space -> {
+		checkEmbeddedTableMarkup(space);
+		checkRawTextBeforeTable(space);
+		checkTableCaption(space);
+		checkTableRowGroups(space);
+		assertEquals(constructedCells("<tbody>" + space + first + space + strRepeat(row + space, 33) + "</tbody>"), Pair(34, true));
+	});
+	// Whitespace between rows must not use up a rowspan within a group.
+	assertEquals(tableColumns("<thead>\n<tr><th colspan=\"2\" rowspan=\"2\">A</th></tr>\n<tr><th>B</th></tr>\n</thead>"), 3);
+	assertEquals(constructedCells("<TFOOT>\n<TR><TD><testcell>F</testcell></TD></TR>\n</TFOOT>").first, 1);
+	// 66 x 994 slots exceeds the allowance for 66 source cells by two.
+	// Whitespace inside the first row must not buy two extra slots.
+	overBudget = "<tr>\n<td colspan=\"994\"><testcell>A</testcell></td>\n</tr>" + strRepeat(row, 65);
+	assertEquals(constructedCells(overBudget), Pair(66, false));
+	inspectTable(overBudget, \f, grid -> {
+		assertEquals(length(grid), 0);
+		assertEquals(tableWords(f), concat(["A"], generate(0, 65, \__ -> "B")))
+	});
+	println("html2form table span tests passed");
+	quit(0);
+}
