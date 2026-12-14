@@ -477,9 +477,11 @@ public class HttpSupport extends NativeHost {
 			return no_op;
 		}
 		String fileName = upload.getName();
-		if (fileName.chars().anyMatch(Character::isISOControl)) {
-			callbackOnError.setReady("Upload filename contains a control character");
-			return no_op;
+		for (int i = 0; i < fileName.length(); i++) {
+			if (Character.isISOControl(fileName.charAt(i))) {
+				callbackOnError.setReady("Upload filename contains a control character");
+				return no_op;
+			}
 		}
 		// Match browser FormData filename escaping: encode quotes and leave backslashes literal.
 		String quotedFileName = fileName.replace("\"", "%22");
