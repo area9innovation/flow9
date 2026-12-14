@@ -8,6 +8,8 @@ import java.io.*;
 import java.lang.*;
 import java.lang.reflect.*;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.*;
 import java.nio.file.*;
 import java.nio.file.attribute.PosixFilePermission;
@@ -483,88 +485,6 @@ public class Native extends NativeHost {
 			}
 		}
 		return bytesList.toArray();
-	}
-
-	private static final String utf82string(byte[] bytes) {
-		StringBuilder str = new StringBuilder();
-		Integer len = bytes.length;
-
-		for(int i = 0; i<len; i++) {
-			byte b1 = bytes[i];
-
-			if ((b1 & 0xFC) == 0xF8 && i < len - 4) {
-			byte b2 = bytes[i+1];
-			byte b3 = bytes[i+2];
-			byte b4 = bytes[i+3];
-			byte b5 = bytes[i+4];
-			i = i+4;
-
-			int h1 = (b1 & 0x3) << 24;
-			int h2 = (b2 & 0x3F) << 18;
-			int h3 = (b3 & 0x3F) << 12;
-			int h4 = (b4 & 0x3F) << 6;
-			int h5 = 0x3F & b5;
-
-			int h = h1 | h2 | h3 | h4 | h5;
-
-			char[] cs = Character.toChars(h);
-
-			// Surrogate pair
-			str.append(cs[0]);
-			str.append(cs[1]);
-			} else if ((b1 & 0xF8) == 0xF0 && i < len - 3) {
-			byte b2 = bytes[i+1];
-			byte b3 = bytes[i+2];
-			byte b4 = bytes[i+3];
-			i = i+3;
-
-			int h1 = (b1 & 0x7) << 18;
-
-			int h2 = (b2 & 0x3F) << 12;
-			int h3 = (b3 & 0x3F) << 6;
-			int h4 = 0x3F & b4;
-
-			int h = h1 | h2 | h3 | h4;
-
-			char[] cs = Character.toChars(h);
-
-			// Surrogate pair
-			str.append(cs[0]);
-			str.append(cs[1]);
-			} else if ((b1 & 0xF0) == 0xE0 && i < len - 2) {
-			byte b2 = bytes[i+1];
-			byte b3 = bytes[i+2];
-			i = i+2;
-
-			int h1 = (b1 & 0xF) << 12;
-			int h2 = (b2 & 0x3F) << 6;
-			int h3 = 0x3F & b3;
-
-			int h = h1 | h2 | h3;
-
-			char[] cs = Character.toChars(h);
-
-			str.append(cs[0]);
-			} else if ((b1 & 0xE0) == 0xC0 && i < len - 1) {
-			byte b2 = bytes[i+1];
-			i = i+1;
-
-			int h1 = (b1 & 0x1F) << 6;
-			int h2 = 0x3F & b2;
-			int h = h1 | h2;
-
-			char[] cs = Character.toChars(h);
-
-			str.append(cs[0]);
-			} else {
-			int h = b1 & 0xff;
-			char[] cs = Character.toChars(h);
-
-			str.append(cs[0]);
-			}
-		}
-
-		return str.toString();
 	}
 
 	public static final Object[] s2a(String str) {
@@ -1335,15 +1255,52 @@ public class Native extends NativeHost {
 		return "";
 	}
 
-	public static final String getFileContent(String name) {
-		String result = "";
-		try {
-			byte[] bytes = Files.readAllBytes(Paths.get(name));
-			result = utf82string(bytes);
-		} catch (IOException e) {
-		} catch (InvalidPathException e) {
+	private static String decodeFileText(byte[] bytes) {
+		if (bytes.length >= 2) {
+			ByteBuffer input = ByteBuffer.wrap(bytes);
+			char bom = input.getChar(); // big-endian until the BOM says otherwise
+			if (bom == 0xFEFF || bom == 0xFFFE) {
+				if (bom == 0xFFFE) input.order(ByteOrder.LITTLE_ENDIAN);
+				// .binflow files use this format for arbitrary 16-bit words.
+				String units = input.asCharBuffer().toString();
+				return input.remaining() % 2 == 0 ? units : units + '\uFFFD';
+			}
 		}
-		return result;
+
+		// Decode UTF-8 with the JDK's U+FFFD replacement. Older Flow files can also
+		// contain individually encoded surrogates and Java's modified UTF-8 NUL.
+		StringBuilder text = null;
+		int start = 0;
+		for (int i = 0; i < bytes.length - 1;) {
+			char unit;
+			int size;
+			if (bytes[i] == (byte)0xED && (bytes[i + 1] & 0xE0) == 0xA0 &&
+					i < bytes.length - 2 && (bytes[i + 2] & 0xC0) == 0x80) {
+				unit = (char)(0xD800 | ((bytes[i + 1] & 0x1F) << 6) | (bytes[i + 2] & 0x3F));
+				size = 3;
+			} else if (bytes[i] == (byte)0xC0 && bytes[i + 1] == (byte)0x80) {
+				unit = 0;
+				size = 2;
+			} else {
+				i++;
+				continue;
+			}
+			if (text == null) text = new StringBuilder();
+			if (start < i) text.append(new String(bytes, start, i - start, StandardCharsets.UTF_8));
+			text.append(unit);
+			i += size;
+			start = i;
+		}
+		String tail = new String(bytes, start, bytes.length - start, StandardCharsets.UTF_8);
+		return text == null ? tail : text.append(tail).toString();
+	}
+
+	public static final String getFileContent(String name) {
+		try {
+			return decodeFileText(Files.readAllBytes(Paths.get(name)));
+		} catch (IOException | InvalidPathException e) {
+			return "";
+		}
 	}
 
 	public static final byte[] string2utf8Bytes(String data) {
@@ -1374,21 +1331,25 @@ public class Native extends NativeHost {
 	}
 
 	public static final boolean setFileContentUTF16(String name, String data) {
-		Writer writer = null;
-
-		try {
-			writer = new BufferedWriter(new OutputStreamWriter(
-				new FileOutputStream(name), "UTF-16LE")
-			);
-			writer.write('\ufeff' + data);
-		} catch (IOException ex) {
-		} finally {
-			try {
-				writer.close();
-				return true;
-			} catch (Exception ex) {}
+		try (OutputStream out = Files.newOutputStream(Paths.get(name))) {
+			byte[] buffer = new byte[8192];
+			buffer[0] = (byte)0xFF;
+			buffer[1] = (byte)0xFE;
+			int used = 2;
+			for (int i = 0; i < data.length(); i++) {
+				if (used == buffer.length) {
+					out.write(buffer);
+					used = 0;
+				}
+				char unit = data.charAt(i);
+				buffer[used++] = (byte)unit;
+				buffer[used++] = (byte)(unit >>> 8);
+			}
+			out.write(buffer, 0, used);
+			return true;
+		} catch (IOException | InvalidPathException ex) {
+			return false;
 		}
-		return false;
 	}
 
 
