@@ -27,7 +27,9 @@ if not node or subprocess.run([node, '-p', fetch_probe], capture_output=True).st
     node = None
     print('Skipped Fetch upload checks (need Node 22+ with Fetch)')
 binary = b'\x00\x80\xff\r\n'
-uploads = {'/upload': ('note.txt', b'hello'), '/upload-file': ('café 50% draft.bin', binary)}
+# The Windows Java launcher may convert command-line arguments through the system code page.
+upload_name = 'café 50% draft.bin' if os.name == 'posix' else 'cafe 50% draft.bin'
+uploads = {'/upload': ('note.txt', b'hello'), '/upload-file': (upload_name, binary)}
 if os.name == 'posix':
     uploads.update({
         '/upload-quote': ('report "draft".bin', binary),
