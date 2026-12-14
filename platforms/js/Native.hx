@@ -1800,6 +1800,21 @@ Native.memoryLeakReset();
 		return s.length;
 	}
 
+	#if js
+	public static function lowercaseWidth(s : String, pos : Int, count : Int) : Int {
+		if (count == 1 && StringTools.fastCodeAt(s, pos) < 128) return 1;
+		var probe = s.substring(pos, pos + count);
+		var minScan = 64;
+		if (count >= minScan) {
+			// Search this probe once. Only the verified ASCII prefix can skip lowercasing.
+			var firstNonAscii : Int = untyped __js__("{0}.search(/[^\\x00-\\x7f]/)", probe);
+			if (firstNonAscii < 0) return probe.length;
+			if (firstNonAscii >= minScan) return firstNonAscii + probe.substring(firstNonAscii).toLowerCase().length;
+		}
+		return probe.toLowerCase().length;
+	}
+	#end
+
 	public static inline function strIndexOf(str : String, substr : String) : Int {
 		return str.indexOf(substr, 0);
 	}
@@ -1814,15 +1829,12 @@ Native.memoryLeakReset();
 		  we can select method depending on source string length and range width.
 		*/
 
-		if (str == "" || start < 0)
-			return -1;
-
 		var s = start;
 		var e = (end > str.length || end < 0) ? str.length : end;
 
 		if (substr.length == 0) {
-			return 0;
-		} else if (substr.length > e - s) {
+			return s >= 0 && s <= e ? s : -1;
+		} else if (str == "" || s < 0 || substr.length > e - s) {
 			return -1;
 		}
 		if (2*(e-s) < str.length - s) {

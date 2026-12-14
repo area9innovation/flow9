@@ -38,7 +38,7 @@ const
   UNI_REPL* = 0xFFFD
 
 # Convert the utf8, implementation is adapted from lib/system/widestrs.nim
-proc rt_utf8_to_utf16*(s: string): RtString =
+proc rt_utf8_to_utf16*(s: string): seq[Utf16Char] =
   result = newSeqOfCap[Utf16Char](s.len)
   for r in runes(s):
     let ch = int32(r)
@@ -70,6 +70,52 @@ template rt_concat_strings*(s1: RtString, s2: RtString): RtString =
 
 template rt_string_len*(s: RtString): int32 =
   when use16BitString: int32(s.len) else: int32(s.len)
+
+when not use16BitString:
+  func rt_utf16_suffix_units(s: string, pos: int): int {.noinline.} =
+    var i = pos
+    while i < s.len:
+      var c: Rune
+      fastRuneAt(s, i, c)
+      result += (if int32(c) > 0xffff: 2 else: 1)
+
+  func rt_prefix_has_utf16_units(s: string, units: int): bool {.noinline.} =
+    var pos = 0
+    var needed = units
+    var stop = min(32, s.len)
+    while true:
+      let start = pos
+      let before = needed
+      while pos < stop:
+        var c: Rune
+        fastRuneAt(s, pos, c)
+        needed -= (if int32(c) > 0xffff: 2 else: 1)
+
+      let available = s.len - pos
+      # pos is a rune boundary. Even a legacy six-byte rune adds at least one unit.
+      let deficit = needed - available div 6
+      if deficit <= 0: return true
+      if needed > available: return false
+
+      # Size the next batch by how many units the last one proved beyond the
+      # byte bound. This is only a work estimate; cap it for uneven text.
+      let bytes = pos - start
+      let gain = max(1, before - needed - bytes div 6)
+      let estimate = float(deficit) * min(3.0, float(bytes) / float(gain))
+      # A prefix scan must save some work per outstanding unit to pay for its
+      # checkpoints. Otherwise finish from this boundary in the tight count loop.
+      if estimate >= float(available - needed div 4):
+        return needed <= rt_utf16_suffix_units(s, pos)
+      stop = pos + min(available, max(32, int(estimate)))
+
+func rt_has_utf16_units*(s: RtString, units: int32): bool =
+  when use16BitString: return units <= s.len
+  else:
+    # In Flow UTF-8 text (including separately encoded surrogates), four bytes
+    # per unit is conservative. Preserve this existing constant-time shortcut.
+    if units <= s.len div 4: return true
+    if units > s.len: return false
+    return rt_prefix_has_utf16_units(s, int(units))
 
 template rt_string_char_code*(s: RtString, i: int32): int32 =
   when use16BitString: int32(cast[uint16](s[i])) else: int32(s[i])
@@ -295,8 +341,9 @@ proc rt_runtime_error*(what: string): void =
   echo getStackTrace()
   quit(1)
 
-proc rt_runtime_error*(what: RtString): void =
-  rt_runtime_error(rt_string_to_utf8(what))
+when use16BitString:
+  proc rt_runtime_error*(what: RtString): void =
+    rt_runtime_error(rt_string_to_utf8(what))
 
 #[ General conversions ]#
 

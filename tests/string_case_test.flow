@@ -1,0 +1,58 @@
+import string;
+import sys/target;
+
+failures = ref 0;
+
+check(name : string, actual : string, expected : string) -> void {
+	if (actual != expected) {
+		println(name + ": expected " + expected + ", got " + actual);
+		failures := ^failures + 1;
+	}
+}
+
+main() {
+	// Exercise both the short-suffix and long-range replacement paths.
+	iter(["", strRepeat("p", 501)], \prefix -> {
+		checkReplace = \name, text, old, new, expected -> check(name, strIReplace(prefix + text, old, new), prefix + expected);
+		checkReplace("match after an expansion", "İx!", "x", "_", "İ_!");
+		checkReplace("expansion within adjacent matches", "aİXaİx!", "aİx", "_", "__!");
+		emoji = fromCharCode(0x1f600);
+		checkReplace("UTF-16 offsets", emoji + "İx" + emoji + "X!", "x", "", emoji + "İ" + emoji + "!");
+		checkReplace("non-overlapping matches", "ababa", "ABA", "abaX", "abaXba");
+		checkReplace("empty needle", "İx!", "", "_", "İx!");
+		if (toLowerCase("İ") == "i\u0307") {
+			checkReplace("expanded needle in decomposed text", "i\u0307!", "İ", "_", "_!");
+			checkReplace("match starts inside an expansion", "İxİX!", "\u0307x", "_", "__!");
+			checkReplace("match ends inside an expansion", "İİ!", "i", "_", "__!");
+		}
+		if (java) {
+			capital = fromCharCode(0x10400);
+			small = fromCharCode(0x10428);
+			checkReplace("supplementary cased letter in the match", "İ" + capital + "!", small, "_", "İ_!");
+		}
+	});
+	longAscii = strRepeat("~", 8192);
+	check("late ASCII match before an expansion", strIReplace(longAscii + "Xİ!", "x", "@@"), longAscii + "@@İ!");
+	check("late ASCII match after an expansion", strIReplace(longAscii + "İX!", "x", "@@"), longAscii + "İ@@!");
+	iter([499, 500, 501], \size -> {
+		pairs = size / 2;
+		suffix = if (size % 2 == 0) "" else "!";
+		text = strRepeat("aX", pairs) + suffix;
+		expected = strRepeat("a@@", pairs) + suffix;
+		check("dense literal replacement", strReplace(text, "X", "@@"), expected);
+		check("dense insensitive replacement", strIReplace(text, "x", "@@"), expected);
+	});
+	check("dotted capital", toCapitalization("İzmir"), "İzmir");
+	check("auxiliary word", toCapitalization("a tale of İzmir"), "A Tale of İzmir");
+	check("all capitals", toCapitalization("MIXED İ"), "MIXED İ");
+	if (java) {
+		check("uppercase expansion keeps its suffix", toCapitalization("ßeta"), "SSeta");
+		check("contextual final sigma", toCapitalization("οΣ"), "Ος");
+		check("short search lowercases the remaining suffix", strIReplace("AΣΣ", "σ", "_"), "A__");
+		longPrefix = strRepeat("p", 501);
+		check("long search lowercases the whole string", strIReplace(longPrefix + "AΣΣ", "σ", "_"), longPrefix + "A_Σ");
+	}
+	if (^failures != 0) fail(i2s(^failures) + " string case checks failed");
+	println("String case tests passed");
+	quit(0);
+}
