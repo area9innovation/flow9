@@ -247,7 +247,8 @@ next pull of flow9. The rules below keep those projects working.
 `task_config.includes` takes whole folders, so the folder is how flow9 chooses what other
 projects get. Put a file task in `mise-shared-tasks` only when another project can use it.
 Put a task for flow9 only in `mise.toml`, or in a `mise-tasks` folder; flow9's `mise.toml`
-lists both folders.
+lists both folders. The tests of flow9 are such tasks: `mise run test` in flow9 runs every
+task in `mise-tasks/test`.
 
 1. **Find the task's own files through the task's location**, such as
    `"$(dirname "${BASH_SOURCE[0]}")"` or `$MISE_TASK_DIR`. mise runs the task with the
