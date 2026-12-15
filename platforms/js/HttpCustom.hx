@@ -9,6 +9,7 @@ class HttpCustom extends haxe.Http {
 	var loadedLength = 0;
 	var trackId : Int = 0;
 	private static var trackedOrigin : String = null;
+	private static var previousOrigin : String = null;
 
 	var responseHeaders2 : Array<Array<String>>;
 
@@ -34,26 +35,53 @@ class HttpCustom extends haxe.Http {
 	//   are latency-bound and produce meaningless bandwidth; aborted requests are skipped entirely.
 	//   Polled and cleared by Flow every 2s. Median resists outliers. Capped at 20 entries.
 
+	private static function plainPath(url : String, start : Int) : Null<String> {
+		var end = url.indexOf("?", start);
+		var hash = url.indexOf("#", start);
+		if (end < 0 || (hash >= 0 && hash < end)) end = hash;
+		var path = start == 0 && end < 0 ? url : url.substring(start, end < 0 ? url.length : end);
+		// Leave dot segments, escapes and anything needing normalization to the browser.
+		return untyped __js__("/[^a-zA-Z0-9_~/-]/.test({0})", path) ? null : path;
+	}
+
+	private static inline function isAbsoluteHttp(url : String) : Bool {
+		return StringTools.startsWith(url, "https://") || StringTools.startsWith(url, "http://");
+	}
+
+	private static inline function parseEndpoint(url : String, ?base : String) : Dynamic {
+		return untyped __js__("window.URL && typeof window.URL.parse === 'function' ? window.URL.parse({0}, {1} || undefined) : null", url, base);
+	}
+
 	private static function endpointLabel(url : String) : String {
-		// Remember just the last browser-validated origin (no credentials or request data).
-		// Only plain paths on that exact origin can skip parsing and normalization.
-		var known = trackedOrigin != null && StringTools.startsWith(url, trackedOrigin);
-		if (known) {
-			var start = trackedOrigin.length - 1;
-			var end = url.indexOf("?", start);
-			var hash = url.indexOf("#", start);
-			if (end < 0 || (hash >= 0 && hash < end)) end = hash;
-			var path = url.substring(start, end < 0 ? url.length : end);
-			if (untyped __js__("!/[^a-zA-Z0-9_~/-]/.test({0})", path)) return path;
-		}
-		if (known || StringTools.startsWith(url, "https://") || StringTools.startsWith(url, "http://")) {
-			var parsed : Dynamic = untyped __js__("window.URL && typeof window.URL.parse === 'function' ? window.URL.parse({0}) : null", url);
+		if (url.charAt(0) == "/") {
+			// A single leading slash keeps the current base's scheme. <base> can change.
+			var base = js.Browser.document.baseURI;
+			if (base != null && isAbsoluteHttp(base)) {
+				if (url.charAt(1) != "/") {
+					var path = plainPath(url, 0);
+					if (path != null) return path;
+				}
+				var parsed = parseEndpoint(url, base);
+				if (parsed != null) return parsed.pathname;
+			}
+		} else if (isAbsoluteHttp(url)) {
+			// Remember only two browser-validated origins, never credentials or request data.
+			var origin = trackedOrigin != null && StringTools.startsWith(url, trackedOrigin) ? trackedOrigin :
+				previousOrigin != null && StringTools.startsWith(url, previousOrigin) ? previousOrigin : null;
+			if (origin != null) {
+				var path = plainPath(url, origin.length - 1);
+				if (path != null) return path;
+			}
+			var parsed = parseEndpoint(url);
 			if (parsed != null) {
-				if (!known) trackedOrigin = parsed.origin + "/";
+				if (origin == null) {
+					previousOrigin = trackedOrigin;
+					trackedOrigin = parsed.origin + "/";
+				}
 				return parsed.pathname;
 			}
 		}
-		// Relative URLs, invalid inputs and browsers without URL.parse.
+		// Other bases, document-relative URLs, invalid inputs and legacy browsers.
 		var endpoint = js.Browser.document.createAnchorElement();
 		endpoint.href = url;
 		var protocol = endpoint.protocol;
