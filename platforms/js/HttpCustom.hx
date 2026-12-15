@@ -40,8 +40,9 @@ class HttpCustom extends haxe.Http {
 		var hash = url.indexOf("#", start);
 		if (end < 0 || (hash >= 0 && hash < end)) end = hash;
 		var path = start == 0 && end < 0 ? url : url.substring(start, end < 0 ? url.length : end);
-		// Leave dot segments, escapes and anything needing normalization to the browser.
-		return untyped __js__("/[^a-zA-Z0-9_~/-]/.test({0})", path) ? null : path;
+		// Unescaped URI path characters are already normalized, except for whole
+		// segments named . or .. (including at the end). Leave escapes to the browser.
+		return untyped __js__("/[^a-zA-Z0-9_~.!$&'()*+,;=:@/-]|[/][.][.]?(?:[/]|$)/.test({0})", path) ? null : path;
 	}
 
 	private static inline function isAbsoluteHttp(url : String) : Bool {
