@@ -8,6 +8,7 @@ class HttpCustom extends haxe.Http {
 	var defaultEncodings = ['auto', 'utf8'];
 	var loadedLength = 0;
 	var trackId : Int = 0;
+	private static var trackedOrigin : String = null;
 
 	var responseHeaders2 : Array<Array<String>>;
 
@@ -33,18 +34,42 @@ class HttpCustom extends haxe.Http {
 	//   are latency-bound and produce meaningless bandwidth; aborted requests are skipped entirely.
 	//   Polled and cleared by Flow every 2s. Median resists outliers. Capped at 20 entries.
 
+	private static function endpointLabel(url : String) : String {
+		// Remember just the last browser-validated origin (no credentials or request data).
+		// Only plain paths on that exact origin can skip parsing and normalization.
+		var known = trackedOrigin != null && StringTools.startsWith(url, trackedOrigin);
+		if (known) {
+			var start = trackedOrigin.length - 1;
+			var end = url.indexOf("?", start);
+			var hash = url.indexOf("#", start);
+			if (end < 0 || (hash >= 0 && hash < end)) end = hash;
+			var path = url.substring(start, end < 0 ? url.length : end);
+			if (untyped __js__("!/[^a-zA-Z0-9_~/-]/.test({0})", path)) return path;
+		}
+		if (known || StringTools.startsWith(url, "https://") || StringTools.startsWith(url, "http://")) {
+			var parsed : Dynamic = untyped __js__("window.URL && typeof window.URL.parse === 'function' ? window.URL.parse({0}) : null", url);
+			if (parsed != null) {
+				if (!known) trackedOrigin = parsed.origin + "/";
+				return parsed.pathname;
+			}
+		}
+		// Relative URLs, invalid inputs and browsers without URL.parse.
+		var endpoint = js.Browser.document.createAnchorElement();
+		endpoint.href = url;
+		var protocol = endpoint.protocol;
+		return protocol == "http:" || protocol == "https:" ? endpoint.pathname : protocol;
+	}
+
 	private function trackStart(url : String) : Void {
 		untyped __js__("
 			var p = window.__flowPendingRequests;
 			if (p) {
 				var id = ++window.__flowPendingRequestId;
-				var endpoint = document.createElement('a');
-				endpoint.href = {0};
-				var label = endpoint.protocol === 'http:' || endpoint.protocol === 'https:' ? endpoint.pathname : endpoint.protocol;
+				var label = {0};
 				p[id] = {startTime: performance.now(), firstByteTime: 0, url: label};
 				{1} = id;
 			}
-		", url, trackId);
+		", endpointLabel(url), trackId);
 	}
 
 	private function trackProgress() : Void {
@@ -295,15 +320,22 @@ class HttpCustom extends haxe.Http {
 
 	private static function decodeWtf8(bytes : Uint8Array) : String {
 		var out = new StringBuf();
+		// Batch UTF-16 units to avoid building a chain of single-character strings.
+		// Keep apply's argument count bounded, even for large responses.
+		var units : Array<Int> = [];
 		var i = 0;
 		while (i < bytes.length) {
+			if (units.length >= 4096) {
+				out.add(untyped __js__("String.fromCharCode.apply(null, {0})", units));
+				units = [];
+			}
 			var lead = bytes[i++];
 			if (lead < 0x80) {
-				out.addChar(lead);
+				units.push(lead);
 				continue;
 			}
 			if (lead < 0xc2 || lead > 0xf4) {
-				out.addChar(0xfffd);
+				units.push(0xfffd);
 				continue;
 			}
 
@@ -320,8 +352,15 @@ class HttpCustom extends haxe.Http {
 				min = 0x80;
 				max = 0xbf;
 			}
-			out.add(String.fromCharCode(count == 0 ? code : 0xfffd));
+			if (count != 0) code = 0xfffd;
+			if (code > 0xffff) {
+				code -= 0x10000;
+				units.push(0xd800 | (code >> 10));
+				code = 0xdc00 | (code & 0x3ff);
+			}
+			units.push(code);
 		}
+		out.add(untyped __js__("String.fromCharCode.apply(null, {0})", units));
 		return out.toString();
 	}
 

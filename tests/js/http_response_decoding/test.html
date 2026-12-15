@@ -27,6 +27,42 @@ async function run() {
   equal(await read(bytes, 'auto'), 'é😀');
   equal(await read([0xed, 0xa0, 0x80, 0xe2, 0x82, 65, ...bytes], 'wtf8'), '\ud800\ufffdAé😀');
   equal(await read([0xc3, 0xa9], 'byte', 10), 'Ã©');
+  // Exercise full batches and a supplementary character spanning the output boundary.
+  const prefix = 'a'.repeat(4095);
+  const block = [...new TextEncoder().encode(prefix + '😀'), 0xed, 0xbf, 0xbf, 0xf4, 0x8f, 0xbf, 0xbf];
+  equal(await read([...block, ...block, 0xf0, 0x90, 65], 'wtf8'), (prefix + '😀\udfff\u{10ffff}').repeat(2) + '\ufffdA');
+  equal(await read([0xe0, 0x9f, 0x80, 0xf4, 0x90, 0x80, 0x80, 0xc2], 'wtf8'), '\ufffd'.repeat(8));
+
+  // Observe the label while pending, but send only local Blob requests.
+  const local = URL.createObjectURL(new Blob(['ok'], {type}));
+  const XHR = window.XMLHttpRequest;
+  window.__flowPendingRequests = {};
+  window.__flowPendingRequestId = 0;
+  let label;
+  window.XMLHttpRequest = class extends XHR {
+    open(method) {
+      label = window.__flowPendingRequests[window.__flowPendingRequestId].url;
+      super.open(method, local);
+    }
+  };
+  try {
+    for (const [url, expected] of [
+      ['https://example.test/items?q=1#top', '/items'],
+      ['https://example.test/a-b/2#top?q=1', '/a-b/2'],
+      ['https://example.test/a/../b?q=2', '/b'],
+      ['https://example.test/été', '/%C3%A9t%C3%A9'],
+      [local, 'blob:']
+    ]) {
+      equal(await new Promise(resolve => httpFixture.readTextFixture(url, 'utf8', 0, (_, text) => resolve(text))), 'ok');
+      equal(label, expected);
+      equal(Object.keys(window.__flowPendingRequests).length, 0);
+    }
+  } finally {
+    window.XMLHttpRequest = XHR;
+    delete window.__flowPendingRequests;
+    delete window.__flowPendingRequestId;
+    URL.revokeObjectURL(local);
+  }
 }
 run().then(() => result.textContent = 'PASS', error => result.textContent = 'FAIL: ' + error);
 </script>
