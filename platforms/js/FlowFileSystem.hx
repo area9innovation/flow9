@@ -26,16 +26,28 @@ class FlowFileSystem {
 	}
 
 	public static function makeFileByBlobUrl(url : String, name : String, onFile : FlowFile -> Void, onError : String -> Void) : Void {
-		var xhr = new js.html.XMLHttpRequest();
-		xhr.open('GET', url, true);
-		xhr.responseType = untyped 'blob';
-		xhr.addEventListener("load", function(e : Dynamic) {
-			if (xhr.status == 200) {
-				onFile(new js.html.File([xhr.response], name));
-			}
-		}, false);
-		xhr.addEventListener("error", function(e : Dynamic) { onError(xhr.responseText); }, false);
-		xhr.send("");
+		try {
+			var xhr = new js.html.XMLHttpRequest();
+			xhr.open("GET", url, true);
+			xhr.responseType = BLOB;
+			xhr.onloadend = function() {
+				if (xhr.status != 200) {
+					onError(xhr.status == 0 ? "File request did not complete" : "File request returned HTTP " + xhr.status);
+					return;
+				}
+				var file;
+				try {
+					file = new js.html.File([xhr.response], name);
+				} catch (e : Dynamic) {
+					onError(Std.string(e));
+					return;
+				}
+				onFile(file);
+			};
+			xhr.send();
+		} catch (e : Dynamic) {
+			onError(Std.string(e));
+		}
 	}
 
 	// to change Blob to File
