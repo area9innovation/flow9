@@ -2,6 +2,8 @@
 
 `createTempFile(name, content)` reuses a private slot for a single basename, including after a JVM restart with the same account and temp root. Use `fileNameClient(file)` for its path: the parent is no longer the shared temp directory. Empty content leaves previous bytes intact; nonempty content replaces them. An invalid name or unavailable storage returns a file whose `fileNameClient` is `""`. Distinct names have separate directories for extracted files. Slots are not automatically deleted.
 
+`uploadClientFile` sends the file as `binaryFile` with a fresh UUID boundary. A basename containing an ISO control character triggers `UploadError` before the request opens. For accepted names, Java follows browser `FormData` for the multipart `filename` parameter: the basename is UTF-8, `"` becomes `%22`, and backslashes and percent signs stay literal. MIME parsers may retain `%22` or treat a backslash as an escape. Receivers that decode `%22` as `"` cannot distinguish an encoded quote from a literal `%22` in the original name.
+
 `makeFileByBlobUrl` accepts a relative or absolute destination and follows `Location` on HTTP 300, 301, 302, 303, 307 and 308, including across origins by default. Supply an application-controlled, stable directory and an owned regular file or new name. The success callback retains the supplied pathname. Downloads honor `http.maxRedirects` (default 20), disallow HTTPS downgrades, use 15 s connect and 30 s read timeouts, and check a ten-minute transfer deadline. Errors omit the request URL.
 
 | Optional JVM property (`-Dname=value`) | Default | Meaning |

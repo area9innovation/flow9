@@ -476,6 +476,15 @@ public class HttpSupport extends NativeHost {
 			callbackOnError.setReady("Temporary file is unavailable");
 			return no_op;
 		}
+		String fileName = upload.getName();
+		for (int i = 0; i < fileName.length(); i++) {
+			if (Character.isISOControl(fileName.charAt(i))) {
+				callbackOnError.setReady("Upload filename contains a control character");
+				return no_op;
+			}
+		}
+		// Match browser FormData filename escaping: encode quotes and leave backslashes literal.
+		String quotedFileName = fileName.replace("\"", "%22");
 		FlowRuntime.runParallel(() -> {
 			String contentType = null;
 			try {
@@ -499,7 +508,7 @@ public class HttpSupport extends NativeHost {
 				callbackOnError.setReady(e.getMessage());
 			}
 
-			String boundary = Long.toHexString(System.currentTimeMillis()); // Just generate some unique random value.
+			String boundary = UUID.randomUUID().toString();
 			String CRLF = "\r\n"; // Line separator required by multipart/form-data.
 
 			try {
@@ -531,7 +540,7 @@ public class HttpSupport extends NativeHost {
 
 					// Send binary file.
 					writer.append("--" + boundary).append(CRLF);
-					writer.append("Content-Disposition: form-data; name=\"binaryFile\"; filename=\"" + upload.getName() + "\"").append(CRLF);
+					writer.append("Content-Disposition: form-data; name=\"binaryFile\"; filename=\"" + quotedFileName + "\"").append(CRLF);
 					writer.append("Content-Type: " + contentType).append(CRLF);
 					writer.append("Content-Transfer-Encoding: binary").append(CRLF);
 					writer.append(CRLF).flush();

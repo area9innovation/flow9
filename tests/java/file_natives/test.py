@@ -1,5 +1,9 @@
-"""Run from any directory with Python 3 and JDK 21+: python3 tests/java/file_natives/test.py"""
+"""Run from any directory with Python 3 and JDK 21+: python3 tests/java/file_natives/test.py
+Node 22+ additionally checks the uploaded files with Fetch.
+"""
 from contextlib import contextmanager
+from email import policy
+from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import os
@@ -10,12 +14,28 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
+from uuid import UUID
 import zipfile
 
 
 here = Path(__file__).resolve().parent
 root = here.parents[2]
 main = 'tests.java.file_natives.files.files'
+node = shutil.which('node')
+fetch_probe = 'typeof Request === "function" && parseInt(process.versions.node) >= 22'
+if not node or subprocess.run([node, '-p', fetch_probe], capture_output=True).stdout.strip() != b'true':
+    node = None
+    print('Skipped Fetch upload checks (need Node 22+ with Fetch)')
+binary = b'\x00\x80\xff\r\n'
+# The Windows Java launcher may convert command-line arguments through the system code page.
+upload_name = 'café 50% draft.bin' if os.name == 'posix' else 'cafe 50% draft.bin'
+uploads = {'/upload': ('note.txt', b'hello'), '/upload-file': (upload_name, binary)}
+if os.name == 'posix':
+    uploads.update({
+        '/upload-quote': ('report "draft".bin', binary),
+        '/upload-backslash': (r'set\notes.bin', binary),
+        '/upload-combined': (r'café 50% "draft"\notes.bin', binary),
+    })
 archive = io.BytesIO()
 with zipfile.ZipFile(archive, 'w') as z:
     z.writestr('notes/one.txt', 'one')
@@ -25,9 +45,27 @@ with zipfile.ZipFile(archive, 'w') as z:
 class Fixtures(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers['Content-Length']))
-        if self.path != '/upload' or b'filename="note.txt"' not in body or b'\r\n\r\nhello\r\n' not in body:
-            self.send_error(400)
-            return
+        content_type = self.headers['Content-Type'].encode('ascii')
+        message = BytesParser(policy=policy.default).parsebytes(b'Content-Type: ' + content_type + b'\r\n\r\n' + body)
+        assert message.get_content_type() == 'multipart/form-data' and not message.defects
+        boundary = UUID(message.get_boundary())
+        assert boundary.version == 4 and boundary not in self.server.upload_boundaries
+        self.server.upload_boundaries.add(boundary)
+        field, attachment = message.iter_parts()
+        assert field.get_param('name', header='content-disposition') == 'notes+%5B1%5D'
+        assert field.get_payload(decode=True) == b'a%2Bb+%26+c'
+        assert attachment.get_param('name', header='content-disposition') == 'binaryFile'
+        name, content = uploads[self.path]
+        assert attachment.get_payload(decode=True) == content
+        # Check the wire header directly: email treats literal backslashes as MIME escapes.
+        wire_name = name.replace('"', '%22')
+        disposition = f'Content-Disposition: form-data; name="binaryFile"; filename="{wire_name}"'
+        assert disposition.encode('utf-8') in body.split(b'\r\n'), name
+        if '\\' not in name:
+            assert attachment.get_filename() == wire_name
+        if node:
+            subprocess.run([node, here / 'upload.mjs', self.headers['Content-Type'], name, content.hex()],
+                           input=body, check=True, timeout=10)
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b'ok')
@@ -56,6 +94,7 @@ class Fixtures(BaseHTTPRequestHandler):
 def serve(delivery=None):
     with ThreadingHTTPServer(('127.0.0.1', 0), Fixtures) as server:
         server.delivery = delivery
+        server.upload_boundaries = set()
         Thread(target=server.serve_forever, daemon=True).start()
         try:
             yield f'http://127.0.0.1:{server.server_port}'
@@ -96,7 +135,15 @@ with TemporaryDirectory() as tmp, serve() as mirror, serve(mirror + '/data') as 
         flow('zip-limit', work / 'output', properties=[limit], archive=slot)
     flow('zip-retry', work / 'retry', archive=slot)
     flow('invalid', '')
-    flow('upload', '', '/upload')
+    for path, (name, content) in uploads.items():
+        if path == '/upload':  # Flow creates the temporary file itself.
+            flow('upload', '', path)
+        else:
+            source = work / name
+            source.write_bytes(content)
+            flow('upload', source, path)
+    if node:
+        print('Fetch upload checks passed')
 
     export = exports / 'shared.txt'
     flow('download', 'relative.txt', '/redirect', ['download.maxBytes=5'])
