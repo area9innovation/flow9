@@ -25,11 +25,15 @@ class HttpSupport {
 
 	#if js
 	private static function hasHeader(headers : Array<Array<String>>, lowerName : String) : Bool {
-		return Lambda.exists(headers, function(h) return h[0].toLowerCase() == lowerName);
+		for (h in headers) {
+			var name = h[0];
+			if (name.length == lowerName.length && name.toLowerCase() == lowerName) return true;
+		}
+		return false;
 	}
 
-	private static function encodeParameters(params : Array<Array<String>>) : String {
-		return [for (p in params) StringTools.urlEncode(p[0]) + "=" + StringTools.urlEncode(p[1])].join("&");
+	private static inline function encodeParameters(params : Array<Array<String>>) : String {
+		return HttpParameters.encode(params);
 	}
 
 	public static function appendQuery(url : String, query : String) : String {
@@ -127,10 +131,30 @@ class HttpSupport {
 		}
 	}
 
+	// The legacy parser leaves these path/query characters untouched. Keep
+	// the original path (including dot segments), not URL.pathname's normalization.
+	private static var plainHttpUrl = new js.lib.RegExp("^(https?:)//([a-z0-9.-]{1,255})(/[a-zA-Z0-9_./?&=+~:%-]*)(?:#.*)?$");
+
 	private static function parseUrlToNodeOptions(url : String, ?request : Dynamic = null) : HttpsRequestOptions {
+		var plain = plainHttpUrl.exec(url);
+		var urlClass : Dynamic = js.node.url.URL;
+		if (plain != null && urlClass != null && urlClass.parse != null) {
+			var parsed : js.node.url.URL = urlClass.parse(url);
+			if (parsed != null && parsed.hostname == plain[2]) {
+				var port = plain[1] == "https:" ? 443 : 80;
+				return {
+					protocol: plain[1],
+					host: plain[2] + ":" + port,
+					hostname: plain[2],
+					port: port,
+					path: plain[3],
+					auth: null
+				};
+			}
+		}
 		var options = Url.parse(url);
 
-		var port 	 = Std.parseInt(options.port);
+		var port 	 = options.port == null ? null : Std.parseInt(options.port);
 		var protocol = options.protocol;
 		var hostname = options.hostname;
 		if (port == null) {
@@ -371,7 +395,7 @@ class HttpSupport {
 			responseEncoding = defaultResponseEncoding;
 		}
 
-		if ((method == 'DELETE' || method == 'PATCH' || method == "PUT") && !Lambda.exists(headers, function(h) return h[0].toLowerCase() == "if-match")) {
+		if ((method == 'DELETE' || method == 'PATCH' || method == "PUT") && !hasHeader(headers, "if-match")) {
 			headers = headers.concat([["If-Match", "*"]]);
 		}
 
@@ -558,14 +582,11 @@ class HttpSupport {
 		}
 		#end
 
-		// setting parameters
+		#if !js
 		for (param in params) {
-			#if (js && haxe_ver >= "4.0.0")
-			http.addParameter(param[0], param[1]);
-			#else
 			http.setParameter(param[0], param[1]);
-			#end
 		}
+		#end
 
 		// and headers
 		for (header in headers) {
@@ -574,7 +595,8 @@ class HttpSupport {
 
 		#if (js && !nwjs)
 		http.async = async;
-		http.requestExt(method == "POST", responseEncoding);
+		// Pass the ordered pairs directly rather than allocating a second Haxe parameter list.
+		http.requestExt(method == "POST", responseEncoding, params);
 		#else
 		http.request(method == "POST");
 		#end

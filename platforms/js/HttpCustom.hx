@@ -107,7 +107,7 @@ class HttpCustom extends haxe.Http {
 		return this.requestExt(post, 'auto');
 	}
 
-	public function requestExt(post : Bool, responseEncoding : String) {
+	public function requestExt(post : Bool, responseEncoding : String, ?fields : Array<Array<String>>) {
 		var me = this;
 		#if (haxe_ver >= "4.0.0")
 			me.responseAsString = null;
@@ -216,6 +216,7 @@ class HttpCustom extends haxe.Http {
 		var uri = postData;
 		if( uri != null && method == 'GET' )
 			method = 'POST';
+		if (uri == null && fields != null && fields.length != 0) uri = HttpParameters.encode(fields);
 		if (uri == null) for( p in params ) {
 			if( uri == null )
 				uri = "";
@@ -258,7 +259,7 @@ class HttpCustom extends haxe.Http {
 		// Handled by HttpSupport.hx
 
 		#if (haxe_ver >= "4.0.0")
-			if( !Lambda.exists(headers, function(h) return h.name.toLowerCase() == "content-type") && method != 'GET')
+			if( method != 'GET' && !Lambda.exists(headers, function(h) return h.name.length == "content-type".length && h.name.toLowerCase() == "content-type"))
 				r.setRequestHeader("Content-Type","application/x-www-form-urlencoded");
 
 			for( h in headers ) {
