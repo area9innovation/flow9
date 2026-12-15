@@ -369,14 +369,14 @@ class NotificationsSupport {
             if (token != "") {
                 HttpSupport.httpRequest("php/firebase/messaging.php", 
                     true,
-                    [[]],
+                    [],
                     [
                         ["doSubscribe", doSubscribe ? "true" : "false"],
                         ["topic", topic],
                         ["token", token]
                     ],
                     function(data) {},
-                    function(err) {},
+                    function(err) { trace("Firebase topic " + (doSubscribe ? "subscribe" : "unsubscribe") + " request failed"); },
                     function(status) {}
                 );
             }
