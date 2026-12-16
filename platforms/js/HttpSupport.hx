@@ -91,51 +91,67 @@ class HttpSupport {
 	}
 
 	#if !nwjs
-	// Browsers can keep canceled timer tasks until the next collection. One
-	// wakeup suffices for concurrent requests; each still has its own deadline.
+	// Arm only requests still pending when send returns, but include setup
+	// time in their deadlines. A single in-flight request needs no map entry.
 	private static var deadlines = new js.lib.Map<Void -> Void, Float>();
+	private static var single : Void -> Void;
 	private static var alarm : Null<Int>;
-	private static var clearing = false;
+	private static var alarmAt : Float;
 
-	private static function watchRequest(expire : Void -> Void) : Void {
-		deadlines.set(expire, Browser.window.performance.now() + TimeoutInterval);
-		if (alarm == null) alarm = Browser.window.setTimeout(checkDeadlines, TimeoutInterval);
+	private static function arm(deadline : Float) : Void {
+		alarmAt = deadline;
+		alarm = Browser.window.setTimeout(checkDeadlines, Math.ceil(Math.max(0, deadline - Browser.window.performance.now())));
+	}
+
+	private static function shareAlarm() : Void {
+		if (single != null) {
+			deadlines.set(single, alarmAt);
+			single = null;
+		}
+	}
+
+	private static function watchRequest(expire : Void -> Void, deadline : Float) : Void {
+		if (alarm == null) {
+			single = expire;
+			arm(deadline);
+		} else {
+			shareAlarm();
+			deadlines.set(expire, deadline);
+			// A nested send may have returned before its caller.
+			if (deadline < alarmAt) {
+				Browser.window.clearTimeout(alarm);
+				arm(deadline);
+			}
+		}
 	}
 
 	private static function checkDeadlines() : Void {
+		shareAlarm();
+		alarm = null;
 		var now = Browser.window.performance.now();
 		var next = Math.POSITIVE_INFINITY;
 		var due = [];
 		deadlines.forEach(function(deadline, expire, _) {
-			if (deadline <= now) due.push(expire);
+			if (deadline <= now) {
+				deadlines.delete(expire);
+				due.push(expire);
+			}
 			else if (deadline < next) next = deadline;
 		});
-		alarm = next == Math.POSITIVE_INFINITY ? null : Browser.window.setTimeout(checkDeadlines, Math.ceil(next - now));
+		if (next != Math.POSITIVE_INFINITY) arm(next);
 		for (expire in due) {
-			// A previous callback can finish another request or throw.
-			if (deadlines.delete(expire)) try expire() catch (e : Dynamic) {
+			// Each callback checks handled: an earlier one can finish a sibling.
+			try expire() catch (e : Dynamic) {
 				Browser.window.setTimeout(function() throw e, 0);
 			}
 		}
 	}
 
-	private static function clearIdleAlarm() : Void {
-		clearing = false;
-		if (deadlines.size == 0 && alarm != null) {
-			Browser.window.clearTimeout(alarm);
-			alarm = null;
-		}
-	}
-
 	private static function unwatchRequest(expire : Void -> Void) : Void {
-		deadlines.delete(expire);
-		// Release request references immediately. A follow-up request in the
-		// same turn can reuse the earlier alarm, which rechecks the deadline.
-		if (deadlines.size == 0 && !clearing) {
-			clearing = true;
-			if (untyped Browser.window.queueMicrotask != null) untyped Browser.window.queueMicrotask(clearIdleAlarm);
-			else clearIdleAlarm();
-		}
+		if (single == expire) single = null;
+		else if (!deadlines.delete(expire) || deadlines.size != 0) return;
+		Browser.window.clearTimeout(alarm);
+		alarm = null;
 	}
 	#end
 
@@ -181,10 +197,11 @@ class HttpSupport {
 	private static var plainHttpUrl = new js.lib.RegExp("^(https?:)//([a-z0-9.-]{1,255})(?::([0-9]{1,5}))?(/[a-zA-Z0-9_./?&=+~:%-]*)(?:#.*)?$");
 
 	private static function parseUrlToNodeOptions(url : String, ?request : Dynamic = null) : HttpsRequestOptions {
-		var urlClass : Dynamic = js.node.url.URL;
-		var plain = urlClass != null && urlClass.parse != null ? plainHttpUrl.exec(url) : null;
+		var plain = plainHttpUrl.exec(url);
 		if (plain != null) {
-			var parsed : js.node.url.URL = urlClass.parse(url);
+			// The constructor also works on Node releases without URL.parse.
+			// Invalid hosts and ports still go through the legacy parser below.
+			var parsed = try new js.node.url.URL(url) catch (_ : Dynamic) null;
 			if (parsed != null && parsed.hostname == plain[2]) {
 				// The native parser validates the port and elides explicit defaults.
 				var port = plain[3] != null ? Std.parseInt(plain[3]) : (plain[1] == "https:" ? 443 : 80);
@@ -321,7 +338,8 @@ class HttpSupport {
 		#if nwjs
 		var timeoutInspector = haxe.Timer.delay(checkTimeout, TimeoutInterval);
 		#else
-		watchRequest(checkTimeout);
+		var deadline = Browser.window.performance.now() + TimeoutInterval;
+		var watching = false;
 		#end
 #else
 		var http = new haxe.Http(url);
@@ -340,7 +358,7 @@ class HttpSupport {
 			#if nwjs
 			timeoutInspector.stop();
 			#elseif js
-			unwatchRequest(checkTimeout);
+			if (watching) unwatchRequest(checkTimeout);
 			#end
 			try fn(value) catch (e : Dynamic) callbackError(name, e);
 		}
@@ -411,6 +429,12 @@ class HttpSupport {
 		nodeRequest.end();
 		#else
 		http.request(post);
+		#if js
+		if (!handled) {
+			watching = true;
+			watchRequest(checkTimeout, deadline);
+		}
+		#end
 		#end
 		#end
 	}
@@ -534,13 +558,14 @@ class HttpSupport {
 		}
 		#end
 		#if (js && !nwjs)
-		watchRequest(checkTimeout);
+		var deadline = Browser.window.performance.now() + TimeoutInterval;
+		var watching = false;
 		http.onResponse = function (status: Int, data: String, headers: Array<Array<String>>) {
 			if (!handled) {
 				handled = true;
 
 				try {
-					unwatchRequest(checkTimeout);
+					if (watching) unwatchRequest(checkTimeout);
 					onResponseFn(status, data, headers);
 				} catch (e : Dynamic) {
 					Native.println("FATAL ERROR: http.onResponse reported: " + e);
@@ -624,6 +649,10 @@ class HttpSupport {
 		http.async = async;
 		// Pass the ordered pairs directly rather than allocating a second Haxe parameter list.
 		http.requestExt(method == "POST", responseEncoding, params);
+		if (!handled) {
+			watching = true;
+			watchRequest(checkTimeout, deadline);
+		}
 		#else
 		http.request(method == "POST");
 		#end

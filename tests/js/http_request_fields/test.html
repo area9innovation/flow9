@@ -18,7 +18,7 @@ class RecordingXHR {
   getAllResponseHeaders() { return ''; }
 }
 const RealXHR = window.XMLHttpRequest;
-async function checkTimeouts() {
+function checkTimeouts() {
   const set = window.setTimeout, clear = window.clearTimeout;
   let now = 0, nextId = 0;
   const alarms = new Map(), requests = [], results = [];
@@ -48,8 +48,19 @@ async function checkTimeouts() {
     wake();
     if (results.join() !== '200,408,408' || !requests[1].aborted) throw Error('second deadline');
     start(); requests[3].complete();
-    await Promise.resolve();
     if (results.join() !== '200,408,408,200' || alarms.size || fieldFixture.fieldFixtureRunning()) throw Error('timeout cleanup');
+    // Include time spent in send(), even if the watchdog is armed on return.
+    window.XMLHttpRequest = class extends RecordingXHR {
+      send() { now += 250; }
+      abort() {}
+    };
+    const started = now;
+    start(); wake();
+    if (now !== started + 1200000 || results[4] !== 408 || alarms.size) throw Error('setup time');
+    window.XMLHttpRequest = RecordingXHR;
+    const before = nextId;
+    start(); fieldFixture.sendSimpleFixture('/form', true);
+    if (nextId !== before || results[5] !== 200 || fieldFixture.fieldFixtureRunning()) throw Error('synchronous completion');
   } finally {
     delete performance.now;
     window.setTimeout = set; window.clearTimeout = clear; window.XMLHttpRequest = RealXHR;
