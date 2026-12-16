@@ -132,6 +132,18 @@ test('struct footer field counts use the portable short and tagged int encodings
 	assert.deepStrictEqual(wordsOf(runtime.footerForArity(32768)), entry.concat([0xFFF5, 32768, 0], stringWords('Wide')));
 });
 
+test('short and long definitions share first-use order and reuse wire index zero', function() {
+	const name = 'L'.repeat(65536);
+	HaxeRuntime.initStruct(70000, name, [], []);
+	const wide = { _id: 70000 }, empty = { _id: EMPTY_ID };
+	const values = [empty, wide, empty, box(wide)];
+	const words = encode(values);
+	assert.deepStrictEqual(bodyOf(words), [0xFFF8, 4, 0xFFF4, 0, 0xFFF4, 1, 0xFFF4, 0, 0xFFF4, 2, 0xFFF4, 1]);
+	assert.deepStrictEqual(footerOf(words), [0xFFF8, 3].concat(structDef(0, 'Empty'),
+		[0xFFF8, 2, 0, 0xFFFB, 0, 1], wordsOf(name), structDef(1, 'Box')));
+	assert.deepStrictEqual(deserialise(words), values);
+});
+
 test('last struct index can be reused; only a new definition exhausts the table', function() {
 	const write = runtime.writerAtLastIndex();
 	const empty = { _id: EMPTY_ID };

@@ -7,9 +7,15 @@ import HaxeRuntime;
 class BinflowBufferExports {
 	// Exercise the wire boundaries without generating tens of thousands of JS struct constructors.
 	static function footerForArity(arity : Int) : String {
-		Native.structDefs = [[arity, "Wide"]];
+		var fields = new Array<String>();
+		fields.resize(arity);
+		HaxeRuntime._structargs_.set(-1, fields);
+		HaxeRuntime._structnames_.set(-1, "Wide");
+		Native.structDefs = [-1];
 		var buf = new StringBuf();
 		Native.writeStructDefs(buf);
+		HaxeRuntime._structargs_.remove(-1);
+		HaxeRuntime._structnames_.remove(-1);
 		return buf.toString();
 	}
 

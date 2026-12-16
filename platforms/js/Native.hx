@@ -3216,14 +3216,25 @@ Native.memoryLeakReset();
 	}
 
 	static var structIdxs : Map<Int,Int>; // struct id -> idx in the struct def table in the footer
-	static var structDefs : Array< Array<Dynamic> >; // [ [fields count, structname] ]
+	static var structDefs : Array<Int>; // runtime struct ids in first-use (wire index) order
 
 	private static function writeStructDefs(buf : StringBuf) : Void {
 		writeArrayLength(structDefs.length, buf);
-		for (struct_def in structDefs) {
+		for (id in structDefs) {
+			var arity = HaxeRuntime._structargs_.get(id).length;
+			var name = HaxeRuntime._structnames_.get(id);
+			#if js
+			// Append the common [arity, name] prefix in one go. Both lengths must fit
+			// their short encodings before fromCharCode narrows them to single words.
+			if (arity < 0x8000 && name.length <= 0xFFFF) {
+				buf.addSub(js.Syntax.code("String.fromCharCode(0xFFF8, 2, {0}, 0xFFFA, {1})", arity, name.length), 0);
+				buf.addSub(name, 0);
+				continue;
+			}
+			#end
 			buf.addChar(0xFFF8); buf.addChar(0x0002);
-			writeInt(struct_def[0], buf);
-			writeBinaryString(struct_def[1], buf);
+			writeInt(arity, buf);
+			writeBinaryString(name, buf);
 		}
 	}
 
@@ -3288,18 +3299,20 @@ Native.memoryLeakReset();
 				var field_types = HaxeRuntime._structargtypes_.get(struct_id);
 				var fields_count = struct_fields.length;
 
-				var struct_idx = 0;
-				if ( structIdxs.exists(struct_id) ) {
-					struct_idx = structIdxs.get(struct_id);
-				} else {
+				var struct_idx = structIdxs.get(struct_id);
+				if (struct_idx == null) {
 					struct_idx = structDefs.length;
 					if (struct_idx > 0xFFFF) throw "Too many distinct structs to serialize";
 					structIdxs.set(struct_id, struct_idx);
-					structDefs.push([fields_count, HaxeRuntime._structnames_.get(struct_id)]);
+					structDefs.push(struct_id);
 				}
 
+				#if js
+				buf.addSub(js.Syntax.code("String.fromCharCode(0xFFF4, {0})", struct_idx), 0);
+				#else
 				buf.addChar(0xFFF4);
 				buf.addChar(struct_idx);
+				#end
 
 				for (i in 0...fields_count) {
 					var field : Dynamic = Reflect.field(value, struct_fields[i]);
@@ -3321,7 +3334,7 @@ Native.memoryLeakReset();
 		var buf : StringBuf = new StringBuf();
 		// Init struct def table
 		structIdxs = new Map<Int,Int>();
-		structDefs = new Array< Array<Dynamic> >();
+		structDefs = [];
 
 		writeBinaryValue(value, buf);
 		var str = buf.toString();
