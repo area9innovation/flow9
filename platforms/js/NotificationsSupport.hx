@@ -112,6 +112,20 @@ class NotificationsSupport {
     private static function executeNotificationCallbacks(notificationId : Int, notificationCallbackArgs : String) : Void {
         for (cb in FlowLocalNotificationCallbacks.slice(0, FlowLocalNotificationCallbacks.length)) cb(notificationId, notificationCallbackArgs);
     }
+
+    private static function waitForNotification(id : String, deadline : Float, show : Void -> Void) : Void {
+        // Browser timers accept a signed 32-bit delay in milliseconds.
+        var delay = Math.ceil(Math.max(0, Math.min(deadline - NativeTime.timestamp(), 0x7fffffff)));
+        var timer = Timer.delay(function() {
+            if (NativeTime.timestamp() < deadline) {
+                waitForNotification(id, deadline, show);
+            } else {
+                timersForScheduledNotifications.remove(id);
+                show();
+            }
+        }, delay);
+        timersForScheduledNotifications.set(id, timer);
+    }
     #end
 
     public static function addOnClickListenerLocalNotification(cb : Int -> String -> Void) : Void -> Void {
@@ -133,33 +147,26 @@ class NotificationsSupport {
         if (untyped __js__("typeof Notification === 'undefined'")) return;
 
         NotificationsSupport.cancelLocalNotification(notificationId);
-        var timer = haxe.Timer.delay(
-            function() {
-                var strNotificationId : String = Std.string(notificationId);
-                var notification : Notification = new Notification(
-                    notificationTitle,
-                    {
-                        body : notificationText,
-                        tag : strNotificationId,
-                        icon : notificationIconUrl != "" ? notificationIconUrl : null
-                    }
-                );
-                notification.onclick = function() {
-                    executeNotificationCallbacks(notificationId, notificationCallbackArgs);
-                };
-                notification.onclose = function() {
+        var strNotificationId = Std.string(notificationId);
+        waitForNotification(strNotificationId, time, function() {
+            var notification : Notification = new Notification(
+                notificationTitle,
+                {
+                    body : notificationText,
+                    tag : strNotificationId,
+                    icon : notificationIconUrl != "" ? notificationIconUrl : null
+                }
+            );
+            notification.onclick = function() {
+                executeNotificationCallbacks(notificationId, notificationCallbackArgs);
+            };
+            notification.onclose = function() {
+                if (createdNotifications.get(strNotificationId) == notification) {
                     createdNotifications.remove(strNotificationId);
-                };
-                notification.onshow = function() {
-                    if (timersForScheduledNotifications.exists(strNotificationId)) {
-                        timersForScheduledNotifications.remove(strNotificationId);
-                    }
-                };
-                createdNotifications.set(strNotificationId, notification);
-            },
-            Std.int(time - NativeTime.timestamp())
-        );
-        timersForScheduledNotifications.set(Std.string(notificationId), timer);
+                }
+            };
+            createdNotifications.set(strNotificationId, notification);
+        });
         #end
     }
 
