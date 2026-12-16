@@ -32,38 +32,40 @@ class HttpParameters {
 		return chunk;
 	}
 
-	static function write(buf : js.node.Buffer, pos : Int, s : String) : Int {
-		var hex = "0123456789ABCDEF";
-		for (i in 0...s.length) {
-			var c = StringTools.fastCodeAt(s, i);
-			if (c < 128 && unreserved[c] != 0) {
-				buf[pos++] = c;
-				continue;
-			}
-			if (c >= 0xD800 && c <= 0xDFFF) {
-				// Let encodeURIComponent handle pairs and reject malformed UTF-16.
-				return pos + buf.write(StringTools.urlEncode(s.substring(i)), pos);
-			}
-			// Emit the leading UTF-8 byte, then one byte per remaining six bits.
-			var shift = c < 128 ? 0 : (c < 0x800 ? 6 : 12);
-			var b = shift == 0 ? c : (shift == 6 ? 0xC0 : 0xE0) | (c >> shift);
-			while (true) {
-				buf[pos++] = '%'.code;
-				buf[pos++] = StringTools.fastCodeAt(hex, b >> 4);
-				buf[pos++] = StringTools.fastCodeAt(hex, b & 15);
-				if (shift == 0) break;
-				shift -= 6;
-				b = 0x80 | ((c >> shift) & 63);
-			}
-		}
-		return pos;
-	}
-
 	static function encodeBuffered(params : Array<Array<String>>) : String {
 		var result = "";
 		var buf = scratch == null ? js.node.Buffer.alloc(capacity) : scratch;
 		scratch = null;
 		var pos = 0;
+		var hex = "0123456789ABCDEF";
+		// Keep the writer local so it shares the buffer and cursor without
+		// emitting a separate hot function alongside the inlined copies.
+		inline function write(s : String) : Void {
+			for (i in 0...s.length) {
+				var c = StringTools.fastCodeAt(s, i);
+				if (c < 128 && unreserved[c] != 0) {
+					buf[pos++] = c;
+					continue;
+				}
+				if (c >= 0xD800 && c <= 0xDFFF) {
+					// Let encodeURIComponent handle pairs and reject malformed UTF-16.
+					pos += buf.write(StringTools.urlEncode(s.substring(i)), pos);
+					break;
+				}
+				// Emit the leading UTF-8 byte, then one byte per remaining six bits.
+				var shift = c < 128 ? 0 : (c < 0x800 ? 6 : 12);
+				var b = shift == 0 ? c : (shift == 6 ? 0xC0 : 0xE0) | (c >> shift);
+				while (true) {
+					buf[pos++] = '%'.code;
+					buf[pos++] = StringTools.fastCodeAt(hex, b >> 4);
+					buf[pos++] = StringTools.fastCodeAt(hex, b & 15);
+					if (shift == 0) break;
+					shift -= 6;
+					b = 0x80 | ((c >> shift) & 63);
+				}
+			}
+		}
+
 		for (i in 0...params.length) {
 			var p = params[i];
 			var name = p[0];
@@ -79,9 +81,9 @@ class HttpParameters {
 				continue;
 			}
 			if (i != 0) buf[pos++] = '&'.code;
-			pos = write(buf, pos, name);
+			write(name);
 			buf[pos++] = '='.code;
-			pos = write(buf, pos, value);
+			write(value);
 		}
 		if (pos != 0) result += flush(buf, pos);
 		scratch = buf;
