@@ -3208,8 +3208,13 @@ Native.memoryLeakReset();
 
 	public static inline function writeInt(value : Int, buf : StringBuf) : Void {
 		if (value & 0xFFFF8000 != 0) {
+			#if js
+			// Both words are unsigned, even for a negative int field.
+			buf.addSub(js.Syntax.code("String.fromCharCode(0xFFF5, {0}, {1})", value & 0xFFFF, value >>> 16), 0);
+			#else
 			buf.addChar(0xFFF5);
 			writeBinaryInt32(value, buf);
+			#end
 		} else {
 			buf.addChar(value);
 		}

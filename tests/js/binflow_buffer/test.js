@@ -218,6 +218,15 @@ test('a negative int', function() {
 	assert.strictEqual(deserialise(assemble([0xFFF5, 0xFFF9, 0xFFFF], [0xFFF7])), -7);
 });
 
+test('tagged struct fields preserve both words of a signed int', function() {
+	for (const id of [-2147483648, -7, 32768, 2147483647]) {
+		const value = leaf(id, 'alpha', 1.5, false);
+		const words = encode(value);
+		assert.deepStrictEqual(bodyOf(words).slice(2, 5), [0xFFF5, id & 0xFFFF, id >>> 16]);
+		assert.deepStrictEqual(deserialise(words), value);
+	}
+});
+
 test('round trip of a big endian buffer', function() {
 	assert.deepStrictEqual(deserialise(encode(sampleNode), false), sampleNode);
 });
