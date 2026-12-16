@@ -2,27 +2,18 @@
 class HttpParameters {
 	static var needsEncoding = new js.lib.RegExp("[^A-Za-z0-9_.!~*'()-]");
 
-	static inline function component(s : String) : String {
-		#if !(flow_nodejs || nwjs)
-		// Keep a long unescaped prefix intact. The first non-ASCII unit, including
-		// the start of any surrogate pair, always goes through encodeURIComponent.
-		if (s.length > 256) {
-			var at : Int = untyped s.search(needsEncoding);
-			if (at < 0) return s;
-			if (at == 0) return StringTools.urlEncode(s);
-			return s.substring(0, at) + StringTools.urlEncode(s.substring(at));
-		}
-		#end
-		return needsEncoding.test(s) ? StringTools.urlEncode(s) : s;
+	static function component(s : String) : String {
+		if (s.length <= 256) return needsEncoding.test(s) ? StringTools.urlEncode(s) : s;
+		// A long unescaped prefix may be copied as-is. The first non-ASCII
+		// code unit (including any surrogate) always goes to encodeURIComponent.
+		var at : Int = untyped s.search(needsEncoding);
+		return at < 0 ? s : s.substring(0, at) + StringTools.urlEncode(s.substring(at));
 	}
 
 	#if (flow_nodejs || nwjs)
-	// A synchronous writer borrows one bounded buffer. Only the resulting string
-	// reaches the transport. Re-entry or an exception can't reuse a partial form.
-	static inline var capacity = 4096;
-	// Native URI encoding has a lower startup cost. Only compile the byte loops
-	// for sustained workloads, where the avoided allocations amortize their JIT cost.
-	static var coldFields = 32768;
+	// Borrow a bounded buffer only during synchronous encoding. A nested call
+	// cannot see partial bytes, and only a cleared buffer is returned.
+	static inline var capacity = 2048;
 	static var scratch : js.node.Buffer;
 	static var unreserved = {
 		var table = new js.html.Uint8Array(128);
@@ -30,40 +21,40 @@ class HttpParameters {
 		table;
 	};
 
-	static inline function escapeByte(buf : js.node.Buffer, pos : Int, b : Int) : Int {
-		var hex = "0123456789ABCDEF";
-		buf[pos++] = '%'.code;
-		buf[pos++] = StringTools.fastCodeAt(hex, b >> 4);
-		buf[pos++] = StringTools.fastCodeAt(hex, b & 15);
-		return pos;
-	}
+	// Native URI encoding has a lower startup cost. Amortize compilation of the
+	// byte loop over sustained traffic only.
+	static var coldFields = 32768;
 
-	static function writeEscaped(buf : js.node.Buffer, pos : Int, s : String, start : Int) : Int {
-		for (i in start...s.length) {
-			var c = StringTools.fastCodeAt(s, i);
-			if (c < 128) {
-				if (unreserved[c] != 0) buf[pos++] = c;
-				else pos = escapeByte(buf, pos, c);
-			} else if (c < 0x800) {
-				pos = escapeByte(buf, pos, 0xC0 | (c >> 6));
-				pos = escapeByte(buf, pos, 0x80 | (c & 63));
-			} else if (c >= 0xD800 && c <= 0xDFFF) {
-				// Let encodeURIComponent handle pairs and reject malformed UTF-16.
-				return pos + buf.write(StringTools.urlEncode(s.substring(i)), pos);
-			} else {
-				pos = escapeByte(buf, pos, 0xE0 | (c >> 12));
-				pos = escapeByte(buf, pos, 0x80 | ((c >> 6) & 63));
-				pos = escapeByte(buf, pos, 0x80 | (c & 63));
-			}
-		}
-		return pos;
+	static function flush(buf : js.node.Buffer, pos : Int) : String {
+		var chunk = buf.toString("latin1", 0, pos);
+		// Clear just the written bytes, without Buffer.fill's encoding dispatch.
+		js.Syntax.code("Uint8Array.prototype.fill.call({0}, 0, 0, {1})", buf, pos);
+		return chunk;
 	}
 
 	static function write(buf : js.node.Buffer, pos : Int, s : String) : Int {
+		var hex = "0123456789ABCDEF";
 		for (i in 0...s.length) {
 			var c = StringTools.fastCodeAt(s, i);
-			if (c >= 128 || unreserved[c] == 0) return writeEscaped(buf, pos, s, i);
-			buf[pos++] = c;
+			if (c < 128 && unreserved[c] != 0) {
+				buf[pos++] = c;
+				continue;
+			}
+			if (c >= 0xD800 && c <= 0xDFFF) {
+				// Let encodeURIComponent handle pairs and reject malformed UTF-16.
+				return pos + buf.write(StringTools.urlEncode(s.substring(i)), pos);
+			}
+			// Emit the leading UTF-8 byte, then one byte per remaining six bits.
+			var shift = c < 128 ? 0 : (c < 0x800 ? 6 : 12);
+			var b = shift == 0 ? c : (shift == 6 ? 0xC0 : 0xE0) | (c >> shift);
+			while (true) {
+				buf[pos++] = '%'.code;
+				buf[pos++] = StringTools.fastCodeAt(hex, b >> 4);
+				buf[pos++] = StringTools.fastCodeAt(hex, b & 15);
+				if (shift == 0) break;
+				shift -= 6;
+				b = 0x80 | ((c >> shift) & 63);
+			}
 		}
 		return pos;
 	}
@@ -78,11 +69,9 @@ class HttpParameters {
 			var name = p[0];
 			var value = p[1];
 			var length = name.length + value.length;
-			// For long fields the native string scan is cheaper than copying each byte.
-			// Reserve nine ASCII bytes per UTF-16 unit (three escaped bytes), plus '&' and '='.
+			// Reserve nine bytes per UTF-16 unit (three escaped bytes), plus '&' and '='.
 			if (pos != 0 && (length > 64 || pos + 9 * length + 2 > capacity)) {
-				result += buf.toString("latin1", 0, pos);
-				buf.fill(0, 0, pos);
+				result += flush(buf, pos);
 				pos = 0;
 			}
 			if (length > 64) {
@@ -94,16 +83,26 @@ class HttpParameters {
 			buf[pos++] = '='.code;
 			pos = write(buf, pos, value);
 		}
-		if (pos != 0) {
-			result += buf.toString("latin1", 0, pos);
-			buf.fill(0, 0, pos);
-		}
+		if (pos != 0) result += flush(buf, pos);
 		scratch = buf;
 		return result;
 	}
-	#else
-	static function encodeJoined(params : Array<Array<String>>) : String {
-		// Join once rather than building a tree of intermediate strings.
+	#end
+
+	public static function encode(params : Array<Array<String>>) : String {
+		if (params.length == 0) return "";
+		#if (flow_nodejs || nwjs)
+		if (params.length > 4) {
+			if (coldFields <= 0) return encodeBuffered(params);
+			coldFields -= params.length;
+		}
+		var result = "";
+		for (p in params) {
+			if (result != "") result += "&";
+			result += component(p[0]) + "=" + component(p[1]);
+		}
+		return result;
+		#else
 		var parts = new Array<String>();
 		parts.resize(params.length * 4 - 1);
 		var i = 0;
@@ -114,25 +113,6 @@ class HttpParameters {
 			parts[i++] = component(p[1]);
 		}
 		return parts.join("");
-	}
-	#end
-
-	public static function encode(params : Array<Array<String>>) : String {
-		if (params.length == 0) return "";
-		// Tiny forms don't recover the fixed cost of a buffer or join array.
-		if (params.length > 4) {
-			#if (flow_nodejs || nwjs)
-			if (coldFields <= 0) return encodeBuffered(params);
-			coldFields -= params.length;
-			#else
-			return encodeJoined(params);
-			#end
-		}
-		var result = "";
-		for (p in params) {
-			if (result != "") result += "&";
-			result += component(p[0]) + "=" + component(p[1]);
-		}
-		return result;
+		#end
 	}
 }

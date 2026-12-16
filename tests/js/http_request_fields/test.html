@@ -18,6 +18,43 @@ class RecordingXHR {
   getAllResponseHeaders() { return ''; }
 }
 const RealXHR = window.XMLHttpRequest;
+async function checkTimeouts() {
+  const set = window.setTimeout, clear = window.clearTimeout;
+  let now = 0, nextId = 0;
+  const alarms = new Map(), requests = [], results = [];
+  function wake() {
+    if (alarms.size !== 1) throw Error('expected a single pending alarm');
+    const [id, alarm] = alarms.entries().next().value;
+    alarms.delete(id);
+    now = alarm.at;
+    alarm.run();
+  }
+  try {
+    window.setTimeout = (run, delay) => { alarms.set(++nextId, {at: now + delay, run}); return nextId; };
+    window.clearTimeout = id => alarms.delete(id);
+    performance.now = () => now;
+    window.XMLHttpRequest = class extends RecordingXHR {
+      send() { requests.push(this); }
+      abort() { this.aborted = true; }
+      complete() { super.send(''); }
+    };
+    const start = () => fieldFixture.sendDeleteFixture(false, false, [], s => results.push(s));
+    start();
+    now += 100;
+    start(); start();
+    requests[2].complete();
+    wake();
+    if (results.join() !== '200,408' || !requests[0].aborted || requests[1].aborted) throw Error('first deadline');
+    wake();
+    if (results.join() !== '200,408,408' || !requests[1].aborted) throw Error('second deadline');
+    start(); requests[3].complete();
+    await Promise.resolve();
+    if (results.join() !== '200,408,408,200' || alarms.size || fieldFixture.fieldFixtureRunning()) throw Error('timeout cleanup');
+  } finally {
+    delete performance.now;
+    window.setTimeout = set; window.clearTimeout = clear; window.XMLHttpRequest = RealXHR;
+  }
+}
 window.XMLHttpRequest = RecordingXHR;
 try {
   function check(url, method, streaming, raw, update, expectedUrl, expectedBody, binary = false, payload = 'raw=one&two') {
@@ -57,6 +94,6 @@ try {
   const statuses = [];
   fieldFixture.binflowHeaderFixture(s => statuses.push(s));
   if (JSON.stringify(statuses) !== '[0]' || fieldFixture.fieldFixtureRunning() !== before) throw Error('binflow header failure');
-  result.textContent = 'PASS';
+  Promise.resolve().then(checkTimeouts).then(() => result.textContent = 'PASS', e => result.textContent = 'FAIL: '+e);
 } catch (e) { result.textContent = 'FAIL: '+e; }
 </script>

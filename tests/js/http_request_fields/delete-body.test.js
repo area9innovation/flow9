@@ -32,6 +32,8 @@ test('Node receives ordered GET and form fields and custom and streaming DELETE 
 			['fixture.invalid', '/form', '/form?'],
 			['fixture.invalid', '/a/../b?old=1', '/a/../b?old=1&'],
 			['fixture.invalid', '/a b?old=1#toc', '/a%20b?old=1&'],
+			['fixture.invalid:443', '/a?old=1#toc', '/a?old=1&'],
+			['fixture.invalid:65535', '/a/../b?old=1#toc', '/a/../b?old=1&'],
 			['fixture.invalid:8080', '/b#toc', '/b?'],
 			['fixture.invalid:8080', '/c%20d', '/c%20d?'],
 			['fixture.invalid.test', '/other', '/other?']
