@@ -1,0 +1,38 @@
+import fform/renderfform;
+
+// Run as a browser JS app. Record the sandbox when the browser receives src/srcdoc;
+// inspecting the final DOM would also pass if the sandbox were applied afterwards.
+main() {
+	hostCall("eval", ["(() => {
+		const writes = [];
+		const restore = [];
+		for (const key of ['src', 'srcdoc']) {
+			const proto = HTMLIFrameElement.prototype;
+			const descriptor = Object.getOwnPropertyDescriptor(proto, key);
+			restore.push(() => Object.defineProperty(proto, key, descriptor));
+			Object.defineProperty(proto, key, {...descriptor, set(value) {
+				writes.push(key + ':' + this.getAttribute('sandbox'));
+				descriptor.set.call(this, value);
+			}});
+		}
+		window.finishFrameSandboxTest = () => {
+			restore.forEach(fn => fn());
+			delete window.finishFrameSandboxTest;
+			return writes.join(',');
+		};
+	})()"]);
+	wh = make(WidthHeight(100.0, 40.0));
+	render(Group([
+		RealHTML2("<p>Form preview</p>", wh, [SandBoxJS([])]),
+		RealHTML2("about:blank?note", wh, [SandBoxJS([AllowScripts()]), SandBoxJS([AllowForms()])]),
+		RealHTML2("<p>Form page</p>", wh, [])
+	]));
+	frender(FGroup([
+		FRealHTML("<p>Preview</p>", wh, [SandBoxJS([])]),
+		FRealHTML("about:blank?note", wh, [SandBoxJS([AllowScripts()]), SandBoxJS([AllowForms()])]),
+		FRealHTML("<p>Page</p>", wh, [])
+	], false), wh);
+	writes : string = hostCall("finishFrameSandboxTest", []);
+	expected = "srcdoc:,src:allow-forms,srcdoc:null";
+	assert(writes == expected + "," + expected, "Unexpected sandbox at source assignment: " + writes);
+}
