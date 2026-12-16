@@ -140,31 +140,53 @@ testLayers() -> void {
 	);
 }
 
-// Check the Markdown and return the conversion time in ms.
-measureNestedLinks(depth : int, lines : int) -> double {
-	html = parseHtml(strRepeat("<a href=\"http://e.com/\">", depth) + strRepeat("<br>", lines) + strRepeat("</a>", depth)).first;
-	start = timestamp();
-	md = ruHtml2md(html);
-	time = timestamp() - start;
-	// Each link contributes its brackets and url around the lines of the one inside it
-	check("the Markdown of " + i2s(depth) + " nested links", i2s(strlen(md)), i2s(17 * depth));
-	println("  " + i2s(depth) + " nested links over " + i2s(lines) + " lines: " + d2s(roundTo(time, 0.1)) + " ms");
-	time;
+nestedLinks(depth : int, lines : int) -> [HtmlNode] {
+	parseHtml(strRepeat("<a href=\"http://e.com/\">", depth) + strRepeat("<br>", lines) + strRepeat("</a>", depth)).first;
 }
 
+// Converts the fixture 5 times and returns the shortest time in ms. A busy machine can
+// only add time to a run, so the shortest run is the closest to the cost of the code.
+// Each run also checks the Markdown.
+fastestNestedLinks(depth : int, lines : int) -> double {
+	html = nestedLinks(depth, lines);
+	fastest = fold(enumFromTo(1, 5), doubleMax, \acc, i -> {
+		start = timestamp();
+		md = ruHtml2md(html);
+		time = timestamp() - start;
+		// Each link contributes its brackets and url around the lines of the one inside it
+		check("the Markdown of " + i2s(depth) + " nested links over " + i2s(lines) + " lines", i2s(strlen(md)), i2s(17 * depth));
+		min(acc, time);
+	});
+	println("  " + i2s(depth) + " nested links over " + i2s(lines) + " lines: " + d2s(roundTo(fastest, 0.1)) + " ms (fastest of 5)");
+	fastest;
+}
+
+// The innermost link trims all the line breaks, and the outer links wrap a short result.
+// The conversion must not walk the lines again for each level of links: then the time grows
+// with depth times lines. Measured in ms over 50000 lines, fastest of 5:
+//
+//                 depth 20   depth 200   ratio
+//   flowcpp now       9          9         1.0
+//   flowcpp before   42        590-630    14
+//   java now         2-4        2         0.5-1.0
+//   java before      11        76-98       7-9
+//
+// "before" is lib/formats/html/html2md.flow before #1767. The limit is 3. The fixture stays at
+// 50000 lines: the code before the fix runs out of memory on flowcpp at depth 200 over 100000
+// lines, and a regression must fail on the limit, not by a crash. Java times in whole ms.
 testNestedLinks() -> void {
 	println("Nested links:");
-	measureNestedLinks(20, 20000); // warm-up
-	tShallow = measureNestedLinks(20, 100000);
-	tDeep = measureNestedLinks(400, 100000);
-	// The innermost link trims all the line breaks. Outer links wrap a short result,
-	// so this fixture measures the cost of repeatedly walking the body to escape it.
+	fastestNestedLinks(20, 20000); // warm-up
+	tShallow = fastestNestedLinks(20, 50000);
+	tDeep = fastestNestedLinks(200, 50000);
 	ratio = tDeep / max(tShallow, 1.0);
-	println("  time ratio for 20x the nesting depth: " + d2s(roundTo(ratio, 0.1)));
-	if (ratio > 4.0) {
+	println("  time ratio for 10x the nesting depth: " + d2s(roundTo(ratio, 0.1)));
+	if (ratio > 3.0) {
 		failures := ^failures + 1;
-		println("FAIL: nested-link conversion of the line-break fixture took " + d2s(roundTo(ratio, 0.1)) + "x the shallow time (limit: 4x)");
+		println("FAIL: nested-link conversion of the line-break fixture took " + d2s(roundTo(ratio, 0.1)) + "x the shallow time (limit: 3x)");
 	}
+	// Deep nesting must still give the right Markdown. This conversion is not timed.
+	check("the Markdown of 400 nested links", i2s(strlen(ruHtml2md(nestedLinks(400, 100000)))), i2s(17 * 400));
 }
 
 testArcs() -> void {
