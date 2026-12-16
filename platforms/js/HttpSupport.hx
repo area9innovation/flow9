@@ -61,7 +61,10 @@ class HttpSupport {
 	}
 
 	private static function doBinflowHttpRequest(url : String, onDataFn : String -> Void, onErrorFn : String -> Void, onProgressFn : Float -> Float -> Void, onStatusFn : Int -> Void, ?headers : Array<Array<String>>) : Void {
+		var finished = false;
 		function setupError(e : Dynamic) {
+			if (finished) throw e;
+			finished = true;
 			if (onStatusFn != null) onStatusFn(0);
 			onErrorFn(Std.string(e));
 		}
@@ -76,6 +79,8 @@ class HttpSupport {
 			return;
 		}
 		xhr.onload = function (oEvent) {
+			if (finished) return;
+			finished = true;
 			if (onStatusFn != null) onStatusFn(xhr.status);
 			if (xhr.status != 200)  { onErrorFn("HTTP error : " + xhr.status); return; }
 			var arr = new Uint8Array(xhr.response);
@@ -85,7 +90,11 @@ class HttpSupport {
 				onDataFn(untyped new JSBinflowBuffer(xhr.response, 0, 0, true));
 			}
 		};
-		xhr.addEventListener("error", function(e : Dynamic) { onErrorFn("IO error"); }, false);
+		xhr.addEventListener("error", function(e : Dynamic) {
+			if (finished) return;
+			finished = true;
+			onErrorFn("IO error");
+		}, false);
 		if (onProgressFn != null) xhr.addEventListener("progress", function(e : Dynamic) { if (e.lengthComputable) onProgressFn(e.loaded, e.total); }, false);
 		try xhr.send(null) catch (e : Dynamic) setupError(e);
 	}
@@ -243,6 +252,18 @@ class HttpSupport {
 	}
 	#end
 
+	#if !flow_nodejs
+	private static function callbackError(url : String, params : Array<Array<String>>, name : String, e : Dynamic) : Void {
+		Native.println("FATAL ERROR: http." + name + " reported: " + e);
+		printHttpRequestDetails(url, params);
+		Assert.printExnStack("Trace: :");
+		Native.callFlowCrashHandlers("[HTTP " + name + "]: " + e);
+		#if (js && !nwjs)
+		throw e;
+		#end
+	}
+	#end
+
 	public static function httpRequest(url : String, post : Bool, headers : Array<Array<String>>,
 		params : Array<Array<String>>, onDataFn : String -> Void, onErrorFn : String -> Void,
 		onStatusFn : Int -> Void, ?request : Dynamic = null) : Void {
@@ -346,12 +367,6 @@ class HttpSupport {
 		http.cnxTimeout = TimeoutInterval / 1000.0 // ms to seconds;
 #end
 
-		function callbackError(name : String, e : Dynamic) {
-			Native.println("FATAL ERROR: http." + name + " reported: " + e);
-			HttpSupport.printHttpRequestDetails(url, params);
-			Assert.printExnStack("Trace: :");
-			Native.callFlowCrashHandlers("[HTTP " + name + "]: " + e);
-		}
 		function finish(fn : String -> Void, value : String, name : String) {
 			if (handled) return;
 			handled = true;
@@ -360,14 +375,20 @@ class HttpSupport {
 			#elseif js
 			if (watching) unwatchRequest(checkTimeout);
 			#end
-			try fn(value) catch (e : Dynamic) callbackError(name, e);
+			try fn(value) catch (e : Dynamic) callbackError(url, params, name, e);
 		}
 		http.onData = function(res) finish(onDataFn, res, "onData");
 		http.onError = function(err) finish(onErrorFn, err, "onError");
 
 		http.onStatus = function(status: Int) {
 			if (!handled) {
-				try onStatusFn(status) catch (e : Dynamic) callbackError("onStatus", e);
+				try onStatusFn(status) catch (e : Dynamic) {
+					#if (js && !nwjs)
+					handled = true;
+					if (watching) unwatchRequest(checkTimeout);
+					#end
+					callbackError(url, params, "onStatus", e);
+				}
 
 				if (status < 200 || status >= 400) {
 					// There was probably an error with the request
@@ -427,14 +448,20 @@ class HttpSupport {
 		nodeRequest.on('error', function(e) http.onError(e.message));
 		if (post && query != "") nodeRequest.write(query);
 		nodeRequest.end();
-		#else
-		http.request(post);
-		#if js
+		#elseif js
+		try http.request(post) catch (e : Dynamic) {
+			// HttpJs handles open failures, but header setup and send can throw.
+			if (handled) throw e;
+			@:privateAccess http.req = null;
+			http.onError(Std.string(e));
+			return;
+		}
 		if (!handled) {
 			watching = true;
 			watchRequest(checkTimeout, deadline);
 		}
-		#end
+		#else
+		http.request(post);
 		#end
 		#end
 	}
@@ -564,15 +591,8 @@ class HttpSupport {
 			if (!handled) {
 				handled = true;
 
-				try {
-					if (watching) unwatchRequest(checkTimeout);
-					onResponseFn(status, data, headers);
-				} catch (e : Dynamic) {
-					Native.println("FATAL ERROR: http.onResponse reported: " + e);
-					HttpSupport.printHttpRequestDetails(url, params);
-					Assert.printExnStack("Trace: :");
-					Native.callFlowCrashHandlers("[HTTP onResponse]: " + e);
-				}
+				if (watching) unwatchRequest(checkTimeout);
+				try onResponseFn(status, data, headers) catch (e : Dynamic) callbackError(url, params, "onResponse", e);
 
 				if (status < 200 || status >= 400) {
 					// There was probably an error with the request
