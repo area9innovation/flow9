@@ -67,7 +67,8 @@ The `task_config.includes` line loads flow9's shared tasks. A file task is an ex
 script in a task folder; mise names the task after the file. You get:
 
 - `haxelib-setup`, which installs the Haxe libraries;
-- `haxelib-patch`, which mise runs for you, see [haxelib and neko](#haxelib-and-neko);
+- `haxelib-patch`, which mise runs for you. `mise tasks` does not list it, but
+  `mise run haxelib-patch` works. See [haxelib and neko](#haxelib-and-neko);
 - `source-map-setup`, which installs the npm module that `js-source-map=1` needs, see
   [JS source maps](#js-source-maps).
 
