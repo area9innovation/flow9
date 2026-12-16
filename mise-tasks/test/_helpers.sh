@@ -35,6 +35,15 @@ print_flowcpp() {
   fi
 }
 
+# list_test_names <list file>
+#
+# Prints the test names in a list file, one per line: `#` starts a comment, and
+# blank lines and spaces are dropped. run_test_list runs these names when it gets
+# none, and the hidden task test:list prints them for shell completion.
+list_test_names() {
+  sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' "$1"
+}
+
 # run_test_list <list file> [test name ...]
 #
 # Runs the function run_one <name> <work dir> for each name, and prints one line
@@ -53,7 +62,7 @@ run_test_list() {
       echo "Cannot read the test list $list" >&2
       return 1
     fi
-    mapfile -t names < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' "$list")
+    mapfile -t names < <(list_test_names "$list")
   fi
   if ((${#names[@]} == 0)); then
     echo "No tests to run: $list names none" >&2
