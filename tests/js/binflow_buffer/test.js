@@ -227,6 +227,23 @@ test('tagged struct fields preserve both words of a signed int', function() {
 	}
 });
 
+test('buffered array records preserve scalar words, strings and nested output order', function() {
+	const record = leaf(-7, 'x\u0000🌱', -1.25, true);
+	const standalone = encode(record);
+	const tail = '漢'.repeat(65536);
+	for (const n of [511, 512, 513]) {
+		const flags = Array(n).fill(false);
+		const value = [flags, record, [record, tail], record];
+		const body = [0xFFF8, 4, 0xFFF8, n].concat(Array(n).fill(0xFFFD), bodyOf(standalone),
+			[0xFFF8, 2], bodyOf(standalone), [0xFFFB, 0, 1], wordsOf(tail), bodyOf(standalone));
+		const words = encode(value);
+		assert.deepStrictEqual(words, assemble(body, footerOf(standalone)));
+		assert.deepStrictEqual(deserialise(words), value);
+	}
+	// A smaller write must not include words from the last block.
+	assert.deepStrictEqual(encode([true]), assemble([0xFFF8, 1, 0xFFFE], [0xFFF7]));
+});
+
 test('round trip of a big endian buffer', function() {
 	assert.deepStrictEqual(deserialise(encode(sampleNode), false), sampleNode);
 });
