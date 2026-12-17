@@ -3,14 +3,33 @@ import js.three.CompressedTexture;
 import js.three.ObjectLoader;
 
 private typedef ModelFileListener = { loaded : Dynamic -> Void, failed : Dynamic -> Void };
+private typedef ModelKey = { type : String, enabled : Bool, key : String };
 
 class FlowThreeFiles {
+	// Repeated parsed-model hits shouldn't have to run the browser URL parser again.
+	// Keep only short keys, never the resources, and re-resolve after a <base> change.
+	static var keys = new js.lib.Map<String, ModelKey>();
+	static var keyBase : String;
+
 	// Three's shared transport cache and Flow's parsed-model cache also need the representation
 	// type: the same URL can be requested as scene text, a glTF buffer, or a parsed object.
 	public static function cacheKey(url : String, type : String) : String {
 		var enabled = FlowXhr.httpStarted && FlowXhr.credentialsEnabled;
-		var absolute = try new js.html.URL(url, Browser.document.baseURI).href catch (e : Dynamic) url;
-		return "\x00flow:" + (enabled ? "include:" : "same-origin:") + type + ":" + absolute;
+		var base = Browser.document.baseURI;
+		if (base != keyBase) {
+			keys.clear();
+			keyBase = base;
+		}
+		var previous = keys.get(url);
+		if (previous != null && previous.type == type && previous.enabled == enabled) return previous.key;
+
+		var absolute = try new js.html.URL(url, base).href catch (e : Dynamic) url;
+		var key = "\x00flow:" + (enabled ? "include:" : "same-origin:") + type + ":" + absolute;
+		if (url != null && url.length <= 512 && key.length <= 512) {
+			if (keys.size >= 128) keys.clear();
+			keys.set(url, { type: type, enabled: enabled, key: key });
+		}
+		return key;
 	}
 
 	static var pending : Map<String, Array<ModelFileListener>> = new Map();

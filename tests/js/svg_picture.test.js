@@ -42,7 +42,7 @@ async function openPicture(t, url, scale = 1, body, contentType = 'image/svg+xml
 				? {'access-control-allow-origin': '*'}
 				: {'access-control-allow-origin': pageOrigin, 'access-control-allow-credentials': 'true'};
 			const responseBody = typeof body === 'function' ? await body(route.request()) : body ?? pictures[request.pathname];
-			return route.fulfill({ contentType, headers, body: responseBody });
+			return route.fulfill({ contentType, headers: {...headers, ...options.headers}, body: responseBody });
 		}
 		return route.abort();
 	});
@@ -59,6 +59,52 @@ const atlas = extra => `<svg xmlns="http://www.w3.org/2000/svg" width="8" height
 const repair = `<image x="6" width="1" height="1" href="data:img/png;base64,${redPng}"/>`;
 const foreign = '<foreignObject width="1" height="1"/>';
 const inlineAtlas = 'data:image/svg+xml;base64,' + Buffer.from(atlas(repair)).toString('base64') + '#right.view';
+
+async function repeatHtml(page, url, action) {
+	return page.evaluate(async ({url, action}) => {
+		if (action === 'clear') FlowSprite.clearPictureRequestCache();
+		if (action === 'disable') HttpSupport.enableCORSCredentials(false);
+		const clip = RenderSupport.makePicture(url, false, () => {}, () => {}, false, '', []);
+		const img = clip.nativeWidget;
+		await new Promise((resolve, reject) => {
+			const timer = setTimeout(() => reject(Error('picture did not load')), 3000);
+			img.addEventListener('load', () => { clearTimeout(timer); resolve(); }, {once:true});
+			img.addEventListener('error', () => reject(Error('picture failed')), {once:true});
+		});
+		const ctx = document.createElement('canvas').getContext('2d');
+		ctx.drawImage(img, 0, 0);
+		const result = [img.src === url, ...ctx.getImageData(0, 0, 1, 1).data];
+		clip.destroy();
+		return result;
+	}, {url, action});
+}
+
+test('a fresh plain SVG keeps native views and honors cache and credential resets', async t => {
+	const requests = [], url = pageOrigin + '/atlas.SvG?v=1';
+	const page = await openPicture(t, url, 1, atlas(''), 'image/svg+xml', requests, {
+		params:{credentials:'on'}, csp:"img-src 'self'", headers:{'cache-control':'public, max-age=600', date:new Date().toUTCString()}
+	});
+	const inspections = () => requests.filter(kind => kind === 'xhr').length;
+	assert.deepEqual(await repeatHtml(page, url + '#right.view'), [true, 255, 0, 0, 255]);
+	assert.equal(inspections(), 1);
+	assert.deepEqual(await repeatHtml(page, url, 'disable'), [true, 0, 0, 255, 255]);
+	assert.equal(inspections(), 2);
+	await repeatHtml(page, url, 'clear');
+	assert.equal(inspections(), 3);
+});
+
+for (const headers of [{'cache-control':'no-store'}, {'cache-control':'public, max-age=60', age:'120'},
+	{'cache-control':'public, max-age=60', vary:'Cookie'}]) {
+	test(`inspect a changed SVG again: ${JSON.stringify(headers)}`, async t => {
+		const url = pageOrigin + '/file.php?format=svg#right.view';
+		let changed = false;
+		const page = await openPicture(t, url, 1, () => atlas(changed ? repair : ''), 'image/svg+xml', [], {
+			headers: {...headers, date:new Date().toUTCString()}
+		});
+		changed = true;
+		assert.deepEqual(await repeatHtml(page, url), [false, 255, 0, 0, 255]);
+	});
+}
 
 // Exercise the canvas texture with the same normal response bytes as the HTML widget.
 // The stage's public snapshot API is checked separately below.

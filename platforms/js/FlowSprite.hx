@@ -58,6 +58,10 @@ class FlowSprite extends Sprite {
 	private static inline var MAX_CHACHED_IMAGES : Int = 50;
 	private static var cachedImagesUrls : Map<String, Int> = new Map<String, Int>();
 	private static var requestQueue = new RequestQueue();
+	// Only remember that a public SVG needed no repair. Chrome evicts the decoded
+	// image when an XHR reads that URL again. Never retain bytes or image elements.
+	private static var plainSvgs = new js.lib.Map<String, Float>();
+	private static var svgCredentialVersion = 0;
 	public static var ORPHANED_IMAGES_FIX_ENABLED = Util.getParameter("orphaned_images_fix_enabled") != "0";
 
 	public function new(url : String, cache : Bool, metricsFn : Float -> Float -> Void, errorFn : String -> Void, onlyDownload : Bool, altText : String, headers : Array<Array<String>>) {
@@ -462,6 +466,46 @@ class FlowSprite extends Sprite {
 		return widget != null && widget == nativeWidget && !disposed && !(untyped this._destroyed) && !(untyped this.destroyed);
 	}
 
+	private function inspectionKey() : String {
+		if (headers.length != 0 || url.length > 1024 || useCrossOrigin) return null;
+		var source = try new URL(url, Browser.document.baseURI) catch (e : Dynamic) return null;
+		if ((source.protocol != "https:" && source.protocol != "http:") || source.origin != Browser.location.origin ||
+			source.username != "" || source.password != "" || source.href.length > 1024) return null;
+		// A service worker may supply a different representation on every fetch.
+		// Sandboxed documents can also deny access to the controller altogether.
+		try {
+			var workers = Browser.navigator.serviceWorker;
+			if (workers != null && workers.controller != null) return null;
+		} catch (e : Dynamic) return null;
+		if (svgCredentialVersion != FlowXhr.credentialVersion) {
+			plainSvgs = new js.lib.Map();
+			svgCredentialVersion = FlowXhr.credentialVersion;
+		}
+		source.hash = "";
+		return source.href;
+	}
+
+	private static function rememberPlainSvg(xhr : js.html.XMLHttpRequest, key : String, started : Float) : Void {
+		if (xhr.status != 200 || xhr.responseURL != key || xhr.getResponseHeader("Vary") != null || xhr.getResponseHeader("Pragma") != null) return;
+		// Accept only explicit public freshness, with no extra cache directives.
+		var policy = xhr.getResponseHeader("Cache-Control");
+		if (policy == null) return;
+		var directives = ~/\s*,\s*/g.split(policy.toLowerCase());
+		var maxAge = ~/^max-age=(\d+)$/;
+		if (directives.length != 2 || !directives.remove("public") || !maxAge.match(directives[0])) return;
+		var date = js.lib.Date.parse(xhr.getResponseHeader("Date"));
+		var age = xhr.getResponseHeader("Age");
+		if (age != null && !~/^\d+$/.match(age)) return;
+		// Don't extend freshness when reading an already cached response; cap at a minute.
+		var fresh = Std.parseFloat(maxAge.matched(1)) * 1000;
+		var originTime = age == null ? started : started - Std.parseFloat(age) * 1000;
+		var expires = Math.min(started + 60000, Math.min(originTime, date) + fresh);
+		if (expires > js.lib.Date.now()) {
+			if (plainSvgs.size >= MAX_CHACHED_IMAGES) plainSvgs.clear();
+			plainSvgs.set(key, expires);
+		}
+	}
+
 	private function forceImageElement(?tagName : String = "img") : Void {
 		if (!isCurrentWidget(nativeWidget)) return;
 
@@ -491,9 +535,24 @@ class FlowSprite extends Sprite {
 		nativeWidget.alt = altText;
 		isNativeWidget = true;
 
-		// SVG specific download. Does not use cache strategy
 		if (forceSvg) {
 			var widget = nativeWidget;
+			var key = inspectionKey();
+			var inspections = plainSvgs;
+			var started = js.lib.Date.now();
+			if (key != null && inspections.get(key) > started) {
+				// Require a synchronous native image cache hit too. On eviction cancel
+				// the pending image update and inspect the new response as usual.
+				widget.src = url;
+				if (widget.complete && widget.naturalWidth > 0) {
+					forceSvg = false;
+					widget.onload = onLoaded;
+					widget.onerror = onError;
+					return;
+				}
+				widget.removeAttribute("src");
+				inspections.delete(key);
+			}
 			var svgXhr = new js.html.XMLHttpRequest();
 			if (!Platform.isIE && !Platform.isEdge)
 				svgXhr.overrideMimeType('image/svg+xml');
@@ -515,6 +574,8 @@ class FlowSprite extends Sprite {
 						} else if (imageMime(svgXhr) != "image/svg+xml") {
 							// An <img> cannot reliably decode generic XML. Use the SVG root we verified.
 							svgImageUrl = svgDataUrl(svg);
+						} else if (key != null && inspections == plainSvgs) {
+							rememberPlainSvg(svgXhr, key, started);
 						}
 					}
 				} catch (e : Dynamic) {
@@ -651,6 +712,7 @@ class FlowSprite extends Sprite {
 	}
 
 	public static function clearPictureRequestCache() {
+		plainSvgs = new js.lib.Map();
 		requestQueue.clearCache();
 	}
 }
