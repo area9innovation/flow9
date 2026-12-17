@@ -108,6 +108,9 @@ function subscriberStore(mode, operation) {
     const request = operation(tx.objectStore('badge'));
     tx.onabort = () => reject(tx.error);
     tx.oncomplete = () => resolve(request.result);
+    // Reads queue all work up front. Writes may still enqueue a conditional
+    // delete from onsuccess, so leave those transactions to auto-commit.
+    if (mode === 'readonly' && typeof tx.commit === 'function') tx.commit();
   }));
 }
 
