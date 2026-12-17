@@ -164,51 +164,26 @@ class Object3DHelper {
 
 		if (untyped material.map != null) {
 			untyped material.map.dispose();
-
-			if (untyped material.map.cacheId != null) {
-				var loadingCache : Map<String, Dynamic> = untyped ThreeJSStage.loadingManager == null ? [] : ThreeJSStage.loadingManager.cache;
-				loadingCache.remove(untyped material.map.cacheId);
-				untyped material.map.cacheId = null;
-		}
+			FlowThreeFiles.evict(untyped material.map);
 		}
 
 		if (untyped material.alphaMap != null) {
 			untyped material.alphaMap.dispose();
-
-			if (untyped material.alphaMap.cacheId != null) {
-				var loadingCache : Map<String, Dynamic> = untyped ThreeJSStage.loadingManager == null ? [] : ThreeJSStage.loadingManager.cache;
-				loadingCache.remove(untyped material.alphaMap.cacheId);
-				untyped material.alphaMap.cacheId = null;
-		}
+			FlowThreeFiles.evict(untyped material.alphaMap);
 		}
 
 		if (untyped material.bumpMap != null) {
 			untyped material.bumpMap.dispose();
-
-			if (untyped material.bumpMap.cacheId != null) {
-				var loadingCache : Map<String, Dynamic> = untyped ThreeJSStage.loadingManager == null ? [] : ThreeJSStage.loadingManager.cache;
-				loadingCache.remove(untyped material.bumpMap.cacheId);
-				untyped material.bumpMap.cacheId = null;
-		}
+			FlowThreeFiles.evict(untyped material.bumpMap);
 		}
 
 		if (untyped material.displacementMap != null) {
 			untyped material.displacementMap.dispose();
-
-			if (untyped material.displacementMap.cacheId != null) {
-				var loadingCache : Map<String, Dynamic> = untyped ThreeJSStage.loadingManager == null ? [] : ThreeJSStage.loadingManager.cache;
-				loadingCache.remove(untyped material.displacementMap.cacheId);
-				untyped material.displacementMap.cacheId = null;
-		}
+			FlowThreeFiles.evict(untyped material.displacementMap);
 		}
 
 		material.dispose();
-
-		if (untyped material.cacheId != null) {
-			var loadingCache : Map<String, Dynamic> = untyped ThreeJSStage.loadingManager == null ? [] : ThreeJSStage.loadingManager.cache;
-			loadingCache.remove(untyped material.cacheId);
-			untyped material.cacheId = null;
-		}
+		FlowThreeFiles.evict(material);
 	}
 
 
@@ -553,11 +528,7 @@ class Object3DHelper {
 			untyped object.dispose();
 		}
 
-		if (untyped object.cacheId != null) {
-			var loadingCache : Map<String, Dynamic> = untyped ThreeJSStage.loadingManager == null ? [] : ThreeJSStage.loadingManager.cache;
-			loadingCache.remove(untyped object.cacheId);
-			untyped object.cacheId = null;
-		}
+		FlowThreeFiles.evict(object);
 	}
 
 	public static function updateAlpha(object : Object3D) {

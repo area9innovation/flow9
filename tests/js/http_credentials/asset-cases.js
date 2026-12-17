@@ -124,4 +124,53 @@ async function checkFlowAssets(f) {
     const cube = await new Promise(done => f.cube(null, url, url, url, url, url, url, done, []));
     check(cube.image.length, 6); check(cube.image[5].width, 1); check(calls.length, count);
   } finally { URL.revokeObjectURL(url); }
+  checkParsedModels(f);
+}
+
+function checkParsedModels(f) {
+  const base = document.createElement('base');
+  const originalURL = window.URL;
+  let parses = 0;
+  function read(url, mark) {
+    const before = calls.length;
+    let result;
+    f.loadTexture(f.makeTexture(null, url, texture => { result = texture; }, []));
+    if (mark !== undefined) {
+      check(calls.length, before + 1);
+      deliver(calls.at(-1), compressedBytes('dds', mark));
+    } else check(calls.length, before);
+    return result;
+  }
+  const pixel = texture => texture.mipmaps[0].data[0];
+  THREE.Cache.enabled = false; // disposal should now produce a new XHR
+  base.href = 'https://first.example.test/models/'; document.head.append(base);
+  try {
+    const names = Array.from({length:144}, (_,i) => (i%2 ? '/' : '') + `large/${i}.dds`);
+    const textures = names.map((name,i) => read(name,i));
+    window.URL = new Proxy(originalURL, {construct(target, args) {
+      parses++; return new target(...args);
+    }});
+    for (let pass=0; pass<3; ++pass) names.forEach((name,i) => check(pixel(read(name)),i));
+    check(parses, 0); // all 144 models are still live, despite twice as many file/parsed keys
+
+    check(pixel(read('./large/0.dds')), 0);
+    Object3DHelper.dispose(textures[0]);
+    check(pixel(read(names[0], 200)), 200);
+    f.enable(false);
+    check(pixel(read(names[0], 201)), 201); check(calls.at(-1).withCredentials, false);
+    f.enable(true);
+    check(pixel(read(names[0])), 200);
+    base.href = 'https://second.example.test/other/';
+    check(pixel(read(names[0], 202)), 202); check(pixel(read(names[1], 203)), 203);
+    base.href = 'https://first.example.test/models/';
+    check(pixel(read(names[0])), 200); check(pixel(read(names[1])), 1);
+    ThreeJSStage.loadingManager = null;
+    check(pixel(read(names[1], 204)), 204);
+    Object3DHelper.dispose(textures[1]); // stale owner can't evict the new manager's entry
+    check(pixel(read(names[1])), 204);
+  } finally {
+    window.URL = originalURL;
+    base.remove();
+    THREE.Cache.enabled = true;
+  }
 }

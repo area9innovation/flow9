@@ -61,7 +61,7 @@ class ThreeJSStage extends Container {
 	public static function getLoadingManager() : LoadingManager {
 		if (ThreeJSStage.loadingManager == null) {
 			ThreeJSStage.loadingManager = new LoadingManager();
-			untyped ThreeJSStage.loadingManager.cache = new Map<String, Dynamic>();
+			untyped ThreeJSStage.loadingManager.cache = new FlowThreeFiles.ParsedCache();
 		}
 		return ThreeJSStage.loadingManager;
 	}
