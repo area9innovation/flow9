@@ -503,7 +503,7 @@ class FlowSprite extends Sprite {
 			// forwarding the element's error to the base texture.
 			var base = texture.baseTexture;
 			if (svgImageUrl != null && !base.hasLoaded && !base.isLoading) {
-				if (untyped base.source.complete) {
+				if (untyped base.source.complete && base.source.naturalWidth == 0) {
 					onTextureError();
 					return;
 				}
