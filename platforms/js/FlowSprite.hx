@@ -54,12 +54,15 @@ class FlowSprite extends Sprite {
 	public var keepNativeWidgetChildren : Bool = false;
 	public var useCrossOrigin : Bool = false;
 	private var disposed : Bool = false;
+	private var generation = 0;
+	private var pendingTexture : js.html.XMLHttpRequest;
+	private var pendingFrame : Void -> Void;
 
 	private static inline var MAX_CHACHED_IMAGES : Int = 50;
 	private static var cachedImagesUrls : Map<String, Int> = new Map<String, Int>();
 	private static var requestQueue = new RequestQueue();
-	// Only remember that a public SVG needed no repair. Chrome evicts the decoded
-	// image when an XHR reads that URL again. Never retain bytes or image elements.
+	// Only an explicit immutable response promises stable bytes during freshness.
+	// A public URL can otherwise be reloaded by the page and already decoded again.
 	private static var plainSvgs = new js.lib.Map<String, Float>();
 	private static var svgCredentialVersion = 0;
 	public static var ORPHANED_IMAGES_FIX_ENABLED = Util.getParameter("orphaned_images_fix_enabled") != "0";
@@ -97,6 +100,10 @@ class FlowSprite extends Sprite {
 		cachedImagesUrls.remove(url);
 		var texture = Texture.removeFromCache(url);
 		var baseTexture = untyped BaseTexture.removeFromCache(url);
+		// Pixi also indexes a rasterized SVG by the generated canvas ID.
+		if (baseTexture != null && baseTexture.source != null && baseTexture.source._pixiId != null) {
+			untyped BaseTexture.removeFromCache(baseTexture.source._pixiId);
+		}
 
 		untyped __js__("delete this.baseTexture");
 		untyped __js__("delete this.texture");
@@ -166,9 +173,26 @@ class FlowSprite extends Sprite {
 		}
 		if (svgHints.has(source)) return svgHints.get(source);
 		var result = hasSvgHint(source);
-		if (svgHints.size >= MAX_CHACHED_IMAGES) svgHints.clear();
+		if (svgHints.size >= MAX_CHACHED_IMAGES) admit(svgHints);
 		svgHints.set(source, result);
 		return result;
+	}
+
+	// Protect most of a working set against sequential scans larger than the limit.
+	// Rotate the last fifth in insertion order; expired inspections go first.
+	private static function admit<T>(entries : js.lib.Map<String, T>, ?expired : T -> Bool) : Void {
+		var victim = null;
+		var index = 0;
+		var keys = entries.keys();
+		while (index < entries.size) {
+			var key = keys.next().value;
+			if (expired != null && expired(entries.get(key))) {
+				victim = key;
+				break;
+			}
+			if (++index == Std.int(MAX_CHACHED_IMAGES * 0.8) + 1) victim = key;
+		}
+		entries.delete(victim);
 	}
 
 	private static function hasSvgHint(source : String) : Bool {
@@ -236,24 +260,43 @@ class FlowSprite extends Sprite {
 	}
 
 	private function onSpriteRemoved() : Void {
+		generation++;
+		if (pendingTexture != null) {
+			pendingTexture.onload = pendingTexture.onerror = null;
+			if (untyped pendingTexture.abort != null) pendingTexture.abort();
+			pendingTexture = null;
+		}
+		if (pendingFrame != null) {
+			RenderSupport.off("drawframe", pendingFrame);
+			pendingFrame = null;
+		}
+		detachTexture();
 		if (removeTextureFromCache(texture) && !loaded) {
-			var nativeWidget = texture.baseTexture.source;
-			nativeWidget.removeAttribute('src');
-
-			if (nativeWidget != null) {
-				var parentNode : Dynamic = nativeWidget.parentNode;
-
-				if (parentNode != null) {
-					parentNode.removeChild(nativeWidget);
-				}
-
-				nativeWidget = null;
-			}
-
+			var source : Dynamic = texture.baseTexture.source;
+			if (source != null) source.onload = source.onerror = null;
 			texture.baseTexture.destroy();
 		}
-
 		texture = Texture.EMPTY;
+	}
+
+	private function detachTexture() : Void {
+		if (texture == null || texture == Texture.EMPTY || texture.baseTexture == null) return;
+		texture.baseTexture.off("loaded", onLoaded);
+		texture.baseTexture.off("error", onTextureError);
+		texture.baseTexture.off("dispose", onDispose);
+		var source : Dynamic = texture.baseTexture.source;
+		if (source != null && svgImageUrl != null) source.removeEventListener("error", onTextureError);
+	}
+
+	private function onTextureError() : Void {
+		detachTexture();
+		if (svgImageUrl != null && parent != null && !isDestroyed()) {
+			// A policy may allow the original URL but not data images. Avoid Pixi's
+			// URL-based SVG sizing request when falling back to native display.
+			removeTextureFromCache(texture);
+			svgImageUrl = null;
+			loadOriginalTexture();
+		} else onError();
 	}
 
 	private function onDispose() : Void {
@@ -277,6 +320,7 @@ class FlowSprite extends Sprite {
 	}
 
 	private function onError() : Void {
+		if (isDestroyed()) return;
 		if (texture != null) {
 			removeTextureFromCache(texture);
 		}
@@ -321,8 +365,11 @@ class FlowSprite extends Sprite {
 	}
 
 	private function onLoaded() : Void {
-		RenderSupport.once("drawframe", function() {
-			if (disposed) {
+		if (pendingFrame != null || isDestroyed()) return;
+		var current = generation;
+		pendingFrame = function() {
+			pendingFrame = null;
+			if (disposed || current != generation || isDestroyed()) {
 				return;
 			}
 
@@ -333,7 +380,7 @@ class FlowSprite extends Sprite {
 						nativeWidget.style.width = null;
 						nativeWidget.style.height = null;
 
-						Native.timer(retries * 1000, onLoaded);
+						Native.timer(retries * 1000, function() { if (current == generation) onLoaded(); });
 					} else {
 						if (forceSvg) {
 							forceImageElement();
@@ -343,7 +390,7 @@ class FlowSprite extends Sprite {
 					}
 				}
 
-				if (ORPHANED_IMAGES_FIX_ENABLED && (nativeWidget.naturalWidth == 0. || nativeWidget.naturalHeight == 0.)) {
+				if (ORPHANED_IMAGES_FIX_ENABLED && nativeWidget != null && (nativeWidget.naturalWidth == 0. || nativeWidget.naturalHeight == 0.)) {
 					onZeroCaseFn();
 				} else {
 
@@ -385,16 +432,22 @@ class FlowSprite extends Sprite {
 					onError();
 				}
 			};
-		});
+		};
+		RenderSupport.once("drawframe", pendingFrame);
 	}
 
 	private function loadTexture() : Void {
+		if (isDestroyed() || parent == null) return;
+		var current = ++generation;
 		retries++;
 		if (svgImageUrl == null && (pixiUsesSvgXhr(url) || shouldInspectSvg(url))) {
 			var xhr = new js.html.XMLHttpRequest();
+			pendingTexture = xhr;
 			xhr.open("GET", url, true);
 			if (!Platform.isIE && !Platform.isEdge) xhr.overrideMimeType("image/svg+xml");
 			xhr.onload = function() {
+				if (current != generation || parent == null || isDestroyed()) return;
+				pendingTexture = null;
 				if (xhr.status != 0 && (xhr.status < 200 || xhr.status >= 300)) {
 					if (untyped Utils.getUrlFileExtension(url) == "svg") onError();
 					else loadOriginalTexture();
@@ -405,7 +458,11 @@ class FlowSprite extends Sprite {
 					loadOriginalTexture();
 				}
 			};
-			xhr.onerror = function() loadOriginalTexture();
+			xhr.onerror = function() {
+				if (current != generation || parent == null || isDestroyed()) return;
+				pendingTexture = null;
+				loadOriginalTexture();
+			};
 			FlowXhr.applyCredentials(xhr);
 			xhr.send();
 		} else {
@@ -437,12 +494,22 @@ class FlowSprite extends Sprite {
 		if (texture.baseTexture == null || texture.baseTexture == untyped __js__("undefined")) {
 			onError();
 		} else {
+			// Some HTML hosts leave Pixi's image loading to the browser, without
+			// forwarding the element's error to the base texture.
+			var base = texture.baseTexture;
+			if (svgImageUrl != null && !base.hasLoaded && !base.isLoading) {
+				if (untyped base.source.complete) {
+					onTextureError();
+					return;
+				}
+				untyped base.source.addEventListener("error", onTextureError);
+			}
 			if (texture.baseTexture.hasLoaded) {
 				onLoaded();
 			}
 
 			texture.baseTexture.on("loaded", onLoaded);
-			texture.baseTexture.on("error", onError);
+			texture.baseTexture.on("error", onTextureError);
 			texture.baseTexture.on("dispose", onDispose);
 		}
 	}
@@ -480,8 +547,12 @@ class FlowSprite extends Sprite {
 		_bounds.maxY = localBounds.maxX * worldTransform.b + localBounds.maxY * worldTransform.d + worldTransform.ty;
 	}
 
+	private inline function isDestroyed() : Bool {
+		return untyped this._destroyed || untyped this.destroyed;
+	}
+
 	private inline function isCurrentWidget(widget : Dynamic) : Bool {
-		return widget != null && widget == nativeWidget && !disposed && !(untyped this._destroyed) && !(untyped this.destroyed);
+		return widget != null && widget == nativeWidget && !disposed && !isDestroyed();
 	}
 
 	private function inspectionKey() : String {
@@ -505,12 +576,12 @@ class FlowSprite extends Sprite {
 
 	private static function rememberPlainSvg(xhr : js.html.XMLHttpRequest, key : String, started : Float) : Void {
 		if (xhr.status != 200 || xhr.responseURL != key || xhr.getResponseHeader("Vary") != null || xhr.getResponseHeader("Pragma") != null) return;
-		// Accept only explicit public freshness, with no extra cache directives.
+		// max-age by itself does not prevent a reload replacing the representation.
 		var policy = xhr.getResponseHeader("Cache-Control");
 		if (policy == null) return;
 		var directives = ~/\s*,\s*/g.split(policy.toLowerCase());
 		var maxAge = ~/^max-age=(\d+)$/;
-		if (directives.length != 2 || !directives.remove("public") || !maxAge.match(directives[0])) return;
+		if (directives.length != 3 || !directives.remove("public") || !directives.remove("immutable") || !maxAge.match(directives[0])) return;
 		var date = js.lib.Date.parse(xhr.getResponseHeader("Date"));
 		var age = xhr.getResponseHeader("Age");
 		if (age != null && !~/^\d+$/.match(age)) return;
@@ -518,8 +589,9 @@ class FlowSprite extends Sprite {
 		var fresh = Std.parseFloat(maxAge.matched(1)) * 1000;
 		var originTime = age == null ? started : started - Std.parseFloat(age) * 1000;
 		var expires = Math.min(started + 60000, Math.min(originTime, date) + fresh);
-		if (expires > js.lib.Date.now()) {
-			if (plainSvgs.size >= MAX_CHACHED_IMAGES) plainSvgs.clear();
+		var now = js.lib.Date.now();
+		if (expires > now) {
+			if (plainSvgs.size >= MAX_CHACHED_IMAGES) admit(plainSvgs, function(expiry) return expiry <= now);
 			plainSvgs.set(key, expires);
 		}
 	}
@@ -629,7 +701,7 @@ class FlowSprite extends Sprite {
 		if (this.headers.length == 0 || svgImageUrl != null) {
 			// Loads image natively, with browser functions
 			nativeWidget.onload = onLoaded;
-			nativeWidget.onerror = onError;
+			nativeWidget.onerror = svgImageUrl == null ? onError : fallbackImageSource;
 			nativeWidget.src = imageSource();
 		} else {
 			nativeWidget.onerror = onError;
@@ -663,6 +735,12 @@ class FlowSprite extends Sprite {
 				onError();
 			});
 		}
+	}
+
+	private function fallbackImageSource() : Void {
+		if (!isCurrentWidget(nativeWidget)) return;
+		svgImageUrl = null;
+		loadImageSource();
 	}
 
 	public function switchUseCrossOrigin(useCrossOrigin) : Void {

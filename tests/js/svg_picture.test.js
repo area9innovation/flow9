@@ -79,10 +79,10 @@ async function repeatHtml(page, url, action) {
 	}, {url, action});
 }
 
-test('a fresh plain SVG keeps native views and honors cache and credential resets', async t => {
+test('an immutable plain SVG keeps native views and honors cache and credential resets', async t => {
 	const requests = [], url = pageOrigin + '/atlas.SvG?v=1';
 	const page = await openPicture(t, url, 1, atlas(''), 'image/svg+xml', requests, {
-		params:{credentials:'on'}, csp:"img-src 'self'", headers:{'cache-control':'public, max-age=600', date:new Date().toUTCString()}
+		params:{credentials:'on'}, csp:"img-src 'self'", headers:{'cache-control':'public, max-age=600, immutable', date:new Date().toUTCString()}
 	});
 	const inspections = () => requests.filter(kind => kind === 'xhr').length;
 	assert.deepEqual(await repeatHtml(page, url + '#right.view'), [true, 255, 0, 0, 255]);
@@ -93,8 +93,8 @@ test('a fresh plain SVG keeps native views and honors cache and credential reset
 	assert.equal(inspections(), 3);
 });
 
-for (const headers of [{'cache-control':'no-store'}, {'cache-control':'public, max-age=60', age:'120'},
-	{'cache-control':'public, max-age=60', vary:'Cookie'}]) {
+for (const headers of [{'cache-control':'no-store'}, {'cache-control':'public, max-age=60, immutable', age:'120'},
+	{'cache-control':'public, max-age=60, immutable', vary:'Cookie'}]) {
 	test(`inspect a changed SVG again: ${JSON.stringify(headers)}`, async t => {
 		const url = pageOrigin + '/file.php?format=svg#right.view';
 		let changed = false;
@@ -103,6 +103,37 @@ for (const headers of [{'cache-control':'no-store'}, {'cache-control':'public, m
 		});
 		changed = true;
 		assert.deepEqual(await repeatHtml(page, url), [false, 255, 0, 0, 255]);
+	});
+}
+
+test('a decoded replacement at a fresh mutable URL still needs its legacy image layer', async t => {
+	const url = pageOrigin + '/atlas.SvG?format=svg#right.view';
+	let body = atlas('');
+	const page = await openPicture(t, url, 1, () => body, 'image/svg+xml', [], {
+		headers: {'cache-control':'public, max-age=600', date:new Date().toUTCString()}
+	});
+	const inner = Buffer.from(svg(rectangle)).toString('base64');
+	body = atlas(`<image x="4" width="4" height="4" preserveAspectRatio="none" href="data:img/svg+xml;base64,${inner}"/>`).replace('fill="red"','fill="blue"');
+	await page.evaluate(async url => {
+		await (await fetch(url, {cache:'reload'})).text();
+		const image = new Image(); image.src = url; await image.decode();
+	}, url);
+	assert.deepEqual(await repeatHtml(page, url), [false, 255, 0, 0, 255]);
+});
+
+for (const source of ['/file?format=svg', '/atlas.SvG']) {
+	test(`native SVG display when CSP disallows conversion: ${source}`, async t => {
+		const url = pageOrigin + source + '#right.view';
+		const requests = [];
+		let body = atlas(foreign);
+		const page = await openPicture(t, url, 1, () => body, 'image/svg+xml', requests, {
+			csp:"img-src 'self'; connect-src 'self'"
+		});
+		assert.deepEqual(await page.locator('img.nativeWidget').evaluate(img => [img.src,img.naturalWidth]), [url,8]);
+		body = atlas(''); // A native foreignObject image can display but taints readback.
+		const before = requests.length;
+		assert.deepEqual(await canvasPixel(page, url, true), [8,4,255,0,0,255]);
+		assert.equal(requests.slice(before).filter(x => x === 'xhr').length, 1);
 	});
 }
 
