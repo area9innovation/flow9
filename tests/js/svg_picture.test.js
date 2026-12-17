@@ -3,6 +3,8 @@
 const { before, after, test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const http = require('node:http');
+const { setTimeout: delay } = require('node:timers/promises');
 const { chromium } = require('playwright');
 
 const pageOrigin = 'https://reader.invalid';
@@ -91,6 +93,50 @@ test('an immutable plain SVG keeps native views and honors cache and credential 
 	assert.equal(inspections(), 2);
 	await repeatHtml(page, url, 'clear');
 	assert.equal(inspections(), 3);
+});
+
+test('an inspection from HTTP cache cannot restart an immutable lifetime', async t => {
+	// Routing disables the HTTP cache. Use real loopback responses, including a
+	// server clock two seconds ahead, and change bytes only after max-age.
+	const inner = Buffer.from(svg(rectangle)).toString('base64');
+	const layer = `<image x="4" width="4" height="4" preserveAspectRatio="none" href="data:img/svg+xml;base64,${inner}"/>`;
+	const requests = new Map();
+	const server = http.createServer((req,res) => {
+		if (req.url.startsWith('/?')) return res.writeHead(200, {
+			'Content-Type':'text/html', 'Content-Security-Policy':"default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:"
+		}).end(html);
+		if (!req.url.startsWith('/atlas.SvG?')) return res.writeHead(404).end();
+		const now = Date.now();
+		if (!requests.has(req.url)) requests.set(req.url, []);
+		const times = requests.get(req.url);
+		times.push(now);
+		const body = atlas(now - times[0] >= 4000 ? layer : '').replace('fill="red"','fill="blue"');
+		res.writeHead(200, {'Content-Type':'image/svg+xml', 'Content-Length':Buffer.byteLength(body),
+			'Cache-Control':'public, max-age=4, immutable', 'Date':new Date(now + 2000).toUTCString()}).end(body);
+	});
+	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+	t.after(() => server.close());
+	const origin = `http://127.0.0.1:${server.address().port}`;
+	const page = await browser.newPage();
+	t.after(() => page.close());
+	await page.goto(origin + '/?renderer=html&picture_fixture=ready');
+	await page.waitForFunction(() => document.title === 'Picture fixture ready');
+	const urls = ['miss','hit'].map(id => origin + '/atlas.SvG?format=svg&id=' + id + '#right.view');
+	for (const url of urls) await page.evaluate(async u => (await fetch(u)).text(), url);
+	const start = Date.now();
+	await delay(2400);
+	for (const url of urls) assert.deepEqual(await repeatHtml(page,url), [true,0,0,255,255]);
+	await delay(Math.max(0, start + 4200 - Date.now()));
+	for (const [i,url] of urls.entries()) {
+		await page.evaluate(async ({url,decode}) => {
+			await (await fetch(url, {cache:'reload'})).text();
+			if (decode) {
+				const image = new Image(); image.src = url; await image.decode();
+			}
+		}, {url,decode:i === 1});
+		assert.deepEqual(await repeatHtml(page,url), [false,255,0,0,255]);
+	}
+	assert.deepEqual([...requests.values()].map(times => times.length), [2,2]);
 });
 
 for (const headers of [{'cache-control':'no-store'}, {'cache-control':'public, max-age=60, immutable', age:'120'},

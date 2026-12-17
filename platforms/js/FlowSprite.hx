@@ -16,6 +16,9 @@ import js.html.URL;
 using DisplayObjectHelper;
 using RequestQueue;
 
+private typedef SvgInspection = { timingUrl : String, start : Float, pending : Int };
+private typedef SvgFreshness = { wall : Float, monotonic : Float };
+
 class FlowSprite extends Sprite {
 	private var scrollRect : FlowGraphics;
 	private var _visible : Bool = true;
@@ -75,7 +78,8 @@ class FlowSprite extends Sprite {
 	private static var requestQueue = new RequestQueue();
 	// Only an explicit immutable response promises stable bytes during freshness.
 	// A public URL can otherwise be reloaded by the page and already decoded again.
-	private static var plainSvgs = new js.lib.Map<String, Float>();
+	private static var plainSvgs = new js.lib.Map<String, SvgFreshness>();
+	private static var inspecting = new js.lib.Map<String, SvgInspection>();
 	private static var svgCredentialVersion = 0;
 	public static var ORPHANED_IMAGES_FIX_ENABLED = Util.getParameter("orphaned_images_fix_enabled") != "0";
 
@@ -625,11 +629,45 @@ class FlowSprite extends Sprite {
 
 	private static function resetSvgInspections() : Void {
 		plainSvgs = new js.lib.Map();
+		inspecting = new js.lib.Map();
 		svgKeyUnits = 0;
 		svgCredentialVersion = FlowXhr.credentialVersion;
 	}
 
-	private static function rememberPlainSvg(xhr : js.html.XMLHttpRequest, key : String, started : Float) : Void {
+	// Chrome includes the fragment in Resource Timing, but not in the HTTP
+	// request. Tag only the inspection XHR; the image keeps its original view.
+	private static function beginInspection(key : String) : SvgInspection {
+		if (key == null) return null;
+		var active = inspecting.get(key);
+		if (active != null) {
+			// Neither completion should publish a decision for overlapping reads.
+			active.pending++;
+			active.timingUrl = null;
+			return active;
+		}
+		if (inspecting.size >= MAX_SVG_INSPECTIONS) return null;
+		try {
+			var nonce = Browser.window.crypto.getRandomValues(new Uint8Array(16));
+			var tag = key + "#flow-svg-" + untyped nonce.join("-");
+			active = { timingUrl: tag, start: Browser.window.performance.now(), pending: 1 };
+			inspecting.set(key, active);
+			return active;
+		} catch (e : Dynamic) return null;
+	}
+
+	private static function transferredBody(read : SvgInspection) : Bool {
+		if (read == null || read.timingUrl == null) return false;
+		var entries = Browser.window.performance.getEntriesByName(read.timingUrl, "resource");
+		if (entries.length != 1) return false;
+		var entry : Dynamic = entries[0];
+		// A missing entry, cache hit or 304 (headers only) cannot tell us when
+		// the inspected bytes arrived. Resource Timing charges 300 for headers.
+		return entry.initiatorType == "xmlhttprequest" && entry.startTime >= read.start &&
+			entry.responseStatus == 200 && entry.deliveryType == "" && entry.workerStart == 0 &&
+			entry.redirectEnd == 0 && entry.encodedBodySize > 0 && entry.transferSize == 300 + entry.encodedBodySize;
+	}
+
+	private static function rememberPlainSvg(xhr : js.html.XMLHttpRequest, key : String, started : Float, read : SvgInspection) : Void {
 		if (xhr.status != 200 || xhr.responseURL != key || xhr.getResponseHeader("Vary") != null || xhr.getResponseHeader("Pragma") != null) return;
 		// max-age by itself does not prevent a reload replacing the representation.
 		var policy = xhr.getResponseHeader("Cache-Control");
@@ -637,22 +675,21 @@ class FlowSprite extends Sprite {
 		var directives = ~/\s*,\s*/g.split(policy.toLowerCase());
 		var maxAge = ~/^max-age=(\d+)$/;
 		if (directives.length != 3 || !directives.remove("public") || !directives.remove("immutable") || !maxAge.match(directives[0])) return;
+		if (xhr.getResponseHeader("Age") != null || !transferredBody(read)) return;
 		var date = js.lib.Date.parse(xhr.getResponseHeader("Date"));
-		var age = xhr.getResponseHeader("Age");
-		if (age != null && !~/^\d+$/.match(age)) return;
-		// Don't extend freshness when reading an already cached response; cap at a minute.
+		// A server clock ahead of ours must never extend the lifetime. Bound
+		// elapsed time by both clocks so a local clock adjustment cannot do so either.
 		var fresh = Std.parseFloat(maxAge.matched(1)) * 1000;
-		var originTime = age == null ? started : started - Std.parseFloat(age) * 1000;
-		var expires = Math.min(started + 60000, Math.min(originTime, date) + fresh);
+		var expires = Math.min(started + 60000, Math.min(started, date) + fresh);
 		var now = js.lib.Date.now();
 		if (expires > now) {
 			if (!plainSvgs.has(key)) {
 				while (plainSvgs.size >= MAX_SVG_INSPECTIONS || svgKeyUnits + key.length > MAX_SVG_KEY_UNITS) {
-					svgKeyUnits -= evict(plainSvgs, function(expiry) return expiry <= now);
+					svgKeyUnits -= evict(plainSvgs, function(expiry) return expiry.wall <= now);
 				}
 				svgKeyUnits += key.length;
 			}
-			plainSvgs.set(key, expires);
+			plainSvgs.set(key, { wall: expires, monotonic: read.start + (expires - started) });
 		}
 	}
 
@@ -696,7 +733,8 @@ class FlowSprite extends Sprite {
 			var key = inspectionKey();
 			var inspections = plainSvgs;
 			var started = js.lib.Date.now();
-			if (key != null && inspections.get(key) > started) {
+			var expiry = key == null ? null : inspections.get(key);
+			if (expiry != null && expiry.wall > started && expiry.monotonic > Browser.window.performance.now()) {
 				// Require a synchronous native image cache hit too. On eviction cancel
 				// the pending image update and inspect the new response as usual.
 				widget.src = url;
@@ -709,7 +747,11 @@ class FlowSprite extends Sprite {
 				widget.removeAttribute("src");
 				if (inspections.delete(key)) svgKeyUnits -= key.length;
 			}
+			var read = beginInspection(key);
 			var svgXhr = new js.html.XMLHttpRequest();
+			if (read != null) svgXhr.onloadend = function() {
+				if (--read.pending == 0 && inspecting.get(key) == read) inspecting.delete(key);
+			};
 			if (!Platform.isIE && !Platform.isEdge)
 				svgXhr.overrideMimeType('image/svg+xml');
 
@@ -720,7 +762,7 @@ class FlowSprite extends Sprite {
 				try {
 					if (isSvgResponse(svgXhr)) {
 						prepareSvg(svgXhr.responseText, imageMime(svgXhr));
-						if (svgImageUrl == null && key != null && inspections == plainSvgs) rememberPlainSvg(svgXhr, key, started);
+						if (svgImageUrl == null && read != null && inspections == plainSvgs) rememberPlainSvg(svgXhr, key, started, read);
 					}
 				} catch (e : Dynamic) {
 					// Fall back to the original image source.
@@ -731,7 +773,7 @@ class FlowSprite extends Sprite {
 				if (isCurrentWidget(widget)) forceImageElement();
 			};
 
-			svgXhr.open('GET', url, true);
+			svgXhr.open('GET', read != null && read.timingUrl != null ? read.timingUrl : url, true);
 			FlowXhr.applyCredentials(svgXhr);
 			svgXhr.send();
 		} else {
