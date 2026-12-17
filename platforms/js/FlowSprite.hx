@@ -513,7 +513,8 @@ class FlowSprite extends Sprite {
 			});
 
 			// Downloads a file from/with a queue
-			var key = RequestQueue.cacheKey(url, headers);
+			// Release the entry for this request even if credentials change before delivery.
+			var key = RequestQueue.cacheKey(url);
 			var promise = requestQueue.request(url, headers, key);
 
 			// Handle the response

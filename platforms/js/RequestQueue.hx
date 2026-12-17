@@ -9,13 +9,15 @@ class RequestQueue {
 		// Nothing to initialize there
 	}
 
-	public static function cacheKey(url : String, headers : Array<Array<String>>) : String {
+	// Keep the queue's URL-based sharing policy within each credential mode.
+	// A relative URL can refer to a different host after a document base change.
+	public static function cacheKey(url : String) : String {
 		var absolute = try new js.html.URL(url, js.Browser.document.baseURI).href catch (e : Dynamic) url;
-		return haxe.Json.stringify([absolute, headers, FlowXhr.httpStarted && FlowXhr.credentialsEnabled]);
+		return haxe.Json.stringify([url, absolute, FlowXhr.httpStarted && FlowXhr.credentialsEnabled]);
 	}
 
 	public function request(url: String, headers: Array<Array<String>>, ?key : String): Promise<String> {
-		if (key == null) key = cacheKey(url, headers);
+		if (key == null) key = cacheKey(url);
 		if (blobCache.exists(key)) {
 			return new Promise<String>(function(resolve, reject) {
 				// Use cached blob

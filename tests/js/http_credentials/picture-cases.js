@@ -11,10 +11,11 @@ async function checkFlowPictures(f) {
   }
   f.pictureRenderer('html');
   // A pending or explicitly kept response is only reusable in its own mode.
-  const queued = () => stage.addChild(f.picture('palette', false, noop, noop, false, '',
-    [['X-Palette','red'],['keepInRequestCache','true']]));
+  const queued = (palette = 'red') => stage.addChild(f.picture('palette', false, noop, noop, false, '',
+    [['X-Palette',palette],['keepInRequestCache','true']]));
   const beforeQueue = calls.length;
   const a = queued();
+  const shared = queued('blue'); // The original queue shares by URL within one mode.
   f.enable(false);
   const b = queued();
   check(calls.length,beforeQueue+2);
@@ -23,13 +24,13 @@ async function checkFlowPictures(f) {
     check(xhr.withCredentials,i===0);
     deliver(xhr,new Blob([xml.replace('width="8"',`width="${8+i}"`)],{type:'image/svg+xml'}));
   }
-  await Promise.all([loaded(a.nativeWidget),loaded(b.nativeWidget)]);
-  check(a.nativeWidget.naturalWidth,8); check(b.nativeWidget.naturalWidth,9);
+  await Promise.all([loaded(a.nativeWidget),loaded(shared.nativeWidget),loaded(b.nativeWidget)]);
+  check(a.nativeWidget.naturalWidth,8); check(shared.nativeWidget.naturalWidth,8); check(b.nativeWidget.naturalWidth,9);
   f.enable(true);
   const kept = queued();
   await loaded(kept.nativeWidget);
   check(kept.nativeWidget.naturalWidth,8); check(calls.length,beforeQueue+2);
-  for (const clip of [a,b,kept]) stage.removeChild(clip);
+  for (const clip of [a,shared,b,kept]) stage.removeChild(clip);
   f.pictureRenderer('canvas');
   // Same URL, live textures: the image supplies the selected pixels, the
   // later Pixi XHR supplies dimensions. The page and both modes must coexist.

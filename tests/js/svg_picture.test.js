@@ -34,9 +34,12 @@ async function openPicture(t, url, scale = 1, options = {}) {
 			return route.fulfill({ contentType: 'text/html', body: html, headers: options.csp ? {'content-security-policy': options.csp} : {} });
 		}
 		if (request.href === url.split('#')[0]) {
+			if (!options.body) {
+				return route.fulfill({ contentType: 'image/svg+xml', headers: { 'access-control-allow-origin': pageOrigin }, body: pictures[request.pathname] });
+			}
 			if (options.reads) options.reads.push([route.request().resourceType(), await route.request().headerValue('cookie')]);
 			return route.fulfill({ contentType: options.type || 'image/svg+xml', headers: { 'access-control-allow-origin': pageOrigin,
-				'access-control-allow-credentials': 'true', 'cache-control': 'no-store' }, body: options.body || pictures[request.pathname] });
+				'access-control-allow-credentials': 'true', 'cache-control': 'no-store' }, body: options.body });
 		}
 		return route.abort();
 	});
