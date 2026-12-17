@@ -60,12 +60,17 @@ class FlowSprite extends Sprite {
 	private var generation = 0;
 	private var pendingTexture : js.html.XMLHttpRequest;
 	private var pendingFrame : Void -> Void;
+	private var pendingDelivery : Void -> Void;
 	private var usesTexture = false;
 	private var detached = false;
 	private var spriteHooksInstalled = false;
 
 	private static inline var MAX_CHACHED_IMAGES : Int = 50;
-	private static inline var MAX_SVG_INSPECTIONS : Int = 128;
+	// Allow more short immutable keys without increasing the previous maximum
+	// combined URL length (128 entries of up to 1024 UTF-16 code units each).
+	private static inline var MAX_SVG_INSPECTIONS : Int = 256;
+	private static inline var MAX_SVG_KEY_UNITS : Int = 128 * 1024;
+	private static var svgKeyUnits = 0;
 	private static var cachedImagesUrls : Map<String, Int> = new Map<String, Int>();
 	private static var requestQueue = new RequestQueue();
 	// Only an explicit immutable response promises stable bytes during freshness.
@@ -175,14 +180,14 @@ class FlowSprite extends Sprite {
 		}
 		if (svgHints.has(source)) return svgHints.get(source);
 		var result = hasSvgHint(source);
-		if (svgHints.size >= MAX_CHACHED_IMAGES) admit(svgHints);
+		if (svgHints.size >= MAX_CHACHED_IMAGES) evict(svgHints);
 		svgHints.set(source, result);
 		return result;
 	}
 
 	// Prefer expired entries. Otherwise use random replacement: unlike FIFO it
 	// tolerates cyclic scans over capacity, without pinning the first URLs seen.
-	private static function admit<T>(entries : js.lib.Map<String, T>, ?expired : T -> Bool) : Void {
+	private static function evict<T>(entries : js.lib.Map<String, T>, ?expired : T -> Bool) : Int {
 		var index = Std.random(entries.size);
 		var victim : String = null;
 		var keys = entries.keys();
@@ -195,6 +200,7 @@ class FlowSprite extends Sprite {
 			if (i == index) victim = key;
 		}
 		entries.delete(victim);
+		return victim.length;
 	}
 
 	private static function hasSvgHint(source : String) : Bool {
@@ -267,7 +273,10 @@ class FlowSprite extends Sprite {
 		var current = generation;
 		once("added", function() {
 			detached = false;
+			var deliver = pendingDelivery;
+			pendingDelivery = null;
 			if (current != generation) resumePicture();
+			else if (deliver != null) deliver();
 		});
 		js.lib.Promise.resolve(null).then(function(_) {
 			if (detached && current == generation && !isDestroyed()) retirePicture();
@@ -288,6 +297,7 @@ class FlowSprite extends Sprite {
 
 	private function retirePicture() : Void {
 		generation++;
+		pendingDelivery = null;
 		if (pendingTexture != null) {
 			pendingTexture.onload = pendingTexture.onerror = null;
 			if (untyped pendingTexture.abort != null) pendingTexture.abort();
@@ -369,7 +379,7 @@ class FlowSprite extends Sprite {
 
 		texture = Texture.EMPTY;
 
-		if (parent == null) {
+		if (parent == null && (!onlyDownload || detached)) {
 			return;
 		}
 
@@ -608,12 +618,15 @@ class FlowSprite extends Sprite {
 			var workers = Browser.navigator.serviceWorker;
 			if (workers != null && workers.controller != null) return null;
 		} catch (e : Dynamic) return null;
-		if (svgCredentialVersion != FlowXhr.credentialVersion) {
-			plainSvgs = new js.lib.Map();
-			svgCredentialVersion = FlowXhr.credentialVersion;
-		}
+		if (svgCredentialVersion != FlowXhr.credentialVersion) resetSvgInspections();
 		source.hash = "";
 		return source.href;
+	}
+
+	private static function resetSvgInspections() : Void {
+		plainSvgs = new js.lib.Map();
+		svgKeyUnits = 0;
+		svgCredentialVersion = FlowXhr.credentialVersion;
 	}
 
 	private static function rememberPlainSvg(xhr : js.html.XMLHttpRequest, key : String, started : Float) : Void {
@@ -633,7 +646,12 @@ class FlowSprite extends Sprite {
 		var expires = Math.min(started + 60000, Math.min(originTime, date) + fresh);
 		var now = js.lib.Date.now();
 		if (expires > now) {
-			if (!plainSvgs.has(key) && plainSvgs.size >= MAX_SVG_INSPECTIONS) admit(plainSvgs, function(expiry) return expiry <= now);
+			if (!plainSvgs.has(key)) {
+				while (plainSvgs.size >= MAX_SVG_INSPECTIONS || svgKeyUnits + key.length > MAX_SVG_KEY_UNITS) {
+					svgKeyUnits -= evict(plainSvgs, function(expiry) return expiry <= now);
+				}
+				svgKeyUnits += key.length;
+			}
 			plainSvgs.set(key, expires);
 		}
 	}
@@ -689,7 +707,7 @@ class FlowSprite extends Sprite {
 					return;
 				}
 				widget.removeAttribute("src");
-				inspections.delete(key);
+				if (inspections.delete(key)) svgKeyUnits -= key.length;
 			}
 			var svgXhr = new js.html.XMLHttpRequest();
 			if (!Platform.isIE && !Platform.isEdge)
@@ -749,8 +767,18 @@ class FlowSprite extends Sprite {
 			if (header[1] == 'true') keep = true;
 			return false;
 		});
-		requestQueue.requestPicture(url, fields, keep).then(function(blob) {
-			if (current != generation || !isCurrentWidget(widget)) return;
+		function deliver(blob : js.html.Blob) : Void {
+			if (current != generation || widget != nativeWidget || disposed || isDestroyed()) return;
+			// A settled promise can run between removal and an already queued add.
+			// Let that add deliver the result, or retirement drop it with this generation.
+			if (detached) {
+				pendingDelivery = function() deliver(blob);
+				return;
+			}
+			if (blob == null) {
+				onError();
+				return;
+			}
 			var hash = url.indexOf('#');
 			pictureBlob = URL.createObjectURL(blob) + (hash < 0 ? '' : url.substr(hash));
 			var mime = StringTools.trim(blob.type.split(';')[0]).toLowerCase();
@@ -768,9 +796,8 @@ class FlowSprite extends Sprite {
 				forceImageElement();
 			};
 			reader.readAsText(blob);
-		}).catchError(function(error) {
-			if (current == generation && isCurrentWidget(widget)) onError();
-		});
+		}
+		requestQueue.requestPicture(url, fields, keep).then(deliver).catchError(function(_) deliver(null));
 	}
 
 	private function releasePictureBlob() : Void {
@@ -869,7 +896,7 @@ class FlowSprite extends Sprite {
 
 	public static function clearPictureRequestCache() {
 		svgHints.clear();
-		plainSvgs = new js.lib.Map();
+		resetSvgInspections();
 		requestQueue.clearCache();
 	}
 }

@@ -142,6 +142,32 @@ async function checkFlowPictures(f) {
 
   // The HTML renderer's legacy image repair uses the same filename rule.
   f.pictureRenderer('html');
+  // A failed shared read can settle while a move is waiting to finish. The
+  // removed consumer must not swallow the error for the moving one or a preload.
+  for (const before of [true,false]) {
+    const url = `missing.SvG?move=${before}`, callsBefore = calls.length;
+    const events = [];
+    const make = (id, preload=false) => f.picture(url,false,()=>events.push('unexpected load'),
+      () => events.push(id),preload,'',[['X-Palette','red'],['keepInRequestCache','true']]);
+    const moving = stage.addChild(make('moving')), removed = stage.addChild(make('removed'));
+    const preload = make('preload',true);
+    check(calls.length, callsBefore+1);
+    const fail = xhr => { xhr.status = 404; deliver(xhr,null); };
+    fail(calls.at(-1));
+    // Let the download and queue reject, leaving the picture handlers queued.
+    await Promise.resolve(); await Promise.resolve();
+    const attach = () => stage.addChild(moving);
+    if (before) queueMicrotask(attach);
+    stage.removeChild(moving); stage.removeChild(removed);
+    if (!before) queueMicrotask(attach);
+    await new Promise(resolve => setTimeout(resolve,0));
+    check(calls.length,callsBefore+(before ? 1 : 2));
+    if (!before) fail(calls.at(-1));
+    await new Promise(resolve => setTimeout(resolve,0));
+    check(JSON.stringify(events.sort()), '["moving","preload"]');
+    check(moving.failed,true);
+    stage.removeChild(moving); moving.destroy(); removed.destroy(); preload.destroy();
+  }
   for (const enabled of [true, false, true]) {
     f.enable(enabled);
     const before = calls.length;

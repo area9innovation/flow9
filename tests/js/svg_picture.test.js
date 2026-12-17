@@ -176,6 +176,50 @@ test('header pictures inspect their queued response once and isolate pending and
 	assert.deepEqual(reads.sort(), ['blue','blue','blue','red','repair'].map(value => [value,null]));
 });
 
+test('a kept header picture survives reattachment on either side of the removal microtask', async t => {
+	const url = pageOrigin + '/keep?format=svg#right.view', requests = [];
+	const page = await openPicture(t, url, 1, async request => {
+		const red = await request.headerValue('X-Palette') === 'red';
+		return atlas('').replace('fill="red"', red ? 'fill="red"' : 'fill="blue"');
+	}, 'image/svg+xml', requests, {headers:{'cache-control':'public, max-age=600'}});
+	requests.length = 0;
+	const results = await page.evaluate(async url => {
+		const root = RenderSupport.mainRenderClip(), other = RenderSupport.makeClip();
+		root.addChild(other);
+		const headers = [['keepInRequestCache','true'],['X-Palette','red']];
+		const results = [], live = new Set(), create = URL.createObjectURL, revoke = URL.revokeObjectURL;
+		URL.createObjectURL = blob => { const src = create(blob); live.add(src); return src; };
+		URL.revokeObjectURL = src => { live.delete(src); revoke(src); };
+		for (const order of ['prime','sync','before','after','repeat','later']) {
+			const events = [];
+			const clip = RenderSupport.makePicture(url,false,(w,h) => events.push([w,h]), e => events.push(e),false,'',headers);
+			root.addChild(clip);
+			const attach = () => other.addChild(clip);
+			if (order === 'before' || order === 'repeat') queueMicrotask(attach);
+			if (order !== 'prime') root.removeChild(clip);
+			if (order === 'sync') attach();
+			if (order === 'after') queueMicrotask(attach);
+			if (order === 'later') setTimeout(attach, 0);
+			if (order === 'repeat') queueMicrotask(() => { root.addChild(clip); attach(); });
+			const deadline = performance.now()+3000;
+			while (!events.length && performance.now() < deadline) await new Promise(requestAnimationFrame);
+			if (!clip.loaded) throw Error(`no loaded picture: ${order} ${JSON.stringify(events)}`);
+			const ctx = document.createElement('canvas').getContext('2d');
+			ctx.drawImage(clip.nativeWidget,0,0);
+			const red = ctx.getImageData(0,0,1,1).data[0];
+			clip.parent.removeChild(clip);
+			await Promise.resolve();
+			clip.destroy();
+			results.push([events,red,live.size]);
+		}
+		FlowSprite.clearPictureRequestCache();
+		root.removeChild(other); other.destroy();
+		return results;
+	},url);
+	assert.deepEqual(results,Array.from({length:6}, () => [[[8,4]],255,0]));
+	assert.deepEqual(requests,['xhr']);
+});
+
 test('moving a header picture preserves its blob and removing a shared consumer releases it', async t => {
 	const url = pageOrigin + '/move?format=svg#right.view';
 	const requests = [];
