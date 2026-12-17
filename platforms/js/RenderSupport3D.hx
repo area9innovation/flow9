@@ -470,12 +470,20 @@ class RenderSupport3D {
 	public static function make3DTextureLoader(stage : ThreeJSStage, url : String, onLoad : Dynamic -> Void, parameters : Array<Array<String>>) : Texture {
 		var manager = ThreeJSStage.getLoadingManager();
 		var loadingCache : Map<String, Dynamic> = untyped manager.cache;
-		var dds = StringTools.endsWith(url, ".dds");
-		var pvr = !dds && StringTools.endsWith(url, ".pvr");
-		var compressed = dds || pvr;
-		var cacheKey = compressed ? FlowThreeFiles.cacheKey(url, "compressed-texture") : url;
+		var cacheKey = FlowThreeFiles.cacheKey(url, "texture");
 
 		var texture : Texture = LOADING_CACHE_ENABLED ? loadingCache.get(cacheKey) : null;
+		if (texture != null && untyped texture.loaded && parameters.length == 0) {
+			onLoad(texture);
+			return texture;
+		}
+		return configureTextureLoader(stage, manager, loadingCache, cacheKey, texture, url, onLoad, parameters);
+	}
+
+	// Keep the direct hit above out of the closures needed for deferred loading
+	// and evaluation of texture parameters.
+	private static function configureTextureLoader(stage : ThreeJSStage, manager : Dynamic, loadingCache : Map<String, Dynamic>, cacheKey : String,
+		texture : Texture, url : String, onLoad : Dynamic -> Void, parameters : Array<Array<String>>) : Texture {
 		if (texture != null) {
 			if (untyped texture.loaded) {
 				for (par1 in parameters) {
@@ -492,11 +500,12 @@ class RenderSupport3D {
 			}
 			return texture;
 		} else {
+			var compressed = cacheKey != url;
 			var loader : Dynamic =
-				if (dds) {
+				if (StringTools.endsWith(url, ".dds")) {
 					texture = new CompressedTexture();
 					js.Syntax.code("new THREE.DDSLoader({0})", manager);
-				} else if (pvr) {
+				} else if (StringTools.endsWith(url, ".pvr")) {
 					texture = new CompressedTexture();
 					js.Syntax.code("new THREE.PVRLoader({0})", manager);
 				} else {
@@ -544,7 +553,7 @@ class RenderSupport3D {
 
 			var onLoad = function() {
 				if (compressed) {
-					var key = FlowThreeFiles.cacheKey(url, "compressed-texture");
+					var key = FlowThreeFiles.cacheKey(url, "texture");
 					if (LOADING_CACHE_ENABLED && loadingCache.exists(key)) onLoadFn(key, loadingCache[key]);
 					else FlowThreeFiles.loadCompressed(loader, url, function(t) onLoadFn(key, t));
 				} else loader.load(url, function(t) onLoadFn(cacheKey, t));

@@ -3,31 +3,43 @@ import js.three.CompressedTexture;
 import js.three.ObjectLoader;
 
 private typedef ModelFileListener = { loaded : Dynamic -> Void, failed : Dynamic -> Void };
-private typedef ModelKey = { type : String, enabled : Bool, key : String };
+private typedef ModelKey = { type : String, enabled : Bool, base : String, key : String };
 
 class FlowThreeFiles {
 	// Repeated parsed-model hits shouldn't have to run the browser URL parser again.
 	// Keep only short keys, never the resources, and re-resolve after a <base> change.
-	static var keys = new js.lib.Map<String, ModelKey>();
-	static var keyBase : String;
+	static var keys : Map<String, ModelKey> = new Map();
+	static var keyCount = 0;
+	static var bases = Browser.document.getElementsByTagName("base");
+	static var httpPage = Browser.location.protocol == "https:" || Browser.location.protocol == "http:";
 
 	// Three's shared transport cache and Flow's parsed-model cache also need the representation
 	// type: the same URL can be requested as scene text, a glTF buffer, or a parsed object.
-	public static function cacheKey(url : String, type : String) : String {
+	public static inline function cacheKey(url : String, type : String) : String {
 		var enabled = FlowXhr.httpStarted && FlowXhr.credentialsEnabled;
-		var base = Browser.document.baseURI;
-		if (base != keyBase) {
-			keys.clear();
-			keyBase = base;
-		}
+		// Root-relative files on an HTTP page without a <base> keep the same
+		// origin through history changes. The collection is live, even before
+		// mutation callbacks would run. Avoid serializing baseURI on every hit.
 		var previous = keys.get(url);
-		if (previous != null && previous.type == type && previous.enabled == enabled) return previous.key;
+		return if (previous != null && previous.type == type && previous.enabled == enabled &&
+			(previous.base == null ? bases.length == 0 : previous.base == Browser.document.baseURI)) previous.key;
+		else makeKey(url, type, enabled, previous == null);
+	}
 
+	static function makeKey(url : String, type : String, enabled : Bool, fresh : Bool) : String {
+		// Ordinary TextureLoader uses an image element, not the file transport.
+		if (type == "texture" && !StringTools.endsWith(url, ".dds") && !StringTools.endsWith(url, ".pvr")) return url;
+
+		var base = Browser.document.baseURI;
 		var absolute = try new js.html.URL(url, base).href catch (e : Dynamic) url;
 		var key = "\x00flow:" + (enabled ? "include:" : "same-origin:") + type + ":" + absolute;
-		if (url != null && url.length <= 512 && key.length <= 512) {
-			if (keys.size >= 128) keys.clear();
-			keys.set(url, { type: type, enabled: enabled, key: key });
+		if (url != null && url.length <= 512 && key.length <= 512 && base.length <= 512) {
+			if (fresh && ++keyCount > 128) {
+				keys.clear();
+				keyCount = 1;
+			}
+			if (httpPage && url.charAt(0) == "/" && bases.length == 0) base = null;
+			keys.set(url, { type: type, enabled: enabled, base: base, key: key });
 		}
 		return key;
 	}
