@@ -425,11 +425,8 @@ for (const oldWorker of [false, true]) {
   });
 }
 
-test('worker ACK commits only subscription metadata and cleanup removes abandoned clients', async t => {
-  const site = await messagingSite(t, {optedIn: true});
-  const first = await site.open(), second = await site.open();
-  await first.addScriptTag({url: site.origin + '/js/db-helper.js'});
-  const records = () => first.evaluate(async () => {
+function subscriptionRecords(page) {
+  return page.evaluate(async () => {
     const db = await openBadgeDB();
     return new Promise((resolve, reject) => {
       const read = db.transaction('badge').objectStore('badge').getAll();
@@ -437,6 +434,13 @@ test('worker ACK commits only subscription metadata and cleanup removes abandone
       read.onerror = () => reject(read.error);
     });
   });
+}
+
+test('worker ACK commits only subscription metadata and cleanup removes abandoned clients', async t => {
+  const site = await messagingSite(t, {optedIn: true});
+  const first = await site.open(), second = await site.open();
+  await first.addScriptTag({url: site.origin + '/js/db-helper.js'});
+  const records = () => subscriptionRecords(first);
   for (const page of [first, second]) {
     await page.evaluate(() => subscribe());
     await page.waitForFunction(() => acks === 1);
@@ -451,6 +455,50 @@ test('worker ACK commits only subscription metadata and cleanup removes abandone
   await background(first);
   assert.deepEqual(await records(), []);
 });
+
+for (const persistent of [false, true]) {
+  test(persistent ? 'unsubscribe reports failure after two aborted deletes' : 'unsubscribe retries an aborted delete and stays disposed across idle wake', async t => {
+    const site = await messagingSite(t);
+    const page = await site.open();
+    const worker = await stoppedWorkerFixture(page, site.origin);
+    await page.addScriptTag({url: site.origin + '/js/db-helper.js'});
+    await page.evaluate(() => {
+      window.replies = []; window.forwarded = [];
+      navigator.serviceWorker.addEventListener('message', ({data}) => {
+        if (data.action === 'unsubscribe_from_messages') replies.push(data.status);
+        if (data.action === 'flow_background_notification') forwarded.push(data.payload.data.label);
+      });
+      subscribe();
+    });
+    await page.waitForFunction(() => acks === 1);
+    const sw = page.context().serviceWorkers()[0];
+    await sw.evaluate(persistent => {
+      const remove = IDBObjectStore.prototype.delete;
+      self.attempts = 0;
+      IDBObjectStore.prototype.delete = function(key) {
+        const request = remove.call(this, key);
+        // A successful request is not a committed removal.
+        if (++attempts === 1 || persistent) request.onsuccess = () => this.transaction.abort();
+        return request;
+      };
+    }, persistent);
+    await page.evaluate(() => { disposeBackground(); disposeBackground(); });
+    await page.waitForFunction(() => replies.length > 0);
+    assert.equal(await sw.evaluate(() => attempts), 2);
+    assert.deepEqual(await page.evaluate(() => replies), [persistent ? 'Failed' : 'OK']);
+    assert.equal((await subscriptionRecords(page)).length, persistent ? 1 : 0);
+    await background(page, 'disposed');
+    if (!persistent) {
+      await worker.stop();
+      await worker.push('wake');
+      await page.waitForFunction(async () => await getBadgeCount() === 2);
+      await background(page, 'after wake');
+      assert.deepEqual(await subscriptionRecords(page), []);
+      assert.deepEqual(await page.evaluate(() => forwarded), []);
+    }
+    assert.deepEqual(await page.evaluate(() => [messages, errors]), [[], []]);
+  });
+}
 
 async function flushTimers(page, expected) {
   const count = await page.evaluate(() => new Promise(resolve => {

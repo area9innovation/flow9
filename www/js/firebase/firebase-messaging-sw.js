@@ -256,9 +256,13 @@ self.addEventListener('message', function(event) {
     }
   } else if (event.data && event.data.action == "unsubscribe_from_messages") {
     const clientId = event.source && event.source.id;
+    const subscriptionId = event.data.subscriptionId;
     legacyBackgroundPorts.delete(clientId || (event.ports && event.ports[0]));
-    if (clientId && typeof event.data.subscriptionId === 'string') {
-      event.waitUntil(removeSubscriber(clientId, event.data.subscriptionId).then(
+    if (clientId && typeof subscriptionId === 'string') {
+      // Retry once in a fresh transaction. A new subscription may have
+      // committed after the abort, so repeat the ID check as well as the delete.
+      const remove = () => removeSubscriber(clientId, subscriptionId);
+      event.waitUntil(remove().catch(remove).then(
         () => respond({action: 'unsubscribe_from_messages', status: 'OK'}),
         () => respond({action: 'unsubscribe_from_messages', status: 'Failed'})));
     } else {
