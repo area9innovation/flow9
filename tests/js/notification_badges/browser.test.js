@@ -195,12 +195,11 @@ const localWorkerSdk = `
     }));
   });`;
 
-async function messagingSite(t, {oldPage = false, oldWorker = false, optedIn = false, holdBadgeInstall = false, holdLegacyTimers = false} = {}) {
-    // In this fixture only, give the test control over when the released
-    // worker's already-scheduled forwarding callbacks run. The worker code is unchanged.
+async function messagingSite(t, {oldPage = false, oldWorker = false, optedIn = false, holdBadgeInstall = false, holdDelay = 0} = {}) {
+    // Give the test control over when the worker's forwarding callbacks run.
     const timerGate = `
       const held = [], schedule = self.setTimeout.bind(self);
-      self.setTimeout = (fn, delay, ...args) => delay === 400 ? held.push(() => fn(...args)) : schedule(fn, delay, ...args);
+      self.setTimeout = (fn, delay, ...args) => delay === ${holdDelay} ? held.push(() => fn(...args)) : schedule(fn, delay, ...args);
       self.addEventListener('message', e => {
         if (e.data.action === 'fixture-flush') {
           const timers = held.splice(0);
@@ -214,7 +213,7 @@ async function messagingSite(t, {oldPage = false, oldWorker = false, optedIn = f
         const increment = window.incrementBadgeCount;
         window.incrementBadgeCount = () => window.lastPageIncrement = increment();
       }`,
-      '/js/firebase/firebase-messaging-sw.js': (holdLegacyTimers ? timerGate : '') + localWorkerSdk + (oldWorker ? legacyWorker : messagingWorker),
+      '/js/firebase/firebase-messaging-sw.js': (holdDelay ? timerGate : '') + localWorkerSdk + (oldWorker ? legacyWorker : messagingWorker),
       '/js/firebase/firebase-messaging-badge-sw.js': (holdBadgeInstall ? `
         let release; const gate = new Promise(resolve => { release = resolve; });
         self.addEventListener('install', e => e.waitUntil(gate));
@@ -453,8 +452,56 @@ test('worker ACK commits only subscription metadata and cleanup removes abandone
   assert.deepEqual(await records(), []);
 });
 
+async function flushTimers(page, expected) {
+  const count = await page.evaluate(() => new Promise(resolve => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = e => {
+      if ('flushed' in e.data) { channel.port1.close(); resolve(e.data.flushed); }
+    };
+    registration.active.postMessage({action: 'fixture-flush'}, [channel.port2]);
+  }));
+  assert.equal(count, expected);
+}
+
+test('a shared forwarding timer rechecks each subscription after renewal or disposal', async t => {
+  const site = await messagingSite(t, {holdDelay: 10});
+  const first = await site.open(), second = await site.open();
+  await first.addScriptTag({url: site.origin + '/js/db-helper.js'});
+  await first.evaluate(() => setBadgeCount(0));
+  for (const page of [first, second]) {
+    await page.evaluate(() => {
+      window.forwarded = [];
+      navigator.serviceWorker.addEventListener('message', e => {
+        if (e.data.action === 'flow_background_notification') forwarded.push(e.data.payload.data.label);
+      });
+      subscribe();
+    });
+    await page.waitForFunction(() => acks === 1);
+  }
+  const pending = background(first, 'pending');
+  await first.waitForFunction(async () => await getBadgeCount() === 1);
+  await first.evaluate(() => { const old = disposeBackground; subscribe(); old(); });
+  await second.evaluate(() => { disposeBackground(); subscribe(); });
+  for (const page of [first, second]) {
+    await page.waitForFunction(() => acks === 2);
+    assert.deepEqual(await page.evaluate(() => forwarded), []);
+  }
+  await flushTimers(first, 1);
+  await pending;
+  const next = background(first, 'next');
+  await first.waitForFunction(async () => await getBadgeCount() === 2);
+  await flushTimers(first, 1);
+  await next;
+  for (const page of [first, second]) {
+    await page.waitForFunction(() => forwarded.includes('next'));
+    const expected = page === first ? ['pending', 'next'] : ['next'];
+    assert.deepEqual(await page.evaluate(() => forwarded), expected);
+    assert.deepEqual(await page.evaluate(() => messages.map(fields => Object.fromEntries(fields).label)), expected);
+  }
+});
+
 test('released worker renewals retain scheduled deliveries only for the active logical subscription', async t => {
-  const site = await messagingSite(t, {oldWorker: true, holdLegacyTimers: true});
+  const site = await messagingSite(t, {oldWorker: true, holdDelay: 400});
   const page = await site.open();
   const cdp = await page.context().newCDPSession(page);
   await page.evaluate(() => {
@@ -466,16 +513,7 @@ test('released worker renewals retain scheduled deliveries only for the active l
     await page.evaluate(() => { subscribe(400); handles.push(disposeBackground); });
     await page.waitForFunction(n => acks === n && requests === n, expected);
   }
-  async function flush(expected) {
-    const count = await page.evaluate(() => new Promise(resolve => {
-      const channel = new MessageChannel();
-      channel.port1.onmessage = e => {
-        if ('flushed' in e.data) { channel.port1.close(); resolve(e.data.flushed); }
-      };
-      registration.active.postMessage({action: 'fixture-flush'}, [channel.port2]);
-    }));
-    assert.equal(count, expected);
-  }
+  const flush = expected => flushTimers(page, expected);
   await enroll(1);
   await background(page, 'control'); await flush(1);
   await page.waitForFunction(() => messages.length === 1);

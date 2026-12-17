@@ -43,9 +43,11 @@ class FirebaseBackgroundSubscription {
                 } else if (event.data.action == 'subscribe_on_messages' && pending == reply) {
                     if (event.data.status == 'OK' && event.data.error == null) {
                         timeout.stop();
+                        timeout = null;
                         pending = null;
                         legacyPort = null;
                         if (event.data.delivery == 'client') {
+                            reply.onmessage = null;
                             reply.close();
                         } else {
                             // A released worker's pending timers retain the port they selected.
@@ -88,8 +90,10 @@ class FirebaseBackgroundSubscription {
     }
 
     public function receiveMessage(event : Dynamic) : Void {
+        // An ACK covers all pending listeners. New listeners append and removal
+        // preserves order, so acknowledged listeners always form a prefix.
         if (!closed && event.source == worker && registration.active == worker && event.data.subscriptionId == id &&
-            Lambda.exists(listeners, function(entry) { return entry.acknowledged; })) onNotification(event.data.payload);
+            listeners.length > 0 && listeners[0].acknowledged) onNotification(event.data.payload);
     }
 
     private function workerChanged(_) : Void {

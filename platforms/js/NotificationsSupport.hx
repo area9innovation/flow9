@@ -293,8 +293,10 @@ class NotificationsSupport {
         }
         if (messaging == null || msg == null || msg.isFirebaseMessaging != true || msg.messageType != 'push-received' || msg.data == null || msg.data.badge == null) return;
         // Use the worker that delivered this message, even if a different one is now active.
-        if (event.source != null && event.source.scriptURL != null &&
-            StringTools.endsWith(new js.html.URL(event.source.scriptURL).pathname, '/firebase-messaging-badge-sw.js')) return;
+        var script : String = event.source != null ? event.source.scriptURL : null;
+        var badgeEntry = '/firebase-messaging-badge-sw.js';
+        if (script != null && script.indexOf(badgeEntry) >= 0 &&
+            StringTools.endsWith(new js.html.URL(script).pathname, badgeEntry)) return;
 
         // These two badge operations are also available in earlier db-helper.js versions.
         var badge = Std.string(msg.data.badge);

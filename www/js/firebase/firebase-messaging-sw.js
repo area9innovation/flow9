@@ -90,6 +90,7 @@ const messaging = firebase.messaging();
 const ownsForegroundBadge = self.flowBadgeWorkerEntry === true;
 
 const legacyBackgroundPorts = new Map();
+const minimumForwardingDelay = 10;
 
 // Keep just live-client subscription metadata, never notification contents. A
 // composite key shares the existing v1 database without changing its count key.
@@ -121,13 +122,49 @@ function removeSubscriber(clientId, subscriptionId) {
   });
 }
 
-async function visitSubscribers(deliver) {
-  const records = await subscriberStore('readonly', store => store.getAll(subscriberRange()));
+async function liveClient(sub) {
+  const client = await clients.get(sub.clientId);
+  if (!client) await removeSubscriber(sub.clientId, sub.subscriptionId);
+  return client;
+}
+
+function readSubscribers() {
+  return subscriberStore('readonly', store => store.getAll(subscriberRange()));
+}
+
+async function forwardToSubscribers(payload) {
+  // Every subscriber waits at least this long. Start that timer at receipt,
+  // alongside discovery, but never move the final ID check ahead of the timer.
+  let timer;
+  const minimumWait = new Promise(resolve => { timer = setTimeout(resolve, minimumForwardingDelay); });
+  const records = await readSubscribers();
+  // Batch tabs ready for the same deadline. A late lookup still needs a fresh
+  // read, as does a subscription with its own longer delay.
+  let batch = records.length > 1 && records.every(sub => sub.delay === minimumForwardingDelay);
+  let validation;
   await Promise.all(records.map(async sub => {
-    const client = await clients.get(sub.clientId);
-    if (!client) return removeSubscriber(sub.clientId, sub.subscriptionId);
-    if (deliver) await deliver(client, sub);
+    try {
+      const client = await liveClient(sub);
+      if (!client) return;
+      if (batch) {
+        if (!validation) validation = minimumWait.then(async () => {
+          batch = false;
+          const rows = await readSubscribers();
+          return new Map(rows.map(row => [row.clientId, row.subscriptionId]));
+        });
+        if ((await validation).get(sub.clientId) !== sub.subscriptionId) return;
+      } else {
+        if (sub.delay === minimumForwardingDelay) await minimumWait;
+        else await new Promise(resolve => setTimeout(resolve, sub.delay));
+        const current = await subscriberStore('readonly', store => store.get(subscriberKey(sub.clientId)));
+        if (!current || current.subscriptionId !== sub.subscriptionId) return;
+      }
+      client.postMessage({action: 'flow_background_notification', subscriptionId: sub.subscriptionId, payload});
+    } catch (err) {
+      logMessage('Failed to forward background message to a subscribed client', err);
+    }
   }));
+  clearTimeout(timer);
 }
 
 // Activation denotes a version handoff. Ordinary idle stop/wake does not run
@@ -145,16 +182,7 @@ function logMessage(message, data) {
 
 // Critical: Handle background messages - This is the main FCM handler
 messaging.onBackgroundMessage(function(payload) {
-  logMessage('FCM Background message received', payload);
-
-  // Send message to client for internal handling
-  const deliveries = [visitSubscribers(async (client, sub) => {
-    await new Promise(resolve => setTimeout(resolve, sub.delay));
-    const current = await subscriberStore('readonly', store => store.get(subscriberKey(sub.clientId)));
-    if (current && current.subscriptionId === sub.subscriptionId) {
-      client.postMessage({action: 'flow_background_notification', subscriptionId: sub.subscriptionId, payload});
-    }
-  }).catch(err => logMessage('Failed to forward background message to a subscribed client', err))];
+  const deliveries = [forwardToSubscribers(payload).catch(err => logMessage('Failed to read background subscriptions', err))];
   legacyBackgroundPorts.forEach(function(sub, key) {
     deliveries.push(new Promise(resolve => setTimeout(resolve, sub.delay)).then(async () => {
       if (legacyBackgroundPorts.get(key) !== sub) return;
@@ -189,8 +217,6 @@ self.addEventListener('push', function(event) {
 
 // Enhanced message handling specifically
 self.addEventListener('message', function(event) {
-  logMessage('Received message', event);
-  
   var respond = function(data) {
     try {
       if (event.ports && event.ports.length > 0) {
@@ -207,19 +233,21 @@ self.addEventListener('message', function(event) {
 
   if (event.data && event.data.action == "subscribe_on_messages" && typeof event.data.delay !== "undefined" && event.data.delay !== null) {
     var delay = event.data.delay;
-    if (delay < 10) delay = 10;
+    if (delay < minimumForwardingDelay) delay = minimumForwardingDelay;
     
     const clientId = event.source && event.source.id;
     const port = event.ports && event.ports[0];
     const subscriptionId = event.data.subscriptionId;
     if (clientId && port && typeof subscriptionId === 'string') {
-      event.waitUntil(subscriberStore('readwrite', store => store.put({clientId, subscriptionId, delay}, subscriberKey(clientId)))
-        .then(() => {
-          legacyBackgroundPorts.delete(clientId);
-          respond({action: 'subscribe_on_messages', status: 'OK', delivery: 'client'});
-          // Clean records left by navigated/closed pages even if no push arrives.
-          return visitSubscribers().catch(err => logMessage('Failed to prune subscriptions', err));
-        }, () => respond({action: 'subscribe_on_messages', status: 'Failed'})));
+      event.waitUntil(subscriberStore('readwrite', store => {
+        store.put({clientId, subscriptionId, delay}, subscriberKey(clientId));
+        return store.getAll(subscriberRange());
+      }).then(records => {
+        legacyBackgroundPorts.delete(clientId);
+        respond({action: 'subscribe_on_messages', status: 'OK', delivery: 'client'});
+        // Prune using the committed snapshot, even if no push arrives.
+        return Promise.all(records.map(liveClient)).catch(err => logMessage('Failed to prune subscriptions', err));
+      }, () => respond({action: 'subscribe_on_messages', status: 'Failed'})));
     } else if (clientId || port) {
       legacyBackgroundPorts.set(clientId || port, { clientId, port, delay });
       respond({ action: "subscribe_on_messages", status: "OK" });
