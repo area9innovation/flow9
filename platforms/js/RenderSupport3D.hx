@@ -343,15 +343,13 @@ class RenderSupport3D {
 		var manager = ThreeJSStage.getLoadingManager();
 		var loadingCache : ParsedCache = untyped manager.cache;
 		var classic = Platform.isIE || Platform.isEdge || Platform.isMobile;
-		// OBJLoader2 resolves the object URL against the page location before loading it.
-		var resolvedObj = classic ? objUrl : new js.html.URL(objUrl, Browser.location.href).href;
-		var entry = FlowThreeFiles.lookup(loadingCache, resolvedObj, "obj", mtlUrl);
+		var entry = FlowThreeFiles.lookup(loadingCache, objUrl, classic ? "obj" : "obj2", mtlUrl);
 		var credentialVersion = FlowXhr.credentialVersion;
 
 		if (entry.value != null) {
 			onLoad(entry.value);
 		} else {
-			var onLoadFn = function(obj : Dynamic) {
+			var onLoadFn = function(obj : Dynamic, consistent : Bool) {
 				if (obj.name == "" && obj.uuid != null) {
 					obj.name = obj.uuid;
 				}
@@ -359,7 +357,7 @@ class RenderSupport3D {
 				Object3DHelper.invalidateStage(obj);
 				Object3DHelper.emit(obj, "loaded");
 
-				if (LOADING_CACHE_ENABLED && credentialVersion == FlowXhr.credentialVersion) {
+				if (LOADING_CACHE_ENABLED && consistent && credentialVersion == FlowXhr.credentialVersion) {
 					FlowThreeFiles.store(loadingCache, entry, obj);
 				}
 
@@ -367,7 +365,7 @@ class RenderSupport3D {
 			}
 
 			function load(mtl : Dynamic, obj : Dynamic, ?bridge : Dynamic) {
-				FlowThreeFiles.loadObject(manager, resolvedObj, mtlUrl, onLoadFn, mtl, obj, bridge);
+				FlowThreeFiles.loadObject(manager, entry, onLoadFn, mtl, obj, bridge);
 			}
 			if (classic) {
 				load(js.Syntax.code("new THREE.MTLLoader({0})", manager), js.Syntax.code("new THREE.OBJLoader({0})", manager));

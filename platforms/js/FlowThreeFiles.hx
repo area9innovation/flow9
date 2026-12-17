@@ -7,13 +7,48 @@ private typedef ModelFileListener = { loaded : Dynamic -> Void, failed : Dynamic
 // The returned scene or texture keeps just the token, not a reference to
 // the entry or its index. Its identity distinguishes reloads of the same URL.
 typedef ParsedModel = {
-	url : String, material : String, base : String, index : Map<String, ParsedModel>,
+	url : String, material : String, base : String, location : String, source : String, index : ParsedIndex,
 	token : { id : String }, value : Dynamic
 };
 
+// Mesh and material are independent dimensions. Create a material table only
+// when the first pair is published; drop it when the last pair is evicted.
+class ParsedIndex extends haxe.ds.StringMap<ParsedModel> {
+	public final pairs = new Map<String, js.lib.Map<String, ParsedModel>>();
+
+	public inline function find(url : String, material : String) : ParsedModel {
+		return if (material == null) get(url) else {
+			var variants = pairs.get(url);
+			variants == null ? null : variants.get(material);
+		};
+	}
+
+	public function add(entry : ParsedModel) {
+		if (entry.material == null) set(entry.url, entry);
+		else {
+			var variants = pairs.get(entry.url);
+			if (variants == null) {
+				variants = new js.lib.Map();
+				pairs.set(entry.url, variants);
+			}
+			variants.set(entry.material, entry);
+		}
+	}
+
+	public function discard(entry : ParsedModel) {
+		if (find(entry.url, entry.material) != entry) return;
+		if (entry.material == null) remove(entry.url);
+		else {
+			var variants = pairs.get(entry.url);
+			variants.delete(entry.material);
+			if (variants.size == 0) pairs.remove(entry.url);
+		}
+	}
+}
+
 class ParsedCache extends haxe.ds.StringMap<ParsedModel> {
-	public final include : haxe.DynamicAccess<Map<String, ParsedModel>> = {};
-	public final anonymous : haxe.DynamicAccess<Map<String, ParsedModel>> = {};
+	public final include : haxe.DynamicAccess<ParsedIndex> = {};
+	public final anonymous : haxe.DynamicAccess<ParsedIndex> = {};
 }
 
 class FlowThreeFiles {
@@ -25,14 +60,22 @@ class FlowThreeFiles {
 		return "\x00flow:" + (enabled ? "include:" : "same-origin:") + type + ":" + absolute;
 	}
 
-	// Keep one URL spelling per live parsed entry, scoped to this manager,
-	// representation and credential mode. Never index pending or raw files.
+	static inline function withSpelling(url : String, resolved : String) : String {
+		return url.length + ":" + url + resolved;
+	}
+
+	static inline function sameBase(entry : ParsedModel) : Bool {
+		return entry.base == null ? bases.length == 0 : entry.base == Browser.document.baseURI;
+	}
+
+	// Unlike the file bytes, parsed models are mutable. Keep the caller's
+	// spelling and both parts of an OBJ/material pair in the lookup.
 	public static inline function lookup(cache : ParsedCache, url : String, type : String, ?material : String) : ParsedModel {
 		var enabled = FlowXhr.httpStarted && FlowXhr.credentialsEnabled;
 		var index = (enabled ? cache.include : cache.anonymous)[type];
-		var previous = index == null ? null : index.get(url);
-		return if (previous != null && RenderSupport3D.LOADING_CACHE_ENABLED && (type != "obj" || previous.material == material) &&
-			(previous.base == null ? bases.length == 0 : previous.base == Browser.document.baseURI)) previous;
+		var previous = index == null ? null : index.find(url, material);
+		return if (previous != null && RenderSupport3D.LOADING_CACHE_ENABLED && sameBase(previous) &&
+			(type != "obj2" || previous.location == null || previous.location == Browser.location.href)) previous;
 		else makeKey(cache, url, type, material, enabled);
 	}
 
@@ -40,40 +83,41 @@ class FlowThreeFiles {
 		// Ordinary TextureLoader uses an image element, not the file transport.
 		var image = type == "texture" && !StringTools.endsWith(url, ".dds") && !StringTools.endsWith(url, ".pvr");
 		var base = Browser.document.baseURI;
-		var id = image ? url : resolvedKey(url, type, enabled, base);
-		if (type == "obj") id = haxe.Json.stringify([id, resolvedKey(material, "mtl", enabled, base)]);
+		// OBJLoader2 resolves the mesh against the page location, even with
+		// a <base> element. The material still uses the document base.
+		var location = type == "obj2" ? Browser.location.href : null;
+		var source = location == null ? url : new js.html.URL(url, location).href;
+		var id = image ? url : withSpelling(url, resolvedKey(source, type, enabled, base));
+		if (material != null) id = haxe.Json.stringify([id, material, resolvedKey(material, "mtl", enabled, base)]);
 		// Root-relative HTTP URLs only need to check the live <base> collection.
-		if (httpPage && url.charAt(0) == "/" && type != "obj" && bases.length == 0) base = null;
+		if (httpPage && url.charAt(0) == "/") {
+			location = null;
+			if ((material == null || material.charAt(0) == "/") && bases.length == 0) base = null;
+		}
 		var indexes = enabled ? cache.include : cache.anonymous;
 		var index = indexes[type];
-		if (index == null) indexes[type] = index = new Map<String, ParsedModel>();
+		if (index == null) indexes[type] = index = new ParsedIndex();
 		var entry = RenderSupport3D.LOADING_CACHE_ENABLED ? cache.get(id) : null;
-		if (entry == null) return { url: url, material: material, base: base, index: index, token: {id: id}, value: null };
-		// An alias or base change resolved to the same model. Replace its
-		// shortcut rather than accumulating every spelling that ever hit it.
-		unindex(entry);
-		entry.url = url;
-		entry.material = material;
+		if (entry == null) return { url: url, material: material, base: base, location: location, source: source, index: index, token: {id: id}, value: null };
+		// The base changed but the same input still resolves to this model.
+		entry.index.discard(entry);
 		entry.base = base;
+		entry.location = location;
 		entry.index = index;
-		index.set(url, entry);
+		index.add(entry);
 		return entry;
-	}
-
-	static function unindex(entry : ParsedModel) {
-		if (entry.index.get(entry.url) == entry) entry.index.remove(entry.url);
 	}
 
 	public static function store(cache : ParsedCache, entry : ParsedModel, value : Dynamic) {
 		var old = cache.get(entry.token.id);
 		if (old != null && old != entry) {
-			unindex(old);
+			old.index.discard(old);
 			old.value = null;
 		}
 		value.cacheId = entry.token;
 		entry.value = value;
 		cache.set(entry.token.id, entry);
-		entry.index.set(entry.url, entry);
+		entry.index.add(entry);
 	}
 
 	public static function evict(object : Dynamic) {
@@ -87,7 +131,7 @@ class FlowThreeFiles {
 		var current : ParsedModel = cache.get(token.id);
 		if (current != null && current.token == token) {
 			cache.remove(token.id);
-			unindex(current);
+			current.index.discard(current);
 			current.value = null;
 		}
 	}
@@ -97,7 +141,7 @@ class FlowThreeFiles {
 	// Three r119's nested FileLoaders share pending requests by URL alone, even
 	// with Cache disabled. Scope just the file transport; use Three's parsers
 	// and leave image requests and page-owned loaders alone.
-	static function read(manager : Dynamic, url : String, binary : Bool, loaded : Dynamic -> Void, failed : Dynamic -> Void) : Void {
+	static function read(manager : Dynamic, url : String, binary : Bool, loaded : Dynamic -> Void, failed : Dynamic -> Void, ?texture : Bool = false) : Void {
 		var resolved : String = manager.resolveURL(url);
 		if (StringTools.startsWith(resolved, "data:")) {
 			// Preserve FileLoader's data-URI decoder even on browsers without data-URI XHR.
@@ -108,6 +152,8 @@ class FlowThreeFiles {
 		}
 		var key = resolvedKey(resolved, binary ? "arraybuffer" : "text",
 			FlowXhr.httpStarted && FlowXhr.credentialsEnabled, Browser.document.baseURI);
+		// DDS/PVR mipmaps are writable views onto the response buffer.
+		if (texture) key = withSpelling(url, key);
 		var cache : Dynamic = js.Syntax.code("THREE.Cache");
 		var listener = { loaded: loaded, failed: failed };
 		function notify(waiters : Array<ModelFileListener>, data : Dynamic, error : Dynamic) {
@@ -198,9 +244,13 @@ class FlowThreeFiles {
 		}, failed);
 	}
 
-	public static function loadObject(manager : Dynamic, objUrl : String, mtlUrl : String, loaded : Dynamic -> Void,
+	public static function loadObject(manager : Dynamic, entry : ParsedModel, loaded : Dynamic -> Bool -> Void,
 		mtl : Dynamic, obj : Dynamic, ?bridge : Dynamic) {
 		function failed(error : Dynamic) Browser.console.error(error);
+		// Imports and material loading can run across a navigation. Only cache
+		// the pair if both requests used the context recorded at lookup.
+		var consistent = sameBase(entry);
+		var mtlUrl = entry.material;
 		read(manager, mtlUrl, false, function(text) {
 			var base = js.Syntax.code("THREE.LoaderUtils.extractUrlBase({0})", mtlUrl);
 			var materials = mtl.parse(text, base);
@@ -208,7 +258,13 @@ class FlowThreeFiles {
 				materials.preload();
 				obj.setMaterials(materials);
 			} else obj.addMaterials(bridge.addMaterialsFromMtlLoader(materials));
-			read(manager, objUrl, bridge != null, function(data) loaded(obj.parse(data)), failed);
+			var source = entry.source;
+			if (bridge == null) consistent = consistent && sameBase(entry);
+			else if (entry.location != null && entry.location != Browser.location.href) {
+				source = new js.html.URL(entry.url, Browser.location.href).href;
+				consistent = consistent && source == entry.source;
+			}
+			read(manager, source, bridge != null, function(data) loaded(obj.parse(data), consistent), failed);
 		}, failed);
 	}
 
@@ -234,6 +290,6 @@ class FlowThreeFiles {
 			texture.format = data.format;
 			texture.needsUpdate = true;
 			loaded(texture);
-		}, function(error) Browser.console.error(error));
+		}, function(error) Browser.console.error(error), true);
 	}
 }

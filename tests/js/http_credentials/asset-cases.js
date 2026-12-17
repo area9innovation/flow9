@@ -113,6 +113,32 @@ async function checkFlowAssets(f) {
   await new Promise(resolve => setTimeout(resolve, 10));
   check(loaded, 1); check(calls.at(-1).url, 'mixed.obj'); check(calls.at(-1).withCredentials, true);
   deliver(calls.at(-1), objText('consistent')); check(loaded, 2);
+  // Both inputs are part of a parsed OBJ hit. Changing material shouldn't
+  // force the next lookup to reconstruct either URL or the serialized key.
+  THREE.Cache.enabled = false;
+  const object = (color, fresh=false) => {
+    const count = calls.length;
+    let result;
+    f.object(null, 'part.obj', color+'.mtl', value => { result = value; });
+    if (fresh) {
+      deliver(calls.at(-1), `newmtl paint\nKd ${color} 0 0\n`);
+      deliver(calls.at(-1), objText('part'));
+    }
+    check(calls.length, count + (fresh ? 2 : 0));
+    check(result.children[0].material.color.r, color);
+    return result;
+  };
+  const parts = [object(0,true), object(1,true)];
+  const original = window.URL;
+  let resolutions = 0;
+  try {
+    window.URL = new Proxy(original,{construct(target,args) { resolutions++; return new target(...args); }});
+    for (const color of [0,0,1,0,1]) check(object(color),parts[color]);
+    check(resolutions,0);
+  } finally { window.URL = original; }
+  Object3DHelper.dispose(parts[0]);
+  check(object(1),parts[1]);
+  object(0,true);
   f.useClassicObj(false);
 
   // Ordinary textures and the six cube faces use image elements, not the FileLoader transport.
@@ -124,10 +150,10 @@ async function checkFlowAssets(f) {
     const cube = await new Promise(done => f.cube(null, url, url, url, url, url, url, done, []));
     check(cube.image.length, 6); check(cube.image[5].width, 1); check(calls.length, count);
   } finally { URL.revokeObjectURL(url); }
-  checkParsedModels(f);
+  await checkParsedModels(f);
 }
 
-function checkParsedModels(f) {
+async function checkParsedModels(f) {
   const base = document.createElement('base');
   const originalURL = window.URL;
   let parses = 0;
@@ -153,9 +179,18 @@ function checkParsedModels(f) {
     for (let pass=0; pass<3; ++pass) names.forEach((name,i) => check(pixel(read(name)),i));
     check(parses, 0); // all 144 models are still live, despite twice as many file/parsed keys
 
-    check(pixel(read('./large/0.dds')), 0);
+    // Equivalent files, independent mutable placements. Repeating the exact
+    // same input still hits the same object, including after sibling disposal.
+    const alias = './large/0.dds';
+    read(alias,0);
+    const left = read(names[0]), right = read(alias);
+    right.offset.x = .75;
+    check(left.offset.x,0); check(read(alias),right);
     Object3DHelper.dispose(textures[0]);
+    check(read(alias),right);
     check(pixel(read(names[0], 200)), 200);
+    Object3DHelper.dispose(right);
+    check(pixel(read(names[0])),200);
     f.enable(false);
     check(pixel(read(names[0], 201)), 201); check(calls.at(-1).withCredentials, false);
     f.enable(true);
@@ -164,6 +199,26 @@ function checkParsedModels(f) {
     check(pixel(read(names[0], 202)), 202); check(pixel(read(names[1], 203)), 203);
     base.href = 'https://first.example.test/models/';
     check(pixel(read(names[0])), 200); check(pixel(read(names[1])), 1);
+    const bytes = new TextEncoder().encode(JSON.stringify({asset:{version:'2.0'},scene:0,
+      scenes:[{nodes:[0]}],nodes:[{name:'part'}]}));
+    for (const kind of ['gltf','scene']) {
+      const load = url => new Promise((resolve,reject) => {
+        const before = calls.length;
+        if (kind === 'gltf') f.gltf(null,url,(_,model)=>resolve(model),reject);
+        else f.scene(null,url,resolve);
+        if (calls.length > before) deliver(calls.at(-1),kind === 'gltf' ? bytes.slice().buffer : sceneBody('part'));
+      });
+      const name = 'part.'+kind;
+      const a = await load(name), b = await load('./'+name);
+      const group = new THREE.Group();
+      group.add(a); a.position.x = 1;
+      group.add(b); b.position.x = 12;
+      check(JSON.stringify(group.children.map(child=>child.position.x)), '[1,12]');
+      check(await load(name),a);
+      Object3DHelper.dispose(a);
+      check(await load('./'+name),b); check(b.position.x,12);
+      Object3DHelper.dispose(b);
+    }
     ThreeJSStage.loadingManager = null;
     check(pixel(read(names[1], 204)), 204);
     Object3DHelper.dispose(textures[1]); // stale owner can't evict the new manager's entry

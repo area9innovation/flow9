@@ -8,7 +8,7 @@ To test a compatible host-provided Three.js r119 build, place it in `tests/js/ht
 
 The fixture selects the classic OBJ/MTL path and uses small triangle, DXT1 DDS and PVRTC PVR fixtures. It verifies both request orders, cached and overlapping material/mesh or texture loads, cubemap faces, and changes to the credential setting before texture dispatch or between material and mesh reads.
 
-The parsed cache test keeps 144 textures live and checks that repeated hits need no new requests or URL parsing. It also changes the document base and credential mode, uses a URL alias, disposes textures and replaces the loading manager.
+The parsed cache test keeps 144 textures live and checks that repeated hits need no new requests or URL parsing. It also alternates OBJ materials, changes the document base and credential mode, and replaces the loading manager. Different spellings of the same glTF, scene or texture must allow independent placement, mutation and disposal.
 
 The picture cases compare Flow-created and page-created Pixi textures in Chrome. They cover credential changes while an image is loading, simultaneous cached textures, views and inline images.
 
