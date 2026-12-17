@@ -3287,9 +3287,30 @@ Native.memoryLeakReset();
 		}
 	}
 
+	#if js
+	// The writer needs only the outer kind. Avoid building an RTArray or named
+	// RTStruct for every element; the struct branch reads the actual ID below.
+	private static var binaryArrayKind = RTArray(RTUnknown);
+	private static var binaryStructKind = RTStruct("");
+	private static inline var binaryStructKey = #if readable "_name" #elseif namespace "kind" #else "_id" #end;
+	#end
+
+	private static inline function binaryKind(value : Dynamic) : RuntimeType {
+		#if js
+		return if (value != null && js.Syntax.typeof(value) == "object") {
+			// Keep array precedence and own-field checks consistent with HaxeRuntime.typeOf.
+			if (HaxeRuntime.isArray(value)) binaryArrayKind
+			else if (Reflect.hasField(value, binaryStructKey)) binaryStructKind
+			else HaxeRuntime.typeOf(value);
+		} else HaxeRuntime.typeOf(value);
+		#else
+		return HaxeRuntime.typeOf(value);
+		#end
+	}
+
 	private static function writeBinaryValue(value : Dynamic, buf : StringBuf, ?words : BinaryWords) : Void {
 		if (words != null) words.beginValue();
-		switch ( HaxeRuntime.typeOf(value) ) {
+		switch (binaryKind(value)) {
 			case RTVoid:
 				writeWord(0xFFFF, buf, words);
 			case RTBool:
@@ -3307,7 +3328,7 @@ Native.memoryLeakReset();
 				#end
 			case RTString:
 				writeBinaryString(value, buf, words);
-			case RTArray(t):
+			case RTArray(_):
 				var arr_len = value.length;
 				writeArrayLength(arr_len, buf, words);
 				#if js
@@ -3320,7 +3341,7 @@ Native.memoryLeakReset();
 				#else
 				for (i in 0...arr_len) writeBinaryValue(value[i], buf);
 				#end
-			case RTStruct(n):
+			case RTStruct(_):
 			#if (js && readable)
 				var struct_id = HaxeRuntime._structids_.get(value._name);
 			#elseif namespace
@@ -4140,6 +4161,9 @@ private class BinaryWords {
 	var words : Array<Int>;
 	var pos = 0;
 	var buf : StringBuf;
+	#if js
+	var lastPrefix = "";
+	#end
 
 	public inline function new(buf : StringBuf) {
 		this.buf = buf;
@@ -4162,10 +4186,40 @@ private class BinaryWords {
 		return pos == 0;
 	}
 
+	#if js
+	// Records with the same layout and string length often have the same prefix.
+	// Compare the actual words: an index, field value or tag can differ at any position.
+	function matchesPrefix() : Bool {
+		if (lastPrefix.length != pos) return false;
+		for (i in 0...pos) {
+			if (StringTools.fastCodeAt(lastPrefix, i) != words[i]) return false;
+		}
+		return true;
+	}
+	#end
+
 	public function flush() {
 		#if js
-		words.resize(pos);
-		buf.addSub(js.Syntax.code("String.fromCharCode.apply(null, {0})", words), 0);
+		// Up to a tagged double's worth of words, avoid resizing the scratch array
+		// and expanding it as an argument list for every string or short tail.
+		var part : String;
+		if (pos <= 5) {
+			if (!matchesPrefix()) {
+				lastPrefix = switch (pos) {
+					case 1: String.fromCharCode(words[0]);
+					case 2: js.Syntax.code("String.fromCharCode({0}[0], {0}[1])", words);
+					case 3: js.Syntax.code("String.fromCharCode({0}[0], {0}[1], {0}[2])", words);
+					case 4: js.Syntax.code("String.fromCharCode({0}[0], {0}[1], {0}[2], {0}[3])", words);
+					case 5: js.Syntax.code("String.fromCharCode({0}[0], {0}[1], {0}[2], {0}[3], {0}[4])", words);
+					default: "";
+				};
+			}
+			part = lastPrefix;
+		} else {
+			if (words.length != pos) words.resize(pos);
+			part = js.Syntax.code("String.fromCharCode.apply(null, {0})", words);
+		}
+		buf.addSub(part, 0);
 		pos = 0;
 		#end
 	}

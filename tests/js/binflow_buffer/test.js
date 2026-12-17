@@ -244,6 +244,31 @@ test('buffered array records preserve scalar words, strings and nested output or
 	assert.deepStrictEqual(encode([true]), assemble([0xFFF8, 1, 0xFFFE], [0xFFF7]));
 });
 
+test('short string prefixes use every pending word, including the final array tail', function() {
+	// Consecutive equal prefixes, then a different index, a different length and
+	// a different leading bool. A non-BMP character occupies two wire words.
+	HaxeRuntime.initStruct(70101, 'Caption', ['text'], [RuntimeType.RTString]);
+	const caption = text => ({ _id: 70101, text });
+	const values = [box('ab'), box('cd'), caption('ef'), caption('x'),
+		true, caption('🌱'), false, caption('yz'), true];
+	const expected = [0xFFF8, values.length].concat(
+		[0xFFF4, 0], stringWords('ab'), [0xFFF4, 0], stringWords('cd'),
+		[0xFFF4, 1], stringWords('ef'), [0xFFF4, 1], stringWords('x'),
+		[0xFFFE, 0xFFF4, 1], stringWords('🌱'), [0xFFFD, 0xFFF4, 1], stringWords('yz'), [0xFFFE]);
+	const words = encode(values);
+	assert.deepStrictEqual(bodyOf(words), expected);
+	assert.deepStrictEqual(deserialise(words), values);
+});
+
+test('binary dispatch checks arrays first and requires an own struct marker', function() {
+	const items = [sampleLeaf];
+	items._id = EMPTY_ID;
+	assert.deepStrictEqual(deserialise(encode(items)), [sampleLeaf]);
+	const inherited = Object.create({ _id: EMPTY_ID });
+	assert.throws(() => encode([inherited]), /Cannot serialize/);
+	assert.deepStrictEqual(deserialise(encode([box('ok')])), [box('ok')]);
+});
+
 test('round trip of a big endian buffer', function() {
 	assert.deepStrictEqual(deserialise(encode(sampleNode), false), sampleNode);
 });
