@@ -95,6 +95,30 @@ test('an immutable plain SVG keeps native views and honors cache and credential 
 	assert.equal(inspections(), 3);
 });
 
+test('a full resource timeline preserves fresh inspection evidence without clearing page history', async t => {
+	const requests = [], url = pageOrigin + '/atlas.SvG?format=svg#right.view';
+	const page = await openPicture(t, url, 1, atlas(''), 'image/svg+xml', requests, {
+		headers:{'cache-control':'public, max-age=600, immutable', date:new Date().toUTCString()}
+	});
+	await page.route('**/filler?*', route => route.fulfill({body:'ok'}));
+	const before = await page.evaluate(async () => {
+		// Exhaust Chrome's default capacity with unrelated page activity.
+		for (let i = 0; i < 250; ++i) await (await fetch('/filler?' + i)).text();
+		FlowSprite.clearPictureRequestCache();
+		return performance.getEntriesByType('resource').map(e => e.name);
+	});
+	assert.equal(before.length,250);
+	requests.length = 0;
+	for (let i = 0; i < 2; ++i) assert.deepEqual(await repeatHtml(page,url), [true,255,0,0,255]);
+	assert.equal(requests.filter(kind => kind === 'xhr').length,1);
+	assert.deepEqual(await page.evaluate(() => performance.getEntriesByType('resource').map(e => e.name)),before);
+	// With neither an observer nor a place on the timeline, do not guess age.
+	await page.evaluate(() => { window.PerformanceObserver = undefined; FlowSprite.clearPictureRequestCache(); });
+	requests.length = 0;
+	for (let i = 0; i < 2; ++i) assert.deepEqual(await repeatHtml(page,url), [true,255,0,0,255]);
+	assert.equal(requests.filter(kind => kind === 'xhr').length,2);
+});
+
 test('an inspection from HTTP cache cannot restart an immutable lifetime', async t => {
 	// Routing disables the HTTP cache. Use real loopback responses, including a
 	// server clock two seconds ahead, and change bytes only after max-age.

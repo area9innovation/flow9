@@ -16,7 +16,7 @@ import js.html.URL;
 using DisplayObjectHelper;
 using RequestQueue;
 
-private typedef SvgInspection = { timingUrl : String, start : Float, pending : Int };
+private typedef SvgInspection = { timingUrl : String, start : Float, pending : Int, entry : js.html.PerformanceEntry };
 private typedef SvgFreshness = { wall : Float, monotonic : Float, date : Float, lifetime : Float, size : Float };
 
 class FlowSprite extends Sprite {
@@ -62,6 +62,7 @@ class FlowSprite extends Sprite {
 	private var disposed : Bool = false;
 	private var generation = 0;
 	private var pendingTexture : js.html.XMLHttpRequest;
+	private var cancelInspection : Void -> Void;
 	private var pendingFrame : Void -> Void;
 	private var pendingDelivery : Void -> Void;
 	private var usesTexture = false;
@@ -80,6 +81,7 @@ class FlowSprite extends Sprite {
 	// A public URL can otherwise be reloaded by the page and already decoded again.
 	private static var plainSvgs = new js.lib.Map<String, SvgFreshness>();
 	private static var inspecting = new js.lib.Map<String, SvgInspection>();
+	private static var inspectionObserver : js.html.PerformanceObserver;
 	private static var svgCredentialVersion = 0;
 	public static var ORPHANED_IMAGES_FIX_ENABLED = Util.getParameter("orphaned_images_fix_enabled") != "0";
 
@@ -628,10 +630,48 @@ class FlowSprite extends Sprite {
 	}
 
 	private static function resetSvgInspections() : Void {
+		stopObservingInspections();
 		plainSvgs = new js.lib.Map();
 		inspecting = new js.lib.Map();
 		svgKeyUnits = 0;
 		svgCredentialVersion = FlowXhr.credentialVersion;
+	}
+
+	// The page's Resource Timing buffer may already be full. Share one observer
+	// across active reads, without resizing or clearing the page's timeline.
+	private static function observeInspections() : Void {
+		if (js.Syntax.code("typeof PerformanceObserver !== 'function'")) return;
+		try {
+			inspectionObserver = new js.html.PerformanceObserver(function(list, observer) {
+				if (observer == inspectionObserver) collectInspections(list.getEntries());
+			});
+			if (untyped inspectionObserver.takeRecords == null) stopObservingInspections();
+			else inspectionObserver.observe({entryTypes: ["resource"]});
+		} catch (e : Dynamic) {
+			// Older hosts can still supply an entry through getEntriesByName.
+			stopObservingInspections();
+		}
+	}
+
+	private static function stopObservingInspections() : Void {
+		if (inspectionObserver != null) {
+			inspectionObserver.disconnect();
+			inspectionObserver = null;
+		}
+	}
+
+	private static function collectInspections(entries : Array<js.html.PerformanceEntry>) : Void {
+		for (entry in entries) {
+			if (entry.entryType != "resource") continue;
+			var hash = entry.name.indexOf("#flow-svg-");
+			if (hash < 0) continue;
+			var read = inspecting.get(entry.name.substring(0, hash));
+			if (read == null || entry.name != read.timingUrl) continue;
+			// Observer and timeline can expose the same object. Two distinct
+			// entries for a tag are ambiguous, even if their sizes agree.
+			if (read.entry != null && read.entry != entry) read.timingUrl = null;
+			else read.entry = entry;
+		}
 	}
 
 	// Chrome includes the fragment in Resource Timing, but not in the HTTP
@@ -649,14 +689,16 @@ class FlowSprite extends Sprite {
 		try {
 			var nonce = Browser.window.crypto.getRandomValues(new Uint8Array(16));
 			var tag = key + "#flow-svg-" + untyped nonce.join("-");
-			active = { timingUrl: tag, start: Browser.window.performance.now(), pending: 1 };
+			active = { timingUrl: tag, start: Browser.window.performance.now(), pending: 1, entry: null };
+			if (inspecting.size == 0) observeInspections();
 			inspecting.set(key, active);
 			return active;
 		} catch (e : Dynamic) return null;
 	}
 
 	private static inline function freshSvg(proof : SvgFreshness, now : Float) : Bool {
-		return proof != null && proof.wall > now && proof.monotonic > Browser.window.performance.now();
+		return proof != null && proof.wall > now && Browser.window.performance != null &&
+			(untyped Browser.window.performance.now != null) && proof.monotonic > Browser.window.performance.now();
 	}
 
 	private static function rememberPlainSvg(xhr : js.html.XMLHttpRequest, key : String, started : Float, read : SvgInspection, previous : SvgFreshness) : Void {
@@ -668,9 +710,18 @@ class FlowSprite extends Sprite {
 		var maxAge = ~/^max-age=(\d+)$/;
 		if (directives.length != 3 || !directives.remove("public") || !directives.remove("immutable") || !maxAge.match(directives[0])) return;
 		if (xhr.getResponseHeader("Age") != null || read.timingUrl == null) return;
-		var entries = Browser.window.performance.getEntriesByName(read.timingUrl, "resource");
-		if (entries.length != 1) return;
-		var entry : Dynamic = entries[0];
+		// XHR load can precede delivery of the observer callback. Route all
+		// queued entries, including those for other simultaneous inspections.
+		if (inspectionObserver != null) {
+			try collectInspections(inspectionObserver.takeRecords()) catch (e : Dynamic) {
+				stopObservingInspections();
+				return;
+			}
+		}
+		if (read.timingUrl == null) return;
+		collectInspections(Browser.window.performance.getEntriesByName(read.timingUrl, "resource"));
+		if (read.timingUrl == null || read.entry == null) return;
+		var entry : Dynamic = read.entry;
 		if (entry.initiatorType != "xmlhttprequest" || !(entry.startTime >= read.start) || entry.responseStatus != 200 ||
 			entry.workerStart != 0 || entry.redirectEnd != 0 || !(entry.encodedBodySize > 0)) return;
 
@@ -718,6 +769,7 @@ class FlowSprite extends Sprite {
 			return;
 		}
 
+		if (cancelInspection != null) cancelInspection();
 		releasePictureBlob();
 		// Recreating a widget can resolve the same URL to a new representation.
 		svgImageUrl = null;
@@ -757,17 +809,34 @@ class FlowSprite extends Sprite {
 				} else expiry = null;
 				if (inspections.delete(key)) svgKeyUnits -= key.length;
 			}
-			var read = beginInspection(key);
 			var svgXhr = new js.html.XMLHttpRequest();
-			if (read != null) svgXhr.onloadend = function() {
-				if (--read.pending == 0 && inspecting.get(key) == read) inspecting.delete(key);
-			};
 			if (!Platform.isIE && !Platform.isEdge)
 				svgXhr.overrideMimeType('image/svg+xml');
+			var read = beginInspection(key);
+			function finish() {
+				if (read == null) return;
+				if (--read.pending == 0 && inspecting.get(key) == read) {
+					inspecting.delete(key);
+					if (inspecting.size == 0) stopObservingInspections();
+				}
+				read = null;
+				cancelInspection = null;
+			}
+			if (read != null) {
+				svgXhr.onloadend = finish;
+				cancelInspection = function() {
+					svgXhr.onload = svgXhr.onerror = null;
+					finish();
+					if (untyped svgXhr.abort != null) svgXhr.abort();
+				};
+			}
 
 			svgXhr.onload = function () {
 				// Preloads intentionally have no parent. Only ignore a stale widget or a disposed clip.
-				if (!isCurrentWidget(widget)) return;
+				if (!isCurrentWidget(widget)) {
+					finish();
+					return;
+				}
 
 				try {
 					if (isSvgResponse(svgXhr)) {
@@ -777,15 +846,22 @@ class FlowSprite extends Sprite {
 				} catch (e : Dynamic) {
 					// Fall back to the original image source.
 				}
+				finish();
 				forceImageElement();
 			};
 			svgXhr.onerror = function() {
+				finish();
 				if (isCurrentWidget(widget)) forceImageElement();
 			};
 
-			svgXhr.open('GET', read != null && read.timingUrl != null ? read.timingUrl : url, true);
-			FlowXhr.applyCredentials(svgXhr);
-			svgXhr.send();
+			try {
+				svgXhr.open('GET', read != null && read.timingUrl != null ? read.timingUrl : url, true);
+				FlowXhr.applyCredentials(svgXhr);
+				svgXhr.send();
+			} catch (e : Dynamic) {
+				finish();
+				throw e;
+			}
 		} else {
 			loadImageSource();
 		}
@@ -860,6 +936,7 @@ class FlowSprite extends Sprite {
 	}
 
 	public override function destroy(?options : EitherType<Bool, DestroyOptions>) : Void {
+		if (cancelInspection != null) cancelInspection();
 		if (usesTexture || headers.length != 0) {
 			off("removed", onPictureRemoved);
 			retirePicture();
