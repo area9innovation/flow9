@@ -17,7 +17,7 @@ using DisplayObjectHelper;
 using RequestQueue;
 
 private typedef SvgInspection = { timingUrl : String, start : Float, pending : Int };
-private typedef SvgFreshness = { wall : Float, monotonic : Float };
+private typedef SvgFreshness = { wall : Float, monotonic : Float, date : Float, lifetime : Float, size : Float };
 
 class FlowSprite extends Sprite {
 	private var scrollRect : FlowGraphics;
@@ -655,19 +655,11 @@ class FlowSprite extends Sprite {
 		} catch (e : Dynamic) return null;
 	}
 
-	private static function transferredBody(read : SvgInspection) : Bool {
-		if (read == null || read.timingUrl == null) return false;
-		var entries = Browser.window.performance.getEntriesByName(read.timingUrl, "resource");
-		if (entries.length != 1) return false;
-		var entry : Dynamic = entries[0];
-		// A missing entry, cache hit or 304 (headers only) cannot tell us when
-		// the inspected bytes arrived. Resource Timing charges 300 for headers.
-		return entry.initiatorType == "xmlhttprequest" && entry.startTime >= read.start &&
-			entry.responseStatus == 200 && entry.deliveryType == "" && entry.workerStart == 0 &&
-			entry.redirectEnd == 0 && entry.encodedBodySize > 0 && entry.transferSize == 300 + entry.encodedBodySize;
+	private static inline function freshSvg(proof : SvgFreshness, now : Float) : Bool {
+		return proof != null && proof.wall > now && proof.monotonic > Browser.window.performance.now();
 	}
 
-	private static function rememberPlainSvg(xhr : js.html.XMLHttpRequest, key : String, started : Float, read : SvgInspection) : Void {
+	private static function rememberPlainSvg(xhr : js.html.XMLHttpRequest, key : String, started : Float, read : SvgInspection, previous : SvgFreshness) : Void {
 		if (xhr.status != 200 || xhr.responseURL != key || xhr.getResponseHeader("Vary") != null || xhr.getResponseHeader("Pragma") != null) return;
 		// max-age by itself does not prevent a reload replacing the representation.
 		var policy = xhr.getResponseHeader("Cache-Control");
@@ -675,21 +667,37 @@ class FlowSprite extends Sprite {
 		var directives = ~/\s*,\s*/g.split(policy.toLowerCase());
 		var maxAge = ~/^max-age=(\d+)$/;
 		if (directives.length != 3 || !directives.remove("public") || !directives.remove("immutable") || !maxAge.match(directives[0])) return;
-		if (xhr.getResponseHeader("Age") != null || !transferredBody(read)) return;
+		if (xhr.getResponseHeader("Age") != null || read.timingUrl == null) return;
+		var entries = Browser.window.performance.getEntriesByName(read.timingUrl, "resource");
+		if (entries.length != 1) return;
+		var entry : Dynamic = entries[0];
+		if (entry.initiatorType != "xmlhttprequest" || !(entry.startTime >= read.start) || entry.responseStatus != 200 ||
+			entry.workerStart != 0 || entry.redirectEnd != 0 || !(entry.encodedBodySize > 0)) return;
+
 		var date = js.lib.Date.parse(xhr.getResponseHeader("Date"));
-		// A server clock ahead of ours must never extend the lifetime. Bound
-		// elapsed time by both clocks so a local clock adjustment cannot do so either.
-		var fresh = Std.parseFloat(maxAge.matched(1)) * 1000;
-		var expires = Math.min(started + 60000, Math.min(started, date) + fresh);
+		var lifetime = Std.parseFloat(maxAge.matched(1)) * 1000;
+		var proof : SvgFreshness;
+		// Only a full network body can start a lifetime. Resource Timing counts
+		// 300 bytes for headers alone (e.g. a 304); those are not a fresh body.
+		if (entry.deliveryType == "" && entry.transferSize == 300 + entry.encodedBodySize) {
+			var duration = Math.min(60000, Math.min(0, date - started) + lifetime);
+			proof = { wall: started + duration, monotonic: read.start + duration,
+				date: date, lifetime: lifetime, size: entry.encodedBodySize };
+		} else if (entry.deliveryType == "cache" && entry.transferSize == 0 && previous != null &&
+			previous.date == date && previous.lifetime == lifetime && previous.size == entry.encodedBodySize) {
+			// Losing the decoded image doesn't end an existing immutable guarantee.
+			// Keep only the original network deadlines, never renew them on a cache hit.
+			proof = previous;
+		} else return;
 		var now = js.lib.Date.now();
-		if (expires > now) {
+		if (freshSvg(proof, now)) {
 			if (!plainSvgs.has(key)) {
 				while (plainSvgs.size >= MAX_SVG_INSPECTIONS || svgKeyUnits + key.length > MAX_SVG_KEY_UNITS) {
 					svgKeyUnits -= evict(plainSvgs, function(expiry) return expiry.wall <= now);
 				}
 				svgKeyUnits += key.length;
 			}
-			plainSvgs.set(key, { wall: expires, monotonic: read.start + (expires - started) });
+			plainSvgs.set(key, proof);
 		}
 	}
 
@@ -734,17 +742,19 @@ class FlowSprite extends Sprite {
 			var inspections = plainSvgs;
 			var started = js.lib.Date.now();
 			var expiry = key == null ? null : inspections.get(key);
-			if (expiry != null && expiry.wall > started && expiry.monotonic > Browser.window.performance.now()) {
-				// Require a synchronous native image cache hit too. On eviction cancel
-				// the pending image update and inspect the new response as usual.
-				widget.src = url;
-				if (widget.complete && widget.naturalWidth > 0) {
-					forceSvg = false;
-					widget.onload = onLoaded;
-					widget.onerror = onError;
-					return;
-				}
-				widget.removeAttribute("src");
+			if (expiry != null) {
+				if (freshSvg(expiry, started)) {
+					// Require a synchronous native image cache hit too. On eviction cancel
+					// the pending image update and inspect the new response as usual.
+					widget.src = url;
+					if (widget.complete && widget.naturalWidth > 0) {
+						forceSvg = false;
+						widget.onload = onLoaded;
+						widget.onerror = onError;
+						return;
+					}
+					widget.removeAttribute("src");
+				} else expiry = null;
 				if (inspections.delete(key)) svgKeyUnits -= key.length;
 			}
 			var read = beginInspection(key);
@@ -762,7 +772,7 @@ class FlowSprite extends Sprite {
 				try {
 					if (isSvgResponse(svgXhr)) {
 						prepareSvg(svgXhr.responseText, imageMime(svgXhr));
-						if (svgImageUrl == null && read != null && inspections == plainSvgs) rememberPlainSvg(svgXhr, key, started, read);
+						if (svgImageUrl == null && read != null && inspections == plainSvgs) rememberPlainSvg(svgXhr, key, started, read, expiry);
 					}
 				} catch (e : Dynamic) {
 					// Fall back to the original image source.

@@ -123,8 +123,14 @@ test('an inspection from HTTP cache cannot restart an immutable lifetime', async
 	await page.waitForFunction(() => document.title === 'Picture fixture ready');
 	const urls = ['miss','hit'].map(id => origin + '/atlas.SvG?format=svg&id=' + id + '#right.view');
 	for (const url of urls) await page.evaluate(async u => (await fetch(u)).text(), url);
+	// Also exercise a real network inspection followed by eviction of the
+	// decoded image. A second, cached inspection must not extend the first.
+	const evicted = origin + '/atlas.SvG?format=svg&id=evicted#right.view';
+	await repeatHtml(page,evicted);
+	urls.push(evicted);
 	const start = Date.now();
 	await delay(2400);
+	await page.evaluate(async u => (await fetch(u)).text(), evicted);
 	for (const url of urls) assert.deepEqual(await repeatHtml(page,url), [true,0,0,255,255]);
 	await delay(Math.max(0, start + 4200 - Date.now()));
 	for (const [i,url] of urls.entries()) {
@@ -133,10 +139,10 @@ test('an inspection from HTTP cache cannot restart an immutable lifetime', async
 			if (decode) {
 				const image = new Image(); image.src = url; await image.decode();
 			}
-		}, {url,decode:i === 1});
+		}, {url,decode:i !== 0});
 		assert.deepEqual(await repeatHtml(page,url), [false,255,0,0,255]);
 	}
-	assert.deepEqual([...requests.values()].map(times => times.length), [2,2]);
+	assert.deepEqual([...requests.values()].map(times => times.length), [2,2,2]);
 });
 
 for (const headers of [{'cache-control':'no-store'}, {'cache-control':'public, max-age=60, immutable', age:'120'},
