@@ -36734,7 +36734,6 @@ function FileLoader( manager ) {
 FileLoader.prototype = Object.assign( Object.create( Loader.prototype ), {
 
 	constructor: FileLoader,
-	flowManagerAware: true,
 
 	load: function ( url, onLoad, onProgress, onError ) {
 
@@ -36746,8 +36745,7 @@ FileLoader.prototype = Object.assign( Object.create( Loader.prototype ), {
 
 		const scope = this;
 
-		const key = this.manager.flowFileCacheKey ? this.manager.flowFileCacheKey( url, this.responseType || 'text' ) : url;
-		const cached = Cache.get( key );
+		const cached = Cache.get( url );
 
 		if ( cached !== undefined ) {
 
@@ -36767,9 +36765,9 @@ FileLoader.prototype = Object.assign( Object.create( Loader.prototype ), {
 
 		// Check if request is duplicate
 
-		if ( loading[ key ] !== undefined ) {
+		if ( loading[ url ] !== undefined ) {
 
-			loading[ key ].push( {
+			loading[ url ].push( {
 
 				onLoad: onLoad,
 				onProgress: onProgress,
@@ -36875,9 +36873,9 @@ FileLoader.prototype = Object.assign( Object.create( Loader.prototype ), {
 
 			// Initialise array for duplicate requests
 
-			loading[ key ] = [];
+			loading[ url ] = [];
 
-			loading[ key ].push( {
+			loading[ url ].push( {
 
 				onLoad: onLoad,
 				onProgress: onProgress,
@@ -36893,9 +36891,9 @@ FileLoader.prototype = Object.assign( Object.create( Loader.prototype ), {
 
 				const response = this.response;
 
-				const callbacks = loading[ key ];
+				const callbacks = loading[ url ];
 
-				delete loading[ key ];
+				delete loading[ url ];
 
 				if ( this.status === 200 || this.status === 0 ) {
 
@@ -36906,7 +36904,7 @@ FileLoader.prototype = Object.assign( Object.create( Loader.prototype ), {
 
 					// Add to cache only on HTTP success, so that we do not cache
 					// error response bodies as proper responses to requests.
-					Cache.add( key, response );
+					Cache.add( url, response );
 
 					for ( let i = 0, il = callbacks.length; i < il; i ++ ) {
 
@@ -36935,7 +36933,7 @@ FileLoader.prototype = Object.assign( Object.create( Loader.prototype ), {
 
 			request.addEventListener( 'progress', function ( event ) {
 
-				const callbacks = loading[ key ];
+				const callbacks = loading[ url ];
 
 				for ( let i = 0, il = callbacks.length; i < il; i ++ ) {
 
@@ -36948,9 +36946,9 @@ FileLoader.prototype = Object.assign( Object.create( Loader.prototype ), {
 
 			request.addEventListener( 'error', function ( event ) {
 
-				const callbacks = loading[ key ];
+				const callbacks = loading[ url ];
 
-				delete loading[ key ];
+				delete loading[ url ];
 
 				for ( let i = 0, il = callbacks.length; i < il; i ++ ) {
 
@@ -36966,9 +36964,9 @@ FileLoader.prototype = Object.assign( Object.create( Loader.prototype ), {
 
 			request.addEventListener( 'abort', function ( event ) {
 
-				const callbacks = loading[ key ];
+				const callbacks = loading[ url ];
 
-				delete loading[ key ];
+				delete loading[ url ];
 
 				for ( let i = 0, il = callbacks.length; i < il; i ++ ) {
 
@@ -36984,7 +36982,6 @@ FileLoader.prototype = Object.assign( Object.create( Loader.prototype ), {
 
 			if ( this.responseType !== undefined ) request.responseType = this.responseType;
 			if ( this.withCredentials !== undefined ) request.withCredentials = this.withCredentials;
-			if ( typeof this.manager.flowConfigureFileRequest === 'function' ) this.manager.flowConfigureFileRequest( request );
 
 			if ( request.overrideMimeType ) request.overrideMimeType( this.mimeType !== undefined ? this.mimeType : 'text/plain' );
 

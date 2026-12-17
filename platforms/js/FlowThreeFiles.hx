@@ -34,12 +34,9 @@ class FlowThreeFiles {
 
 	static var pending : Map<String, Array<ModelFileListener>> = new Map();
 
-	static inline function managerAware() : Bool {
-		return js.Syntax.code("THREE.FileLoader.prototype.flowManagerAware");
-	}
-
-	// Host-supplied Three.js may not implement the Flow manager hook. For those hosts,
-	// issue model file requests ourselves. The host still owns parsing, images and scene objects.
+	// Three r119's nested FileLoaders share pending requests by URL alone, even
+	// with Cache disabled. Scope just the file transport; use Three's parsers
+	// and leave image requests and page-owned loaders alone.
 	static function read(manager : Dynamic, url : String, binary : Bool, loaded : Dynamic -> Void, failed : Dynamic -> Void) : Void {
 		var resolved : String = manager.resolveURL(url);
 		if (StringTools.startsWith(resolved, "data:")) {
@@ -50,7 +47,6 @@ class FlowThreeFiles {
 			return;
 		}
 		var key = cacheKey(resolved, binary ? "arraybuffer" : "text");
-		var credentials = FlowXhr.httpStarted && FlowXhr.credentialsEnabled;
 		var cache : Dynamic = js.Syntax.code("THREE.Cache");
 		var listener = { loaded: loaded, failed: failed };
 		function notify(waiters : Array<ModelFileListener>, data : Dynamic, error : Dynamic) {
@@ -79,7 +75,6 @@ class FlowThreeFiles {
 		}
 		listeners = [listener];
 		pending.set(key, listeners);
-		manager.itemStart(resolved);
 		function finish(data : Dynamic, error : Dynamic) {
 			if (pending.get(key) != listeners) return;
 			pending.remove(key);
@@ -89,7 +84,7 @@ class FlowThreeFiles {
 		try {
 			var xhr = new js.html.XMLHttpRequest();
 			xhr.open("GET", resolved, true);
-			xhr.withCredentials = credentials;
+			FlowXhr.applyCredentials(xhr);
 			xhr.responseType = binary ? ARRAYBUFFER : TEXT;
 			xhr.overrideMimeType("text/plain");
 			xhr.onload = function(e) {
@@ -98,14 +93,16 @@ class FlowThreeFiles {
 			};
 			xhr.onerror = xhr.onabort = function(e) finish(null, e);
 			xhr.send();
-		} catch (e : Dynamic) { finish(null, e); }
+		} catch (e : Dynamic) {
+			manager.itemStart(resolved);
+			finish(null, e);
+			return;
+		}
+		// As in FileLoader, the manager's onStart may run application code.
+		manager.itemStart(resolved);
 	}
 
 	public static function loadScene(loader : ObjectLoader, url : String, onLoad : Dynamic -> Void) {
-		if (managerAware()) {
-			loader.load(url, onLoad);
-			return;
-		}
 		untyped loader.setResourcePath(js.Syntax.code("THREE.LoaderUtils.extractUrlBase({0})", url));
 		read(loader.manager, url, false, function(text) {
 			var json : Dynamic = try haxe.Json.parse(text) catch (e : Dynamic) null;
@@ -118,10 +115,6 @@ class FlowThreeFiles {
 	}
 
 	public static function loadGltf(loader : Dynamic, url : String, onLoad : Dynamic -> Void, onError : Dynamic -> Void) {
-		if (managerAware()) {
-			loader.load(url, onLoad, null, onError);
-			return;
-		}
 		var manager = loader.manager;
 		// Install on this parser only. Embedded GLB buffers still go through Three's GLB parser.
 		loader.register(function(parser : Dynamic) {
@@ -144,28 +137,22 @@ class FlowThreeFiles {
 		}, failed);
 	}
 
-	public static function loadClassicObject(manager : Dynamic, objUrl : String, mtlUrl : String, loaded : Dynamic -> Void) {
-		var mtl : Dynamic = js.Syntax.code("new THREE.MTLLoader({0})", manager);
-		var obj : Dynamic = js.Syntax.code("new THREE.OBJLoader({0})", manager);
-		function withMaterials(materials : Dynamic) {
-			materials.preload();
-			obj.setMaterials(materials);
-			if (managerAware()) obj.load(objUrl, loaded);
-			else read(manager, objUrl, false, function(text) loaded(obj.parse(text)), function(error) Browser.console.error(error));
-		}
-		if (managerAware()) mtl.load(mtlUrl, withMaterials);
-		else read(manager, mtlUrl, false, function(text) {
+	public static function loadObject(manager : Dynamic, objUrl : String, mtlUrl : String, loaded : Dynamic -> Void,
+		mtl : Dynamic, obj : Dynamic, ?bridge : Dynamic) {
+		function failed(error : Dynamic) Browser.console.error(error);
+		read(manager, mtlUrl, false, function(text) {
 			var base = js.Syntax.code("THREE.LoaderUtils.extractUrlBase({0})", mtlUrl);
-			withMaterials(mtl.parse(text, base));
-		}, function(error) Browser.console.error(error));
+			var materials = mtl.parse(text, base);
+			if (bridge == null) {
+				materials.preload();
+				obj.setMaterials(materials);
+			} else obj.addMaterials(bridge.addMaterialsFromMtlLoader(materials));
+			read(manager, objUrl, bridge != null, function(data) loaded(obj.parse(data)), failed);
+		}, failed);
 	}
 
 	// The public texture loader takes a single file, which can itself contain cubemap faces.
 	public static function loadCompressed(loader : Dynamic, url : String, loaded : Dynamic -> Void) {
-		if (managerAware()) {
-			loader.load(url, loaded);
-			return;
-		}
 		read(loader.manager, url, true, function(bytes) {
 			var data = loader.parse(bytes, true);
 			var texture : Dynamic = new CompressedTexture();

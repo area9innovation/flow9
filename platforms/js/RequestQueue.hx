@@ -1,78 +1,36 @@
 import js.lib.Promise;
-import js.html.Blob;
-
-private typedef QueuedPicture = { result : Promise<Blob>, keep : Bool };
 
 class RequestQueue {
 	private var pendingRequests: Map<String, Promise<String>> = new Map();
 	private var blobCache: Map<String, String> = new Map<String, String>();
 	private var blobUsage: Map<String, Int> = new Map<String, Int>();
-	private var pictures = new js.lib.Map<String, QueuedPicture>();
-	private var keptPictures : Array<String> = [];
 
 	public function new() {
 		// Nothing to initialize there
 	}
 
-	public function request(url: String, headers: Array<Array<String>>): Promise<String> {
-		if (blobCache.exists(url)) {
+	public static function cacheKey(url : String, headers : Array<Array<String>>) : String {
+		var absolute = try new js.html.URL(url, js.Browser.document.baseURI).href catch (e : Dynamic) url;
+		return haxe.Json.stringify([absolute, headers, FlowXhr.httpStarted && FlowXhr.credentialsEnabled]);
+	}
+
+	public function request(url: String, headers: Array<Array<String>>, ?key : String): Promise<String> {
+		if (key == null) key = cacheKey(url, headers);
+		if (blobCache.exists(key)) {
 			return new Promise<String>(function(resolve, reject) {
 				// Use cached blob
-				var blob = blobCache.get(url);
-				blobUsage.set(url, blobUsage.get(url) + 1);
+				var blob = blobCache.get(key);
+				blobUsage.set(key, blobUsage.get(key) + 1);
 
 				resolve(blob);
 			});
-		} else if (pendingRequests.exists(url)) {
+		} else if (pendingRequests.exists(key)) {
 			// Request already in progress, return existing promise
-			return pendingRequests.get(url);
+			return pendingRequests.get(key);
 		}
 
-		var promise = download(url, headers).then(function(xhr) {
-			pendingRequests.remove(url);
-			var blob = js.html.URL.createObjectURL(xhr.response);
-			blobCache.set(url, blob);
-			return blob;
-		}, function(error) : String {
-			pendingRequests.remove(url);
-			throw error;
-		});
-		pendingRequests.set(url, promise);
-		return promise;
-	}
-
-	// Share the response, not an object URL whose lifetime belongs to a widget.
-	// Header order matters for repeated fields. Never coalesce across credential modes.
-	public function requestPicture(url : String, headers : Array<Array<String>>, keep : Bool) : Promise<Blob> {
-		var absolute = try new js.html.URL(url, js.Browser.document.baseURI).href catch (e : Dynamic) url;
-		var key = haxe.Json.stringify({url: absolute, headers: headers, credentials: FlowXhr.httpStarted && FlowXhr.credentialsEnabled});
-		var queue = pictures;
-		var previous = queue.get(key);
-		if (previous != null) {
-			if (keep) previous.keep = true;
-			return previous.result;
-		}
-		var entry : QueuedPicture = { result: null, keep: keep };
-		entry.result = download(url, headers).then(function(xhr) : Blob {
-			var policy = xhr.getResponseHeader("Cache-Control");
-			if (!entry.keep || queue != pictures || (policy != null && ~/(^|,)\s*no-store\s*(,|$)/i.match(policy))) {
-				queue.delete(key);
-			} else {
-				// Bound explicit keeps independently of in-flight consumers.
-				if (keptPictures.length >= 50) queue.delete(keptPictures.shift());
-				keptPictures.push(key);
-			}
-			return xhr.response;
-		}, function(error) : Blob {
-			queue.delete(key);
-			throw error;
-		});
-		queue.set(key, entry);
-		return entry.result;
-	}
-
-	private static function download(url : String, headers : Array<Array<String>>) : Promise<js.html.XMLHttpRequest> {
-		return new Promise(function(resolve, reject) {
+		// Create a new promise and store it in the pending requests map
+		var promise = new Promise<String>(function(resolve, reject) {
 			// New request to download file
 			var blobXhr = new js.html.XMLHttpRequest();
 			blobXhr.open("GET", url, true);
@@ -81,15 +39,31 @@ class RequestQueue {
 			}
 			
 			blobXhr.responseType = js.html.XMLHttpRequestResponseType.BLOB;
-			blobXhr.onload = function () {
-				if (blobXhr.status == 200) resolve(blobXhr);
-				else reject("Request failed: " + blobXhr.status);
+			blobXhr.onload = function (oEvent) {
+				// Removes request from the download queue
+				pendingRequests.remove(key);
+
+				if (blobXhr.status == 200) {
+					var type = blobXhr.getResponseHeader("content-type");
+
+					// Adds content to blobs cache
+					blobCache.set(key, js.html.URL.createObjectURL(blobXhr.response));
+					resolve(blobCache.get(key));
+				} else if (blobXhr.status >= 400) {
+					// Handle errors
+					reject("Request failed: " + blobXhr.status);
+				}
 			};
 
-			blobXhr.onerror = blobXhr.onabort = reject;
+			blobXhr.onerror = reject;
 			FlowXhr.applyCredentials(blobXhr);
 			blobXhr.send(null);
 		});
+
+		// Places request into the download queue
+		pendingRequests.set(key, promise);
+
+		return promise;
 	}
 
 	public function removeBlobUsage(url: String, keepInRequestCache : Bool) {
@@ -109,8 +83,6 @@ class RequestQueue {
 	}
 
 	public function clearCache() {
-		pictures = new js.lib.Map();
-		keptPictures = [];
 		blobCache.clear();
 		blobUsage.clear();
 	}

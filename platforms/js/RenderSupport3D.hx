@@ -367,27 +367,24 @@ class RenderSupport3D {
 				onLoad(obj);
 			}
 
+			function load(mtl : Dynamic, obj : Dynamic, ?bridge : Dynamic) {
+				FlowThreeFiles.loadObject(manager, resolvedObj, mtlUrl, onLoadFn, mtl, obj, bridge);
+			}
 			if (classic) {
-				FlowThreeFiles.loadClassicObject(manager, objUrl, mtlUrl, onLoadFn);
+				load(js.Syntax.code("new THREE.MTLLoader({0})", manager), js.Syntax.code("new THREE.OBJLoader({0})", manager));
 			} else {
-				untyped __js__("
-					eval(\"import('./js/threejs/examples/jsm/loaders/MTLLoader.js')\".concat(
-						\".then((module) => {\",
-						\"import('./js/threejs/examples/jsm/loaders/OBJLoader2.js')\",
-						\".then((module2) => {\",
-						\"import('./js/threejs/examples/jsm/loaders/obj2/bridge/MtlObjBridge.js')\",
-						\".then((module3) => {\",
-						\"new module.MTLLoader(manager)\",
-						\".load(mtlUrl, function(materials) {\",
-						\"new module2.OBJLoader2(manager)\",
-						\".addMaterials(module3.MtlObjBridge.addMaterialsFromMtlLoader(materials))\",
-						\".load(objUrl, onLoadFn);\",
-						\"});\",
-						\"});\",
-						\"});\",
-						\"})\"
-					))
-				");
+				// Keep dynamic import out of the script parsed by classic browsers.
+				var module = function(path : String) : js.lib.Promise<Dynamic> {
+					return js.Syntax.code("eval(\"import('./js/threejs/examples/jsm/loaders/\" + {0} + \".js')\")", path);
+				};
+				module("MTLLoader").then(function(mtl) {
+					module("OBJLoader2").then(function(obj) {
+						module("obj2/bridge/MtlObjBridge").then(function(bridge) {
+							load(js.Syntax.code("new {0}.MTLLoader({1})", mtl, manager),
+								js.Syntax.code("new {0}.OBJLoader2({1})", obj, manager), bridge.MtlObjBridge);
+						});
+					});
+				});
 			}
 		}
 	}
@@ -398,8 +395,8 @@ class RenderSupport3D {
 		var cacheKey = FlowThreeFiles.cacheKey(url, "gltf");
 		var credentialVersion = FlowXhr.credentialVersion;
 
-		if (LOADING_CACHE_ENABLED && loadingCache.exists(cacheKey)) {
-			var gltf = loadingCache[cacheKey];
+		var gltf = LOADING_CACHE_ENABLED ? loadingCache.get(cacheKey) : null;
+		if (gltf != null) {
 
 			onLoad(
 				gltf.animations, // Array<THREE.AnimationClip>
@@ -474,12 +471,12 @@ class RenderSupport3D {
 		var manager = ThreeJSStage.getLoadingManager();
 		var loadingCache : Map<String, Dynamic> = untyped manager.cache;
 		var dds = StringTools.endsWith(url, ".dds");
-		var pvr = StringTools.endsWith(url, ".pvr");
+		var pvr = !dds && StringTools.endsWith(url, ".pvr");
 		var compressed = dds || pvr;
 		var cacheKey = compressed ? FlowThreeFiles.cacheKey(url, "compressed-texture") : url;
 
-		if (LOADING_CACHE_ENABLED && loadingCache.exists(cacheKey)) {
-			var texture : Texture = loadingCache[cacheKey];
+		var texture : Texture = LOADING_CACHE_ENABLED ? loadingCache.get(cacheKey) : null;
+		if (texture != null) {
 			if (untyped texture.loaded) {
 				for (par1 in parameters) {
 					untyped texture[par1[0]] = untyped __js__("eval(par1[1])");
@@ -495,7 +492,6 @@ class RenderSupport3D {
 			}
 			return texture;
 		} else {
-			var texture : Texture = null;
 			var loader : Dynamic =
 				if (dds) {
 					texture = new CompressedTexture();

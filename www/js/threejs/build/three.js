@@ -36738,7 +36738,6 @@
 	FileLoader.prototype = Object.assign( Object.create( Loader.prototype ), {
 
 		constructor: FileLoader,
-		flowManagerAware: true,
 
 		load: function ( url, onLoad, onProgress, onError ) {
 
@@ -36750,8 +36749,7 @@
 
 			var scope = this;
 
-			var key = this.manager.flowFileCacheKey ? this.manager.flowFileCacheKey( url, this.responseType || 'text' ) : url;
-			var cached = Cache.get( key );
+			var cached = Cache.get( url );
 
 			if ( cached !== undefined ) {
 
@@ -36771,9 +36769,9 @@
 
 			// Check if request is duplicate
 
-			if ( loading[ key ] !== undefined ) {
+			if ( loading[ url ] !== undefined ) {
 
-				loading[ key ].push( {
+				loading[ url ].push( {
 
 					onLoad: onLoad,
 					onProgress: onProgress,
@@ -36879,9 +36877,9 @@
 
 				// Initialise array for duplicate requests
 
-				loading[ key ] = [];
+				loading[ url ] = [];
 
-				loading[ key ].push( {
+				loading[ url ].push( {
 
 					onLoad: onLoad,
 					onProgress: onProgress,
@@ -36897,9 +36895,9 @@
 
 					var response = this.response;
 
-					var callbacks = loading[ key ];
+					var callbacks = loading[ url ];
 
-					delete loading[ key ];
+					delete loading[ url ];
 
 					if ( this.status === 200 || this.status === 0 ) {
 
@@ -36910,7 +36908,7 @@
 
 						// Add to cache only on HTTP success, so that we do not cache
 						// error response bodies as proper responses to requests.
-						Cache.add( key, response );
+						Cache.add( url, response );
 
 						for ( var i = 0, il = callbacks.length; i < il; i ++ ) {
 
@@ -36939,7 +36937,7 @@
 
 				request.addEventListener( 'progress', function ( event ) {
 
-					var callbacks = loading[ key ];
+					var callbacks = loading[ url ];
 
 					for ( var i = 0, il = callbacks.length; i < il; i ++ ) {
 
@@ -36952,9 +36950,9 @@
 
 				request.addEventListener( 'error', function ( event ) {
 
-					var callbacks = loading[ key ];
+					var callbacks = loading[ url ];
 
-					delete loading[ key ];
+					delete loading[ url ];
 
 					for ( var i = 0, il = callbacks.length; i < il; i ++ ) {
 
@@ -36970,9 +36968,9 @@
 
 				request.addEventListener( 'abort', function ( event ) {
 
-					var callbacks = loading[ key ];
+					var callbacks = loading[ url ];
 
-					delete loading[ key ];
+					delete loading[ url ];
 
 					for ( var i = 0, il = callbacks.length; i < il; i ++ ) {
 
@@ -36988,7 +36986,6 @@
 
 				if ( this.responseType !== undefined ) { request.responseType = this.responseType; }
 				if ( this.withCredentials !== undefined ) { request.withCredentials = this.withCredentials; }
-				if ( typeof this.manager.flowConfigureFileRequest === 'function' ) this.manager.flowConfigureFileRequest( request );
 
 				if ( request.overrideMimeType ) { request.overrideMimeType( this.mimeType !== undefined ? this.mimeType : 'text/plain' ); }
 

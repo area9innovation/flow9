@@ -61,9 +61,6 @@ class ThreeJSStage extends Container {
 	public static function getLoadingManager() : LoadingManager {
 		if (ThreeJSStage.loadingManager == null) {
 			ThreeJSStage.loadingManager = new LoadingManager();
-			// FileLoader is also constructed internally by ObjectLoader, GLTFLoader and their parsers.
-			untyped ThreeJSStage.loadingManager.flowConfigureFileRequest = FlowXhr.applyCredentials;
-			untyped ThreeJSStage.loadingManager.flowFileCacheKey = FlowThreeFiles.cacheKey;
 			untyped ThreeJSStage.loadingManager.cache = new Map<String, Dynamic>();
 		}
 		return ThreeJSStage.loadingManager;
