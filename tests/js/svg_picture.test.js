@@ -176,6 +176,51 @@ test('header pictures inspect their queued response once and isolate pending and
 	assert.deepEqual(reads.sort(), ['blue','blue','blue','red','repair'].map(value => [value,null]));
 });
 
+test('moving a header picture preserves its blob and removing a shared consumer releases it', async t => {
+	const url = pageOrigin + '/move?format=svg#right.view';
+	const requests = [];
+	const page = await openPicture(t, url, 1, async request => {
+		const red = await request.headerValue('X-Palette') === 'red';
+		return atlas('').replace('fill="red"', red ? 'fill="red"' : 'fill="blue"');
+	}, 'image/svg+xml', requests, {headers:{'cache-control':'no-store'}});
+	requests.length = 0;
+	const result = await page.evaluate(async url => {
+		const owner = RenderSupport.mainRenderClip(), events = [], live = new Set();
+		const make = name => owner.addChild(RenderSupport.makePicture(url, false,
+			(w,h) => events.push([name,w,h]), e => events.push(e), false, '', [['X-Palette','red']]));
+		const create = URL.createObjectURL, revoke = URL.revokeObjectURL, read = FileReader.prototype.readAsText;
+		URL.createObjectURL = b => { const src = create(b); live.add(src); return src; };
+		URL.revokeObjectURL = src => { live.delete(src); revoke(src); };
+		let moved = 0;
+		const first = make('first'), second = make('second');
+		owner.removeChild(second); // no destroy, same pending GET as first
+		owner.addChildAt(first,0);
+		FileReader.prototype.readAsText = function(...args) {
+			this.addEventListener('loadstart', () => { moved++; owner.addChildAt(first,0); }, {once:true});
+			return read.apply(this,args);
+		};
+		async function pixel(clip) {
+			const deadline = performance.now() + 3000;
+			while (!clip.loaded && performance.now() < deadline) await new Promise(requestAnimationFrame);
+			const ctx = document.createElement('canvas').getContext('2d');
+			ctx.drawImage(clip.nativeWidget,0,0);
+			return [clip.nativeWidget.src.startsWith('blob:'), ctx.getImageData(0,0,1,1).data[0]];
+		}
+		const a = await pixel(first);
+		FileReader.prototype.readAsText = read;
+		owner.removeChild(first);
+		await Promise.resolve();
+		const afterFirst = live.size;
+		owner.addChild(second); // later reattachment starts a fresh generation
+		const b = await pixel(second);
+		owner.removeChild(second);
+		await Promise.resolve();
+		return {events, moved, a, b, afterFirst, remaining:live.size};
+	},url);
+	assert.deepEqual(requests,['xhr','xhr']);
+	assert.deepEqual(result,{events:[['first',8,4],['second',8,4]],moved:1,a:[true,255],b:[true,255],afterFirst:0,remaining:0});
+});
+
 // Exercise the canvas texture with the same normal response bytes as the HTML widget.
 // The stage's public snapshot API is checked separately below.
 async function canvasPixel(page, url, originalSource = false) {

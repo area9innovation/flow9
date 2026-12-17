@@ -97,6 +97,30 @@ async function checkFlowPictures(f) {
 
   // Cancel once with a queued network event, once between decode and drawframe.
   const cacheSizes = () => [Object.keys(PIXI.utils.TextureCache).length, Object.keys(PIXI.utils.BaseTextureCache).length];
+  for (const later of [false,true]) {
+    const before = cacheSizes(), events = [], count = calls.length;
+    const clip = stage.addChild(f.picture(`move.SvG?later=${later}`, false,
+      (w,h) => events.push([w,h]), () => events.push('error'), false, '', []));
+    const first = calls.at(-1), late = first.onerror;
+    stage.removeChild(clip);
+    if (later) await Promise.resolve();
+    stage.addChildAt(clip,0);
+    stage.addChildAt(clip,0);
+    check(calls.length, count + (later ? 2 : 1));
+    if (later) late(); // a retired error cannot cancel the second load
+    const active = calls.at(-1);
+    active.contentType = 'image/svg+xml';
+    active.responseText = xml.replace('</svg>', `<desc>move${later}</desc></svg>`);
+    deliver(active, active.responseText);
+    await loaded(clip.texture.baseTexture.origSource || clip.texture.baseTexture.source);
+    stage.addChildAt(clip,0);
+    RenderSupport.PixiStage.emit('drawframe');
+    check(JSON.stringify(events), '[[8,4]]');
+    check(clip.loaded, true);
+    stage.removeChild(clip); await Promise.resolve();
+    check(JSON.stringify(cacheSizes()), JSON.stringify(before));
+    clip.destroy();
+  }
   for (const pending of ['load','error','frame']) {
     const before = cacheSizes();
     const events = [];
