@@ -33,11 +33,24 @@ test('NW.js sends all named files in order or reports the failed read without se
 	assert.equal(sends.length, 1);
 	const parts = [...sends[0]];
 	assert.deepEqual(parts.map(([field, file]) => [field, file.name]), [['part', 'sample.bin'], ['part', 'empty.txt']]);
+	fs.writeFileSync(first, 'changed after send');
 	assert.deepEqual(Buffer.from(await parts[0][1].arrayBuffer()), bytes);
 	assert.equal(parts[1][1].size, 0);
 	let errors = 0;
 	await new Promise(resolve => upload('/upload', [], [], [['part', first], ['part', path.join(dir, 'missing')]],
 		assert.fail, () => { errors++; resolve(); }));
 	assert.equal(errors, 1);
+	assert.equal(sends.length, 1);
+
+	// A failure creating the second snapshot must also discard the partial form.
+	const File = global.File;
+	t.after(() => { global.File = File; });
+	global.File = class extends File {
+		constructor(parts, name) {
+			if (name === 'empty.txt') throw new Error('snapshot failed');
+			super(parts, name);
+		}
+	};
+	await assert.rejects(request(second), err => err === 'Could not read attachment');
 	assert.equal(sends.length, 1);
 });

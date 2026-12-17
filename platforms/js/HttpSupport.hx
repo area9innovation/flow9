@@ -1255,32 +1255,44 @@ class HttpSupport {
 		}
 
 		#if nwjs
-		function appendFile(index : Int) {
-			if (index == attachments.length) {
-				xhr.send(form);
-				return;
-			}
-			var attachment = attachments[index];
-			var path = attachment[1];
-			try Fs.readFile(path, function(err, bytes) {
-				if (err != null) {
-					onErrorFn("Could not read attachment");
-					return;
-				}
-				form.append(attachment[0], new js.html.Blob([bytes]), js.node.Path.basename(path));
-				appendFile(index + 1);
-			}) catch (e : Dynamic) {
-				onErrorFn("Could not read attachment");
-			}
+		if (attachments.length > 0) {
+			appendAttachment(xhr, form, attachments, 0, onErrorFn);
+			return;
 		}
-		appendFile(0);
-		#else
-		xhr.send(form);
 		#end
+		xhr.send(form);
 		#else
 		onErrorFn("Multipart path uploads are not supported on this target");
 		#end
 	}
+
+	#if (js && nwjs && !flow_nodejs)
+	private static function appendAttachment(xhr : js.html.XMLHttpRequest, form : js.html.FormData,
+			attachments : Array<Array<String>>, index : Int, onErrorFn : String -> Void) : Void {
+		var attachment = attachments[index];
+		var path = attachment[1];
+		try Fs.readFile(path, function(err, bytes) {
+			if (err != null) {
+				onErrorFn("Could not read attachment");
+				return;
+			}
+			// Snapshot directly into the named File that FormData needs.
+			try {
+				form.append(attachment[0], new js.html.File([bytes], js.node.Path.basename(path)));
+			} catch (e : Dynamic) {
+				onErrorFn("Could not read attachment");
+				return;
+			}
+			if (index + 1 == attachments.length) {
+				xhr.send(form);
+			} else {
+				appendAttachment(xhr, form, attachments, index + 1, onErrorFn);
+			}
+		}) catch (e : Dynamic) {
+			onErrorFn("Could not read attachment");
+		}
+	}
+	#end
 
 	public static function setDefaultResponseEncoding (responseEncoding : String) : Void {
 		defaultResponseEncoding = responseEncoding;
