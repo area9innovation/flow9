@@ -153,7 +153,25 @@ class FlowSprite extends Sprite {
 		return untyped Utils.getUrlFileExtension(source) == "svg" && Utils.decomposeDataUri(source) == null;
 	}
 
+	// Parsing query hints allocates an anchor even for ordinary bitmap URLs. Only
+	// memoize the URL classification, never an inspection or its response, here.
+	private static var svgHints = new js.lib.Map<String, Bool>();
+	private static var hintBase : String;
 	private static function shouldInspectSvg(source : String) : Bool {
+		if (source.length > 1024 || source.indexOf("?") < 0 || source.indexOf("#") >= 0) return hasSvgHint(source);
+		var base = Browser.document.baseURI;
+		if (hintBase != base) {
+			svgHints.clear();
+			hintBase = base;
+		}
+		if (svgHints.has(source)) return svgHints.get(source);
+		var result = hasSvgHint(source);
+		if (svgHints.size >= MAX_CHACHED_IMAGES) svgHints.clear();
+		svgHints.set(source, result);
+		return result;
+	}
+
+	private static function hasSvgHint(source : String) : Bool {
 		// Pixi handles bare inline data itself. Separate a view (or the legacy
 		// #picture.svg marker) from the payload before Pixi tries to decode it.
 		if (~/^\s*data:/i.match(source)) {
@@ -712,6 +730,7 @@ class FlowSprite extends Sprite {
 	}
 
 	public static function clearPictureRequestCache() {
+		svgHints.clear();
 		plainSvgs = new js.lib.Map();
 		requestQueue.clearCache();
 	}
