@@ -1,6 +1,8 @@
 import js.Browser;
 
 import pixi.core.display.Bounds;
+import pixi.core.display.DisplayObject.DestroyOptions;
+import haxe.extern.EitherType;
 import pixi.core.math.shapes.Rectangle;
 import pixi.core.sprites.Sprite;
 import pixi.core.textures.Texture;
@@ -22,6 +24,7 @@ class FlowSprite extends Sprite {
 
 	private var url : String = "";
 	private var svgImageUrl : String;
+	private var pictureBlob : String;
 	private var headers : Array<Array<String>> = [];
 	public var loaded : Bool = false;
 	public var failed : Bool = false;
@@ -86,9 +89,6 @@ class FlowSprite extends Sprite {
 		};
 
 		if (this.isHTMLRenderer()) {
-			// Some SVGs embed raster images with the old data:img MIME prefix.
-			// Check those before handing the image to Chrome's image decoder.
-			forceSvg = Platform.isChrome && shouldInspectSvg(url);
 			this.initNativeWidget("img");
 		} else {
 			once("removed", onSpriteRemoved);
@@ -238,8 +238,11 @@ class FlowSprite extends Sprite {
 		var mime = imageMime(xhr);
 		if (mime == "image/svg+xml") return true;
 		if (StringTools.startsWith(mime, "image/")) return false;
+		return hasSvgRoot(xhr.responseText);
+	}
+
+	private static function hasSvgRoot(text : String) : Bool {
 		// Some endpoints return generic XML or text. Only accept an SVG document root.
-		var text = xhr.responseText;
 		if (!~/^\s*</.match(text)) return false;
 		var root = new js.html.DOMParser().parseFromString(text, IMAGE_SVG_XML).documentElement;
 		return root != null && root.localName == "svg" && root.namespaceURI == "http://www.w3.org/2000/svg";
@@ -321,6 +324,7 @@ class FlowSprite extends Sprite {
 
 	private function onError() : Void {
 		if (isDestroyed()) return;
+		releasePictureBlob();
 		if (texture != null) {
 			removeTextureFromCache(texture);
 		}
@@ -366,6 +370,7 @@ class FlowSprite extends Sprite {
 
 	private function onLoaded() : Void {
 		if (pendingFrame != null || isDestroyed()) return;
+		if (onlyDownload) releasePictureBlob();
 		var current = generation;
 		pendingFrame = function() {
 			pendingFrame = null;
@@ -556,7 +561,7 @@ class FlowSprite extends Sprite {
 	}
 
 	private function inspectionKey() : String {
-		if (headers.length != 0 || url.length > 1024 || useCrossOrigin) return null;
+		if (url.length > 1024 || useCrossOrigin) return null;
 		var source = try new URL(url, Browser.document.baseURI) catch (e : Dynamic) return null;
 		if ((source.protocol != "https:" && source.protocol != "http:") || source.origin != Browser.location.origin ||
 			source.username != "" || source.password != "" || source.href.length > 1024) return null;
@@ -613,6 +618,10 @@ class FlowSprite extends Sprite {
 			return;
 		}
 
+		releasePictureBlob();
+		// Recreating a widget can resolve the same URL to a new representation.
+		svgImageUrl = null;
+		forceSvg = Platform.isChrome && shouldInspectSvg(url);
 		this.deleteNativeWidget();
 
 		nativeWidget = Browser.document.createElement(tagName);
@@ -625,7 +634,9 @@ class FlowSprite extends Sprite {
 		nativeWidget.alt = altText;
 		isNativeWidget = true;
 
-		if (forceSvg) {
+		if (headers.length != 0) {
+			loadQueuedPicture();
+		} else if (forceSvg) {
 			var widget = nativeWidget;
 			var key = inspectionKey();
 			var inspections = plainSvgs;
@@ -653,20 +664,8 @@ class FlowSprite extends Sprite {
 
 				try {
 					if (isSvgResponse(svgXhr)) {
-						var svg = svgXhr.responseText;
-						if (svg.indexOf("data:img/") >= 0) {
-							svgImageUrl = svgDataUrl(svg);
-						} else if (svg.indexOf("foreignObject") >= 0) {
-							var warnMessage = 'Warning! SVG (' + url + ') has a <foreignObject> inside, which could effect file size and ability to take a screenshot';
-							untyped console.warn(warnMessage);
-							errorFn(warnMessage);
-							svgImageUrl = svgDataUrl(svg);
-						} else if (imageMime(svgXhr) != "image/svg+xml") {
-							// An <img> cannot reliably decode generic XML. Use the SVG root we verified.
-							svgImageUrl = svgDataUrl(svg);
-						} else if (key != null && inspections == plainSvgs) {
-							rememberPlainSvg(svgXhr, key, started);
-						}
+						prepareSvg(svgXhr.responseText, imageMime(svgXhr));
+						if (svgImageUrl == null && key != null && inspections == plainSvgs) rememberPlainSvg(svgXhr, key, started);
 					}
 				} catch (e : Dynamic) {
 					// Fall back to the original image source.
@@ -678,10 +677,6 @@ class FlowSprite extends Sprite {
 			};
 
 			svgXhr.open('GET', url, true);
-			for (header in this.headers) {
-				svgXhr.setRequestHeader(header[0], header[1]);
-			}
-
 			FlowXhr.applyCredentials(svgXhr);
 			svgXhr.send();
 		} else {
@@ -690,51 +685,74 @@ class FlowSprite extends Sprite {
 	}
 
 	private function imageSource() : String {
-		return svgImageUrl != null ? svgImageUrl : url;
+		return svgImageUrl != null ? svgImageUrl : pictureBlob != null ? pictureBlob : url;
+	}
+
+	private function prepareSvg(svg : String, mime : String) : Void {
+		if (svg.indexOf("data:img/") >= 0) {
+			svgImageUrl = svgDataUrl(svg);
+		} else if (svg.indexOf("foreignObject") >= 0) {
+			var warning = 'Warning! SVG (' + url + ') has a <foreignObject> inside, which could effect file size and ability to take a screenshot';
+			untyped console.warn(warning);
+			errorFn(warning);
+			svgImageUrl = svgDataUrl(svg);
+		} else if (mime != "image/svg+xml") {
+			// A generic XML document cannot reliably be decoded by an image element.
+			svgImageUrl = svgDataUrl(svg);
+		}
+	}
+
+	private function loadQueuedPicture() : Void {
+		var widget = nativeWidget;
+		var keep = false;
+		var fields = headers.filter(function(header) {
+			if (header.length < 2) return false;
+			if (header[0] != 'keepInRequestCache') return true;
+			if (header[1] == 'true') keep = true;
+			return false;
+		});
+		requestQueue.requestPicture(url, fields, keep).then(function(blob) {
+			if (!isCurrentWidget(widget)) return;
+			var hash = url.indexOf('#');
+			pictureBlob = URL.createObjectURL(blob) + (hash < 0 ? '' : url.substr(hash));
+			once("removed", releasePictureBlob);
+			var mime = StringTools.trim(blob.type.split(';')[0]).toLowerCase();
+			if (!forceSvg || (StringTools.startsWith(mime, 'image/') && mime != 'image/svg+xml')) {
+				forceImageElement();
+				return;
+			}
+			// Inspect exactly the bytes selected by the header-bearing request. Keep
+			// the original blob available if a replacement data image is disallowed.
+			var reader = new js.html.FileReader();
+			reader.onloadend = function() {
+				if (!isCurrentWidget(widget)) return;
+				var text : String = reader.result;
+				if (text != null && (mime == 'image/svg+xml' || hasSvgRoot(text))) prepareSvg(text, mime);
+				forceImageElement();
+			};
+			reader.readAsText(blob);
+		}).catchError(function(error) {
+			if (isCurrentWidget(widget)) onError();
+		});
+	}
+
+	private function releasePictureBlob() : Void {
+		if (pictureBlob != null) {
+			URL.revokeObjectURL(pictureBlob.split('#')[0]);
+			pictureBlob = null;
+		}
+	}
+
+	public override function destroy(?options : EitherType<Bool, DestroyOptions>) : Void {
+		releasePictureBlob();
+		super.destroy(options);
 	}
 
 	private function loadImageSource() : Void {
-		if (useCrossOrigin) {
-			nativeWidget.crossOrigin = Util.determineCrossOrigin(imageSource());
-		}
-
-		if (this.headers.length == 0 || svgImageUrl != null) {
-			// Loads image natively, with browser functions
-			nativeWidget.onload = onLoaded;
-			nativeWidget.onerror = svgImageUrl == null ? onError : fallbackImageSource;
-			nativeWidget.src = imageSource();
-		} else {
-			nativeWidget.onerror = onError;
-
-			var keepInRequestCache = false;
-			var headers = this.headers.filter(function(header) {
-				if (header.length < 2) return false;
-				if (header[0] == 'keepInRequestCache' && header[1] == 'true') {
-					keepInRequestCache = true;
-					return false;
-				}
-				return true;
-			});
-
-			// Downloads a file from/with a queue
-			var promise = requestQueue.request(url, headers);
-
-			// Handle the response
-			promise.then(function(blob) {
-				if (nativeWidget != null) {
-					// Everything is fine, let's show image
-					nativeWidget.src = blob;
-
-					Native.defer(function() {
-						requestQueue.removeBlobUsage(url, keepInRequestCache);
-					});
-
-					onLoaded();
-				}
-			}).catchError(function(error) {
-				onError();
-			});
-		}
+		if (useCrossOrigin) nativeWidget.crossOrigin = Util.determineCrossOrigin(imageSource());
+		nativeWidget.onload = onLoaded;
+		nativeWidget.onerror = svgImageUrl == null ? onError : fallbackImageSource;
+		nativeWidget.src = imageSource();
 	}
 
 	private function fallbackImageSource() : Void {

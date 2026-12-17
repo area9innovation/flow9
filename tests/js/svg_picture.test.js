@@ -137,6 +137,45 @@ for (const source of ['/file?format=svg', '/atlas.SvG']) {
 	});
 }
 
+test('header pictures inspect their queued response once and isolate pending and kept requests', async t => {
+	const url = pageOrigin + '/header?format=svg#right.view';
+	const reads = [];
+	const page = await openPicture(t, url, 1, async request => {
+		const palette = await request.headerValue('X-Palette');
+		if (palette) reads.push([palette, await request.headerValue('keepInRequestCache')]);
+		return atlas(palette === 'repair' ? repair : '').replace('fill="red"', palette === 'blue' ? 'fill="blue"' : 'fill="red"');
+	}, 'image/svg+xml', [], {params:{credentials:'on'}});
+	const results = await page.evaluate(async url => {
+		const owner = new PIXI.Container();
+		async function load(palette, keep = false) {
+			const headers = [['X-Palette',palette]];
+			if (keep) headers.push(['keepInRequestCache','true']);
+			const clip = RenderSupport.makePicture(url, false, () => {}, () => {}, false, '', headers);
+			owner.addChild(clip);
+			const img = clip.nativeWidget;
+			await new Promise((resolve,reject) => {
+				const timer = setTimeout(() => reject(Error('queued image timed out')),3000);
+				img.addEventListener('load', () => { clearTimeout(timer); resolve(); }, {once:true});
+			});
+			const ctx = document.createElement('canvas').getContext('2d');
+			ctx.drawImage(img,0,0);
+			const result = [img.src.split(':')[0], ctx.getImageData(0,0,1,1).data[0]];
+			owner.removeChild(clip);
+			clip.destroy();
+			return result;
+		}
+		const batch = await Promise.all([load('blue',true),load('blue'),load('red'),load('repair')]);
+		batch.push(await load('blue',true));
+		HttpSupport.enableCORSCredentials(false);
+		batch.push(await load('blue',true));
+		FlowSprite.clearPictureRequestCache();
+		batch.push(await load('blue'));
+		return batch;
+	}, url);
+	assert.deepEqual(results, [['blob',0],['blob',0],['blob',255],['data',255],['blob',0],['blob',0],['blob',0]]);
+	assert.deepEqual(reads.sort(), ['blue','blue','blue','red','repair'].map(value => [value,null]));
+});
+
 // Exercise the canvas texture with the same normal response bytes as the HTML widget.
 // The stage's public snapshot API is checked separately below.
 async function canvasPixel(page, url, originalSource = false) {

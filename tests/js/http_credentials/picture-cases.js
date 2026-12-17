@@ -95,6 +95,27 @@ async function checkFlowPictures(f) {
   viewCtx.drawImage(view.texture.baseTexture.source, 0, 0);
   check(viewCtx.getImageData(2, 2, 1, 1).data[0], 255);
 
+  // Cancel once with a queued network event, once between decode and drawframe.
+  const cacheSizes = () => [Object.keys(PIXI.utils.TextureCache).length, Object.keys(PIXI.utils.BaseTextureCache).length];
+  for (const pending of ['load','error','frame']) {
+    const before = cacheSizes();
+    const events = [];
+    const clip = stage.addChild(f.picture(`cancel.SvG?pending=${pending}`, false,
+      () => events.push('metrics'), () => events.push('error'), false, '', []));
+    const request = calls.at(-1), late = pending === 'error' ? request.onerror : request.onload;
+    request.contentType = 'image/svg+xml';
+    request.responseText = xml.replace('</svg>', `<desc>${pending}</desc></svg>`);
+    if (pending === 'frame') {
+      deliver(request, request.responseText);
+      await loaded(clip.texture.baseTexture.origSource || clip.texture.baseTexture.source);
+    }
+    stage.removeChild(clip); clip.destroy();
+    if (pending !== 'frame') late();
+    RenderSupport.PixiStage.emit('drawframe');
+    check(events.length, 0);
+    check(JSON.stringify(cacheSizes()), JSON.stringify(before));
+  }
+
   // The HTML renderer's legacy image repair uses the same filename rule.
   f.pictureRenderer('html');
   for (const enabled of [true, false, true]) {
