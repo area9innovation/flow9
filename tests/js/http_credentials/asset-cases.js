@@ -151,6 +151,63 @@ async function checkFlowAssets(f) {
     check(cube.image.length, 6); check(cube.image[5].width, 1); check(calls.length, count);
   } finally { URL.revokeObjectURL(url); }
   await checkParsedModels(f);
+  checkTexturePreloads(f);
+}
+
+function checkTexturePreloads(f) {
+  THREE.Cache.enabled = false;
+  for (const kind of ['dds','pvr']) {
+    const events = [], url = 'bound/map.' + kind;
+    const make = (id, path=url) => f.makeTexture(null, path, () => events.push(id), []);
+    const mark = t => t.mipmaps[0].data[0];
+    const before = calls.length;
+    const owner = make(0);
+    check(calls.length,before); // construction alone neither dispatches nor publishes
+    f.loadTexture(owner);
+    const xhr = calls.at(-1);
+    const early = make(1); // enabled=false: a material binds this result without calling load
+    const alias = make(3, './'+url);
+    f.enable(false);
+    const otherMode = make(4);
+    f.enable(true);
+    deliver(xhr, compressedBytes(kind,17));
+    const late = make(2);
+    check(JSON.stringify(events),'[1,0,2]');
+    for (const t of [early,owner,late]) {
+      check(t.image.width,kind === 'dds' ? 4 : 8); check(mark(t),17);
+    }
+    check(alias.mipmaps?.length ?? 0,0); check(otherMode.mipmaps?.length ?? 0,0);
+    f.loadTexture(early); // later enable must not dispatch or notify again
+    check(JSON.stringify(events),'[1,0,2]'); check(calls.length,before+1);
+    Object3DHelper.dispose(late);
+
+    events.length = 0;
+    const cancelOwner = f.loadTexture(make(0)), active = make(1), passive = make(2);
+    const cancelActive = f.loadTexture(active);
+    cancelOwner(); cancelActive();
+    deliver(calls.at(-1),compressedBytes(kind,18));
+    check(JSON.stringify(events),'[2]'); check(mark(passive),18); check(calls.length,before+2);
+    Object3DHelper.dispose(passive);
+
+    events.length = 0;
+    const cancel = f.loadTexture(make(0)), stale = calls.at(-1);
+    cancel(); cancel();
+    const retry = make(1);
+    f.loadTexture(retry);
+    const failed = calls.at(-1);
+    failed.status = 404; deliver(failed,null);
+    f.loadTexture(retry);
+    const live = calls.at(-1), disposed = make(2);
+    Object3DHelper.dispose(disposed);
+    deliver(stale,compressedBytes(kind,19));
+    check(events.length,0);
+    const survivor = make(3);
+    deliver(live,compressedBytes(kind,20));
+    check(JSON.stringify(events),'[3,1]'); check(mark(survivor),20); check(mark(retry),20);
+    check(calls.length,before+5);
+    Object3DHelper.dispose(retry);
+  }
+  THREE.Cache.enabled = true;
 }
 
 async function checkParsedModels(f) {

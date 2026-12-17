@@ -1,8 +1,13 @@
 import js.Browser;
 import js.three.CompressedTexture;
 import js.three.ObjectLoader;
+import js.three.Texture;
 
 private typedef ModelFileListener = { loaded : Dynamic -> Void, failed : Dynamic -> Void };
+private typedef TextureLoad = { subscribers : Array<TextureBinding>, ?abort : Void -> Void };
+private typedef TextureBinding = {
+	id : String, texture : Dynamic, loaded : Texture -> Void, cancel : Void -> Void, passive : Bool
+};
 
 // The returned scene or texture keeps just the token, not a reference to
 // the entry or its index. Its identity distinguishes reloads of the same URL.
@@ -49,6 +54,7 @@ class ParsedIndex extends haxe.ds.StringMap<ParsedModel> {
 class ParsedCache extends haxe.ds.StringMap<ParsedModel> {
 	public final include : haxe.DynamicAccess<ParsedIndex> = {};
 	public final anonymous : haxe.DynamicAccess<ParsedIndex> = {};
+	public final loadingTextures = new Map<String, TextureLoad>();
 }
 
 class FlowThreeFiles {
@@ -141,7 +147,7 @@ class FlowThreeFiles {
 	// Three r119's nested FileLoaders share pending requests by URL alone, even
 	// with Cache disabled. Scope just the file transport; use Three's parsers
 	// and leave image requests and page-owned loaders alone.
-	static function read(manager : Dynamic, url : String, binary : Bool, loaded : Dynamic -> Void, failed : Dynamic -> Void, ?texture : Bool = false) : Void {
+	static function read(manager : Dynamic, url : String, binary : Bool, loaded : Dynamic -> Void, failed : Dynamic -> Void, ?texture : TextureLoad) : Void {
 		var resolved : String = manager.resolveURL(url);
 		if (StringTools.startsWith(resolved, "data:")) {
 			// Preserve FileLoader's data-URI decoder even on browsers without data-URI XHR.
@@ -153,7 +159,7 @@ class FlowThreeFiles {
 		var key = resolvedKey(resolved, binary ? "arraybuffer" : "text",
 			FlowXhr.httpStarted && FlowXhr.credentialsEnabled, Browser.document.baseURI);
 		// DDS/PVR mipmaps are writable views onto the response buffer.
-		if (texture) key = withSpelling(url, key);
+		if (texture != null) key = withSpelling(url, key);
 		var cache : Dynamic = js.Syntax.code("THREE.Cache");
 		var listener = { loaded: loaded, failed: failed };
 		function notify(waiters : Array<ModelFileListener>, data : Dynamic, error : Dynamic) {
@@ -162,6 +168,7 @@ class FlowThreeFiles {
 				try {
 					if (error == null) waiter.loaded(data) else waiter.failed(error);
 				} catch (e : Dynamic) {
+					if (texture != null && cache.get(key) == data) cache.remove(key);
 					bad = true;
 					Browser.console.error(e);
 				}
@@ -175,18 +182,25 @@ class FlowThreeFiles {
 			haxe.Timer.delay(function() notify([listener], cached, null), 0);
 			return;
 		}
-		var listeners = pending.get(key);
+		// Compressed textures already coalesce per loading manager, including
+		// callers which only subscribe and never invoke load3DTexture.
+		var listeners = texture == null ? pending.get(key) : null;
 		if (listeners != null) {
 			listeners.push(listener);
 			return;
 		}
 		listeners = [listener];
-		pending.set(key, listeners);
+		if (texture == null) pending.set(key, listeners);
 		function finish(data : Dynamic, error : Dynamic) {
-			if (pending.get(key) != listeners) return;
-			pending.remove(key);
+			if (listeners == null) return;
+			if (texture == null) {
+				if (pending.get(key) != listeners) return;
+				pending.remove(key);
+			} else texture.abort = null;
+			var waiters = listeners;
+			listeners = null;
 			if (error == null) cache.add(key, data);
-			notify(listeners, data, error);
+			notify(waiters, data, error);
 		}
 		try {
 			var xhr = new js.html.XMLHttpRequest();
@@ -199,6 +213,14 @@ class FlowThreeFiles {
 				else finish(null, e);
 			};
 			xhr.onerror = xhr.onabort = function(e) finish(null, e);
+			if (texture != null) {
+				xhr.ontimeout = xhr.onerror;
+				texture.abort = function() {
+					listeners = null;
+					xhr.abort();
+					manager.itemEnd(resolved);
+				};
+			}
 			xhr.send();
 		} catch (e : Dynamic) {
 			manager.itemStart(resolved);
@@ -268,28 +290,101 @@ class FlowThreeFiles {
 		}, failed);
 	}
 
-	// The public texture loader takes a single file, which can itself contain cubemap faces.
-	public static function loadCompressed(loader : Dynamic, url : String, loaded : Dynamic -> Void) {
-		read(loader.manager, url, true, function(bytes) {
-			var data = loader.parse(bytes, true);
-			var texture : Dynamic = new CompressedTexture();
-			texture.image = [];
-			if (data.isCubemap) {
-				var levels : Int = data.mipmapCount;
-				var mipmaps : Array<Dynamic> = data.mipmaps;
-				for (face in 0...Std.int(mipmaps.length / levels)) {
-					texture.image.push({width: data.width, height: data.height, format: data.format,
-						mipmaps: mipmaps.slice(face * levels, (face + 1) * levels)});
-				}
-			} else {
-				texture.image.width = data.width;
-				texture.image.height = data.height;
-				texture.mipmaps = data.mipmaps;
+	// A disabled material may consume an existing dispatch, but must never
+	// start one. Keep a separate placeholder and cancellation per binding.
+	public static function loadCompressed(loader : Dynamic, entry : ParsedModel, texture : Dynamic, loaded : Texture -> Void, start : Bool) {
+		var cache : ParsedCache = loader.manager.cache;
+		var id = entry.token.id;
+		var pending = cache.loadingTextures;
+		var load = pending.get(id);
+		if (load == null && !start) return;
+		var first = load == null;
+		if (first) {
+			load = { subscribers: [] };
+			pending.set(id, load);
+		}
+		var binding : TextureBinding = { id: id, texture: texture, loaded: loaded, cancel: null, passive: !start };
+		binding.cancel = function() {
+			var target = binding.texture;
+			if (target == null) return;
+			target.pendingLoad = null;
+			target.removeEventListener("dispose", binding.cancel);
+			binding.texture = null;
+			binding.loaded = null;
+			if (pending.get(id) != load) return;
+			load.subscribers.remove(binding);
+			if (load.subscribers.length == 0) {
+				pending.remove(id);
+				var abort = load.abort;
+				load.abort = null;
+				if (abort != null) abort();
 			}
-			if (data.mipmapCount == 1) texture.minFilter = js.Syntax.code("THREE.LinearFilter");
-			texture.format = data.format;
-			texture.needsUpdate = true;
-			loaded(texture);
-		}, function(error) Browser.console.error(error), true);
+		};
+		texture.pendingLoad = binding;
+		texture.addEventListener("dispose", binding.cancel);
+		load.subscribers.push(binding);
+		if (!first) return;
+		function finish(value : Texture) {
+			if (pending.get(id) != load) return;
+			pending.remove(id);
+			var subscribers = load.subscribers;
+			load.subscribers = null;
+			if (value != null && RenderSupport3D.LOADING_CACHE_ENABLED) {
+				untyped value.loaded = true;
+				store(cache, entry, value);
+			}
+			// As with the original loaded event, notify bindings before the
+			// preloader. A callback may cancel a later binding or start a retry.
+			var owner = subscribers[0];
+			if (subscribers.length > 1) subscribers.push(subscribers.shift());
+			for (s in subscribers) {
+				var target = s.texture;
+				if (target == null) continue;
+				var callback = s.loaded;
+				s.cancel();
+				if (value == null) continue;
+				target.load = null;
+				// A passive binding owns the preloaded map as before. An extra
+				// active load must not evict the initiating consumer's cache entry.
+				if (s == owner || s.passive) target.cacheId = untyped value.cacheId;
+				try callback(value) catch (e : Dynamic) Browser.console.error(e);
+			}
+		}
+		function decode(bytes : Dynamic) {
+			if (pending.get(id) != load) return;
+			var result = try parseCompressed(loader, bytes) catch (e : Dynamic) {
+				finish(null);
+				throw e;
+			};
+			finish(result);
+		}
+		function failed(error : Dynamic) {
+			finish(null);
+			Browser.console.error(error);
+		}
+		try read(loader.manager, entry.url, true, decode, failed, load) catch (e : Dynamic) failed(e);
+	}
+
+	// The public texture loader takes a single file, which can itself contain cubemap faces.
+	static function parseCompressed(loader : Dynamic, bytes : Dynamic) : Texture {
+		var data = loader.parse(bytes, true);
+		var texture : Dynamic = new CompressedTexture();
+		texture.image = [];
+		if (data.isCubemap) {
+			var levels : Int = data.mipmapCount;
+			var mipmaps : Array<Dynamic> = data.mipmaps;
+			for (face in 0...Std.int(mipmaps.length / levels)) {
+				texture.image.push({width: data.width, height: data.height, format: data.format,
+					mipmaps: mipmaps.slice(face * levels, (face + 1) * levels)});
+			}
+		} else {
+			texture.image.width = data.width;
+			texture.image.height = data.height;
+			texture.mipmaps = data.mipmaps;
+		}
+		if (data.mipmapCount == 1) texture.minFilter = js.Syntax.code("THREE.LinearFilter");
+		texture.format = data.format;
+		texture.needsUpdate = true;
+		return texture;
 	}
 }

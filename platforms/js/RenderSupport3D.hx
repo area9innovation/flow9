@@ -517,12 +517,12 @@ class RenderSupport3D {
 				FlowThreeFiles.store(loadingCache, entry, texture);
 			}
 
-			var onLoadFn = function(request : ParsedModel, loadedTexture : Texture) {
+			var onLoadFn = function(loadedTexture : Texture) {
 				if (untyped !texture.cancelled) {
 					untyped loadedTexture.loaded = true;
-					if (LOADING_CACHE_ENABLED) {
-						FlowThreeFiles.store(loadingCache, request, loadedTexture);
-						untyped texture.cacheId = request.token;
+					if (LOADING_CACHE_ENABLED && !compressed) {
+						FlowThreeFiles.store(loadingCache, entry, loadedTexture);
+						untyped texture.cacheId = entry.token;
 					}
 
 					for (par3 in parameters) {
@@ -541,7 +541,7 @@ class RenderSupport3D {
 					texture.dispose();
 
 					onLoad(texture);
-				} else if (request.value == texture) {
+				} else if (entry.value == texture) {
 					FlowThreeFiles.evict(texture);
 				}
 			}
@@ -549,12 +549,26 @@ class RenderSupport3D {
 			var onLoad = function() {
 				if (compressed) {
 					var request = FlowThreeFiles.lookup(loadingCache, url, "texture");
-					if (request.value != null) onLoadFn(request, request.value);
-					else FlowThreeFiles.loadCompressed(loader, url, function(t) onLoadFn(request, t));
-				} else loader.load(url, function(t) onLoadFn(entry, t));
+					var binding : Dynamic = untyped texture.pendingLoad;
+					if (binding != null) {
+						if (binding.id == request.token.id) {
+							binding.passive = false;
+							return;
+						}
+						binding.cancel();
+					}
+					if (request.value != null) {
+						untyped texture.load = null;
+						untyped texture.cacheId = request.token;
+						onLoadFn(request.value);
+					} else FlowThreeFiles.loadCompressed(loader, request, texture, onLoadFn, true);
+				} else loader.load(url, onLoadFn);
 			};
 
 			untyped texture.load = onLoad;
+			if (compressed && LOADING_CACHE_ENABLED) {
+				FlowThreeFiles.loadCompressed(loader, entry, texture, onLoadFn, false);
+			}
 
 			return texture;
 		}
@@ -563,6 +577,10 @@ class RenderSupport3D {
 	public static function load3DTexture(texture : Texture) : Void -> Void {
 		if (untyped texture.load != null) {
 			untyped texture.load();
+			if (untyped texture.pendingLoad != null) return untyped texture.pendingLoad.cancel;
+			// A synchronous hit or setup failure has no subscription. Its disposer
+			// must not cancel a later retry on this placeholder.
+			if (untyped texture.isCompressedTexture) return alreadyLoaded;
 
 			return function() {
 				untyped texture.cancelled = true;
