@@ -157,7 +157,12 @@ class HttpSupport {
 				// the active request and its response body through the shared chain.
 				req.removeListener('error', requestError);
 				req.on('error', ignoreRedirectError);
-				response.destroy();
+				// Let Node release an empty response back to its agent. Never wait for
+				// an intermediate body of unknown or nonzero length.
+				if (response.headers["content-length"] == "0" && response.headers["transfer-encoding"] == null)
+					response.resume();
+				else
+					response.destroy();
 				if (++hops > 10) {
 					onError("Too many HTTP redirects");
 					return;

@@ -25,7 +25,8 @@ test('Flow streaming redirects preserve same-origin requests and release the run
 	});
 	const client = require(path.join(dir, 'client.js'));
 	function reply(statusCode, headers) {
-		const response = Object.assign(new EventEmitter(), { statusCode, headers, setEncoding() {}, destroy() {} });
+		const response = Object.assign(new EventEmitter(), { statusCode, headers, setEncoding() {},
+			resume() { this.resumed = true; }, destroy() { this.destroyed = true; } });
 		requests.at(-1).respond(response);
 		return response;
 	}
@@ -40,7 +41,9 @@ test('Flow streaming redirects preserve same-origin requests and release the run
 	for (const post of [true, false]) {
 		const { cancel, events } = start(post);
 		const first = requests.at(-1);
-		reply(301, { location: '/next' });
+		const hop = reply(301, { location: '/next', 'content-length': '0' });
+		assert.equal(hop.resumed, true);
+		assert.ok(!hop.destroyed);
 		first.emit('error', Error('previous hop closed'));
 		assert.equal(client.pendingCount(), 1);
 		assert.deepEqual(events, []);
@@ -58,7 +61,8 @@ test('Flow streaming redirects preserve same-origin requests and release the run
 	}
 	const read = start(false);
 	const first = requests.at(-1);
-	reply(302, { location: 'https://cdn.example.test/next' });
+	const hop = reply(302, { location: 'https://cdn.example.test/next' });
+	assert.equal(hop.destroyed, true);
 	const next = requests.at(-1);
 	assert.deepEqual(next.options.headers, {});
 	read.cancel(); read.cancel();
