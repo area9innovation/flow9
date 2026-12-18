@@ -285,10 +285,66 @@ worker read here), `platforms/js/RenderSupport3D.hx`,
 `platforms/js/FlowFontStyle.hx`, `platforms/js/GesturesDetector.hx`,
 `platforms/js/Mediabunny.hx`, `lib/math/crypto.flow`.
 
+### 2026-12-18 — slice 8: area 4, the server natives and the crypto, auth and HTTP libraries
+
+This slice opens area 4. It takes the Java natives a network peer or a database
+reaches — the crypto, password and JWT hosts, the MySQL/JDBC binding, the HTTP
+client and server, and the websocket client and server — together with the flow
+libraries layered on them: the server entry points, the crypto and password
+wrappers, the webauthn option types, the process helpers and the HTTP client
+library. The Java and the flow side of each path are read together, because the
+header, key and index handling is split across the two.
+
+- `lib/crypto_aes.flow`
+- `lib/jwt.flow`
+- `lib/math/crypto.flow`
+- `lib/net/http.flow`
+- `lib/net/url.flow`
+- `lib/password.flow`
+- `lib/server/fastcgi.flow`
+- `lib/server/http.flow`
+- `lib/server/secure_context.flow`
+- `lib/server/websocket.flow`
+- `lib/sys/process.flow`
+- `lib/webauthn/webauthn.flow`
+- `lib/webauthn/webauthn_types.flow`
+- `platforms/java/com/area9innovation/flow/Database.java`
+- `platforms/java/com/area9innovation/flow/DownloadPermissions.java`
+- `platforms/java/com/area9innovation/flow/FlowCrypto.java`
+- `platforms/java/com/area9innovation/flow/FlowJwt.java`
+- `platforms/java/com/area9innovation/flow/FlowPassword.java`
+- `platforms/java/com/area9innovation/flow/HttpServerSupport.java`
+- `platforms/java/com/area9innovation/flow/HttpSupport.java`
+- `platforms/java/com/area9innovation/flow/NamedTempFiles.java`
+- `platforms/java/com/area9innovation/flow/NativeHost.java`
+- `platforms/java/com/area9innovation/flow/ServiceWorkerCache.java`
+- `platforms/java/com/area9innovation/flow/WebSocketServerSupport.java`
+- `platforms/java/com/area9innovation/flow/WebSocketSupport.java`
+
+`ServiceWorkerCache.java` and `NativeHost.java` are stubs of a few lines and
+`lib/server/secure_context.flow` is a struct declaration; all three are read
+whole and counted.
+
+Read in part, only where the files above led into them, and so **not**
+counted as covered — a later slice takes them whole:
+`platforms/java/com/area9innovation/flow/FlowFileSystem.java` (covered in
+slice 5; its named-temp-file and download paths were read again here and it
+stays covered), `platforms/js/Native.hx` (covered in slice 6, same),
+`lib/net/http_types.flow`, `lib/net/url_parameter.flow`,
+`lib/fs/filesystem.flow`.
+
 ## Next
 
-166 of roughly 350 files in the listed surface are covered. Areas 1, 2 and 3 are
-done.
+191 of roughly 350 files in the listed surface are covered. Areas 1, 2 and 3 are
+done, and area 4 is started.
+
+Left of area 4: the rest of `lib/net/**` (`http_request_*.flow`, `http_types`,
+`odata`, `url_parameter`, `url_utils`, `urlhash`, `appurl`, `websocket`),
+`lib/fs/**`, the remaining Java natives a server path reaches
+(`FlowRuntime.java` beyond what slice 2 read, `Callbacks.java`, `Timers.java`,
+`NativeHashMap.java`, `BluetoothSupport.java`, `Mediabunny.java`,
+`WindowsDirectoryPrivacy.java`, `WindowsSystemDirectory.java`,
+`LoadedClassesAgent.java`), and the Node-side natives in `platforms/js`.
 
 Left over from area 3, to pick up with area 5 or in a filler slice: the 3D
 renderer (`RenderSupport3D.hx`, `ThreeJSStage.hx`, `Object3DHelper.hx`,
@@ -297,8 +353,4 @@ renderer (`RenderSupport3D.hx`, `ThreeJSStage.hx`, `Object3DHelper.hx`,
 `PrintingSupport.hx`, `FlowFontStyle.hx`), the small node-side natives, and the
 built service worker `www/sw.min.js`.
 
-Next is area 4, the server natives and libraries: `platforms/java` http,
-websocket, `Database.java`, `FlowJwt`, `FlowCrypto`, `FlowPassword`; the Node
-natives in `platforms/js`; and `lib/server/**`, `lib/net/**`, `lib/fs/**`,
-`lib/sys/process.flow`, `lib/jwt.flow`, `lib/math/crypto.flow`,
-`lib/crypto_aes.flow`, `lib/password.flow` and `lib/webauthn`. Area 5 last.
+Area 5 last: the PHP files under `www/`, the compile server and the LSP.
