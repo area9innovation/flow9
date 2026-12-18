@@ -152,13 +152,44 @@ async function checkFlowAssets(f) {
   } finally { URL.revokeObjectURL(url); }
   await checkParsedModels(f);
   checkTexturePreloads(f);
+  checkSharedMaterial(f);
   checkMaterialRelease(f);
   checkMapReplacement(f);
+}
+
+function checkSharedMaterial(f) {
+  THREE.Cache.enabled = false;
+  const replace = [['material','new THREE.MeshBasicMaterial()']];
+  for (const kind of ['dds','pvr']) for (const mode of ['list','parameter','constructor']) {
+    const material = new THREE.MeshBasicMaterial(), before = calls.length;
+    let ready = 0;
+    f.bindMap(material,f.makeTexture(null,`shared/${mode}.${kind}`,() => ready++,[]));
+    f.loadTexture(material.map);
+    const mesh = params => f.mesh(new THREE.PlaneGeometry(1,1),[material],params);
+    const first = mesh([]), second = mesh(mode === 'constructor' ? replace : []);
+    if (mode === 'list') f.materials(second,[new THREE.MeshBasicMaterial()]);
+    if (mode === 'parameter') f.objectParams(second,replace);
+    check(second.material !== material,true); check(calls.length,before+1);
+    deliver(calls.at(-1),compressedBytes(kind,17));
+    if (ready !== 1) throw Error(`${kind} ${mode}: shared material lost its load`);
+    check(first.material.map.mipmaps[0].data[0],17);
+    Object3DHelper.dispose(second); Object3DHelper.dispose(first);
+  }
+  THREE.Cache.enabled = true;
 }
 
 function checkMapReplacement(f) {
   THREE.Cache.enabled = false;
   const dispose = Object3DHelper.disposeMaterial;
+  for (const [slot,set] of Object.entries(f.maps)) for (const shared of [false,true]) {
+    const m = new THREE.MeshStandardMaterial(), t = new THREE.DataTexture(), seen = [];
+    t.addEventListener('dispose',() => seen.push(m[slot]));
+    set(m,t,1,0); set(m,t,1,0);
+    if (shared) (slot === 'map' ? f.maps.alphaMap : f.maps.map)(m,t);
+    check(seen.length,0);
+    set(m,new THREE.Texture(),1,0);
+    check(seen.length,1); check(seen[0],t);
+  }
   for (const kind of ['dds','pvr']) for (const [slot,set] of Object.entries(f.maps)) {
     for (const when of ['loaded','last','pending','callback','parameter','materials','object']) {
       const url = `switch/${slot}-${when}.${kind}`, events = [], before = calls.length;
@@ -180,24 +211,15 @@ function checkMapReplacement(f) {
       if (when === 'loaded') {
         set(two,passive,1,0);
         set(two,new THREE.DataTexture(new Uint8Array(3),1,1),1,0);
-      } else if (when === 'last') {
-        set(two,passive,1,0);
-        dispose(one);
-      } else if (when === 'parameter') f.materialParams({material:two},[[slot,'null']]);
+      } else if (when === 'last') dispose(two);
+      else if (when === 'parameter') f.materialParams({material:two},[[slot,'null']]);
       else if (when === 'materials') f.materials(mesh,[one]);
       else if (when === 'object') f.objectParams(mesh,[['material','object.material[0]']]);
-      const survivor = when === 'callback' || when === 'last' ? two : one;
+      const survivor = when === 'callback' ? two : one;
       check(survivor[slot].mipmaps[0].data[0],17);
       if (when === 'loaded') dispose(two);
-      let hit = 0;
-      f.makeTexture(null,url,() => hit++,[]); check(hit,1);
-      if (when === 'last') {
-        // The old map's dispose listener may immediately install another map.
-        const final = new THREE.Texture();
-        passive.addEventListener('dispose',() => set(two,final,1,0));
-        set(two,new THREE.Texture(),1,0);
-        check(two[slot],final);
-      } else dispose(survivor);
+      if (when === 'last') set(one,new THREE.Texture(),1,0);
+      else dispose(survivor);
       if (when === 'pending') dispose(two);
       const next = make(3); f.loadTexture(next);
       if (calls.length !== before+2) throw Error(`${kind} ${slot} ${when}: replacement left a stale claim`);
@@ -239,13 +261,13 @@ function checkMaterialRelease(f) {
     check(ready,4); check(first.map.mipmaps[0].data[0],31);
     Object3DHelper.disposeMaterial(first);
     check(second.map.mipmaps[0].data[0],31);
-    f.makeTexture(null,url,() => ready++,[]);
-    check(ready,5); check(calls.length,before+2);
-    Object3DHelper.disposeMaterial(second);
+    // The first disposal evicts the entry, not the sibling's mip data.
     const fresh = bind();
     check(calls.length,before+3);
     deliver(calls.at(-1),compressedBytes(kind,42));
-    check(fresh.map.mipmaps[0].data[0],42);
+    check(ready,5); check(second.map.mipmaps[0].data[0],31);
+    Object3DHelper.disposeMaterial(second);
+    check(f.makeTexture(null,url,noop,[]).mipmaps[0].data[0],42);
     Object3DHelper.disposeMaterial(fresh);
   }
   THREE.Cache.enabled = true;

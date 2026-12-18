@@ -159,28 +159,19 @@ class Object3DHelper {
 		onMaterial(parent, event, disp);
 	}
 
-	// Release the captured map before dispose listeners can reenter a setter.
-	// A texture's own dispose event also fires on successful upload, so it
-	// isn't a signal that a material has stopped using the texture.
-	public static function releaseMap(material : Material, map : Dynamic, disposing : Bool) : Void {
+	// A dispose listener can replace the slot. Evict only the outgoing map.
+	static function disposeMap(map : Texture) : Void {
 		if (map == null) return;
-		if (!disposing && (!map.isCompressedTexture || map.parent != material)) return;
-		if (map.isCompressedTexture && map.parent == material) map.parent = null;
-		FlowThreeFiles.evict(map, !disposing);
-		if (map.isCompressedTexture && map.pendingLoad != null) map.pendingLoad.cancel();
-		if (disposing) map.dispose();
-	}
-
-	public static function releaseMaterialMaps(material : Dynamic, disposing : Bool) : Void {
-		releaseMap(material, material.map, disposing);
-		releaseMap(material, material.alphaMap, disposing);
-		releaseMap(material, material.bumpMap, disposing);
-		releaseMap(material, material.displacementMap, disposing);
+		map.dispose();
+		FlowThreeFiles.evict(map);
 	}
 
 	public static function disposeMaterial(material : Material) : Void {
 		emitMaterial(material, "removed");
-		releaseMaterialMaps(material, true);
+		disposeMap(untyped material.map);
+		disposeMap(untyped material.alphaMap);
+		disposeMap(untyped material.bumpMap);
+		disposeMap(untyped material.displacementMap);
 
 		material.dispose();
 		FlowThreeFiles.evict(material);

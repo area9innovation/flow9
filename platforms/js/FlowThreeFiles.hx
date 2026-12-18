@@ -6,14 +6,14 @@ import js.three.Texture;
 private typedef ModelFileListener = { loaded : Dynamic -> Void, failed : Dynamic -> Void };
 private typedef TextureLoad = { entry : ParsedModel, subscribers : Array<TextureBinding>, ?abort : Void -> Void };
 private typedef TextureBinding = {
-	id : String, texture : Dynamic, loaded : Texture -> Void, cancel : Void -> Void, passive : Bool
+	id : String, texture : Dynamic, loaded : Texture -> Void, cancel : Void -> Void
 };
 
 // The returned scene or texture keeps just the token, not a reference to
 // the entry or its index. Its identity distinguishes reloads of the same URL.
 typedef ParsedModel = {
 	url : String, material : String, base : String, location : String, source : String, index : ParsedIndex,
-	token : { id : String }, value : Dynamic, boundMaps : Int
+	token : { id : String }, value : Dynamic
 };
 
 // Mesh and material are independent dimensions. Create a material table only
@@ -116,7 +116,7 @@ class FlowThreeFiles {
 		var entry = RenderSupport3D.LOADING_CACHE_ENABLED ? cache.get(id) : null;
 		if (entry == null) return {
 			url: url, material: material, base: base, location: location, source: absolute,
-			index: index, token: {id: id}, value: null, boundMaps: 0
+			index: index, token: {id: id}, value: null
 		};
 		// The base changed but the same input still resolves to this model.
 		entry.index.discard(entry);
@@ -150,29 +150,15 @@ class FlowThreeFiles {
 		entry.index.add(entry);
 	}
 
-	public static inline function bindMap(entry : ParsedModel, target : Dynamic) {
-		target.cacheId = entry.token;
-		entry.boundMaps++;
-	}
-
-	public static function evict(object : Dynamic, boundOnly : Bool = false) {
+	public static function evict(object : Dynamic) {
 		var token : { id : String } = object.cacheId;
 		if (token == null) return;
 		var manager = ThreeJSStage.loadingManager;
 		var cache : ParsedCache = untyped manager == null ? null : manager.cache;
 		// A replaced manager or a later load can own the same resolved URL.
 		var current = cache == null ? null : cache.get(token.id);
-		// Replacing a map only relinquishes a counted binding. Keep the
-		// existing cache lifetime for uncounted hits and ordinary images.
-		if (boundOnly && (current == null || current.boundMaps == 0)) return;
-		// A later hit on the cached texture isn't one of the distinct maps
-		// counted at delivery, so it cannot release a sibling's claim.
-		if (current != null && current.value == object && current.boundMaps > 0) return;
 		object.cacheId = null;
 		if (current == null || current.token != token) return;
-		// The preload itself may have no retained handle. Distinct material
-		// placeholders release the shared entry when the last one goes away.
-		if (current.boundMaps > 0 && --current.boundMaps > 0) return;
 		cache.remove(token.id);
 		current.index.discard(current);
 		current.value = null;
@@ -351,16 +337,11 @@ class FlowThreeFiles {
 			if (entry.index.loading == null) entry.index.loading = new Map();
 			entry.index.loading.set(entry.url, entry);
 		}
-		var binding : TextureBinding = { id: id, texture: texture, loaded: loaded, cancel: null, passive: !start };
+		var binding : TextureBinding = { id: id, texture: texture, loaded: loaded, cancel: null };
 		binding.cancel = function() {
-			var target = binding.texture;
-			if (target == null) return;
+			if (binding.texture == null) return;
 			detach(binding);
-			if (pending.get(id) != load) {
-				// A preceding callback cancelled this binding during delivery.
-				evict(target);
-				return;
-			}
+			if (pending.get(id) != load) return;
 			load.subscribers.remove(binding);
 			if (load.subscribers.length == 0) {
 				retire(pending, load);
@@ -383,14 +364,9 @@ class FlowThreeFiles {
 				// A retry may reuse the validated URL, never a past release token.
 				entry.token = {id: id};
 				store(cache, entry, value);
-				// Reserve all actual owners before invoking reentrant application
-				// callbacks. Whether a binding also called load is immaterial.
-				entry.boundMaps = 0;
-				for (s in subscribers) if (s.texture.parent != null) bindMap(entry, s.texture);
 			}
 			// As with the original loaded event, notify bindings before the
 			// preloader. A callback may cancel a later binding or start a retry.
-			var owner = subscribers[0];
 			if (subscribers.length > 1) subscribers.push(subscribers.shift());
 			for (s in subscribers) {
 				var target = s.texture;
@@ -399,7 +375,9 @@ class FlowThreeFiles {
 				detach(s);
 				if (value == null) continue;
 				target.load = null;
-				if (entry.boundMaps == 0 && (s == owner || s.passive)) target.cacheId = untyped value.cacheId;
+				// As with one shared texture, the first disposal evicts this load.
+				// Other bindings retain their mips, not a claim on a later load.
+				target.cacheId = untyped value.cacheId;
 				try callback(value) catch (e : Dynamic) Browser.console.error(e);
 			}
 		}

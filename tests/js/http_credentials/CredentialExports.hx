@@ -12,8 +12,8 @@ class CredentialExports {
 		js.Syntax.code("window.credentialFixture.maps = { map: {0}, alphaMap: {1}, displacementMap: {2}, bumpMap: {3} }",
 			RenderSupport3D.set3DMaterialMap, RenderSupport3D.set3DMaterialAlphaMap,
 			RenderSupport3D.set3DMaterialDisplacementMap, RenderSupport3D.set3DMaterialBumpMap);
-		js.Syntax.code("Object.assign(window.credentialFixture, { materials: {0}, materialParams: {1}, objectParams: {2} })",
-			RenderSupport3D.set3DObjectMaterials, RenderSupport3D.set3DObjectMaterialParameters, RenderSupport3D.set3DObjectParameters);
+		js.Syntax.code("Object.assign(window.credentialFixture, { materials: {0}, materialParams: {1}, objectParams: {2}, mesh: {3} })",
+			RenderSupport3D.set3DObjectMaterials, RenderSupport3D.set3DObjectMaterialParameters, RenderSupport3D.set3DObjectParameters, RenderSupport3D.make3DMesh);
 		js.Syntax.code("window.credentialFixture.pictureRenderer = {0}", function(name : String) { RenderSupport.RendererType = name; });
 		if (RenderSupport.PixiStage == null) RenderSupport.PixiStage = cast new pixi.core.display.Container();
 	}
