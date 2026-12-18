@@ -30,7 +30,15 @@ class Crypto {
 			return;
 		}
 		promise.then(function(buffer) {
-			return haxe.io.Bytes.ofData(buffer).toHex();
+			var bytes = new js.lib.Uint8Array(buffer);
+			var digits = "0123456789abcdef";
+			var hex = "";
+			for (i in 0...bytes.length) {
+				var b = bytes[i];
+				hex += digits.charAt(b >> 4);
+				hex += digits.charAt(b & 15);
+			}
+			return hex;
 		}).then(callback, function(e) { callback("Error: " + Std.string(e)); });
 		#else
 		// Fallback for other platforms

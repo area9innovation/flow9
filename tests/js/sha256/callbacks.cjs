@@ -62,6 +62,12 @@ async function main(target, bundle) {
         try {
             crypto.createHash = () => { throw new Error('provider unavailable'); };
             await checkResult(api, false);
+            for (const result of [digest.toUpperCase(), digest.slice(1), digest + '0', digest.slice(0, 63) + 'g']) {
+                crypto.createHash = () => ({ update() {}, digest: () => result });
+                const calls = [];
+                api.encodeSHA256WithError('abc', hash => calls.push(['ok', hash]), error => calls.push(['error', error]));
+                assert.deepEqual(calls, [[result === digest.toUpperCase() ? 'ok' : 'error', result]]);
+            }
         } finally {
             crypto.createHash = original;
         }
