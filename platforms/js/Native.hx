@@ -3632,10 +3632,12 @@ Native.memoryLeakReset();
 				case 'number': return Native.makeJsonDouble(value);
 				case 'boolean': return value ? Native.jsonBoolTrue : Native.jsonBoolFalse;
 			}
-			if (value == null) return Native.jsonNull;
+			return value == null ? Native.jsonNull : convertContainer(value);
+		}
+		function convertContainer(value) {
 			var isArray = Array.isArray(value);
-			var keys = isArray ? null : Object.keys(value);
-			var items = new Array(isArray ? value.length : keys.length);
+			// Replace each key with its Pair as we go, keeping the original enumeration order.
+			var items = isArray ? new Array(value.length) : Object.keys(value);
 			if (items.length) {
 				if (checkCycles) {
 					var depth = frames.length;
@@ -3658,7 +3660,7 @@ Native.memoryLeakReset();
 						if (frames[checkpoint - 1].input === value) throw new Error('Cyclic JSON value');
 					}
 				}
-				frames.push({ input: value, keys: keys, items: items, next: 0 });
+				frames.push({ input: value, isArray: isArray, items: items, next: 0 });
 			}
 			return isArray ? Native.makeJsonArray(items) : Native.makeJsonObject(items);
 		}
@@ -3669,10 +3671,10 @@ Native.memoryLeakReset();
 			if (i == frame.items.length) {
 				frames.pop();
 				if (ancestors) ancestors.delete(frame.input);
-			} else if (frame.keys == null) {
+			} else if (frame.isArray) {
 				frame.items[i] = convert(frame.input[i]);
 			} else {
-				var key = frame.keys[i];
+				var key = frame.items[i];
 				frame.items[i] = Native.makeJsonPair(key, convert(frame.input[key]));
 			}
 		}
