@@ -23,23 +23,27 @@ var startupParameterPatterns = (function() {
 			});
 			return "(?:" + letter + "|%" + hex + ")";
 		});
-		patterns[name] = new RegExp("(?:^|&)" + pattern + "(?:=([^&]*))?(?=&|$)");
+		patterns[name] = new RegExp("(?:^|&)" + pattern + "(?:=([^&]*)|&|$)");
 	});
 	return patterns;
 })();
 
 function readUrlParameter(name, url, getFallback) {
 	function queryOf(source, allowFieldList) {
-		// URL and Location objects expose the unambiguous query even for opaque URLs.
-		if (typeof source.href === "string" && typeof source.search === "string") {
-			return source.search.substring(1);
+		var text = source;
+		if (typeof source !== "string") {
+			// URL and Location objects expose the unambiguous query even for opaque URLs.
+			if (typeof source.href === "string" && typeof source.search === "string") {
+				return source.search.substring(1);
+			}
+			if (typeof source === "object" && Object.prototype.toString.call(source) === "[object URLSearchParams]") {
+				return String(source);
+			}
+			text = String(source);
 		}
-		if (typeof source === "object" && Object.prototype.toString.call(source) === "[object URLSearchParams]") {
-			return String(source);
-		}
-		var text = String(source);
 		var hash = text.indexOf("#");
 		if (hash >= 0) text = text.substring(0, hash);
+		if (text.charAt(0) === "?") return text.substring(1);
 		// For a host string, '=' or '&' before
 		// any path/query marker also starts a field list: "ui:theme=dark&name=a?b".
 		// Page and script URL inputs never contribute fields from their paths.
