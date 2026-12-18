@@ -117,6 +117,45 @@ const nestedNodes = function(count, inner) {
 const sampleLeaf = leaf(2, 'alpha', 1.5, false);
 const sampleNode = node('root', [sampleLeaf, [1.5, 'beta']], ref(7.5));
 
+test('struct names at the short and long string boundary round trip', function() {
+	for (const length of [65535, 65536]) {
+		const id = length;
+		HaxeRuntime.initStruct(id, 'S'.repeat(length), [], []);
+		const value = { _id: id };
+		assert.deepStrictEqual(deserialise(encode(value)), value);
+	}
+});
+
+test('struct footer field counts use the portable short and tagged int encodings', function() {
+	const entry = [0xFFF8, 1, 0xFFF8, 2]; // one definition, [arity, name]
+	assert.deepStrictEqual(wordsOf(runtime.footerForArity(32767)), entry.concat([32767], stringWords('Wide')));
+	assert.deepStrictEqual(wordsOf(runtime.footerForArity(32768)), entry.concat([0xFFF5, 32768, 0], stringWords('Wide')));
+});
+
+test('short and long definitions share first-use order and reuse wire index zero', function() {
+	const name = 'L'.repeat(65536);
+	HaxeRuntime.initStruct(70000, name, [], []);
+	const wide = { _id: 70000 }, empty = { _id: EMPTY_ID };
+	const values = [empty, wide, empty, box(wide)];
+	const words = encode(values);
+	assert.deepStrictEqual(bodyOf(words), [0xFFF8, 4, 0xFFF4, 0, 0xFFF4, 1, 0xFFF4, 0, 0xFFF4, 2, 0xFFF4, 1]);
+	assert.deepStrictEqual(footerOf(words), [0xFFF8, 3].concat(structDef(0, 'Empty'),
+		[0xFFF8, 2, 0, 0xFFFB, 0, 1], wordsOf(name), structDef(1, 'Box')));
+	assert.deepStrictEqual(deserialise(words), values);
+});
+
+test('last struct index can be reused; only a new definition exhausts the table', function() {
+	const write = runtime.writerAtLastIndex();
+	const empty = { _id: EMPTY_ID };
+	assert.deepStrictEqual(wordsOf(write(empty)), [0xFFF4, 0xFFFF]);
+	assert.deepStrictEqual(wordsOf(write(empty)), [0xFFF4, 0xFFFF]);
+	assert.throws(() => write(sampleLeaf), /Too many distinct structs to serialize/);
+	// A fresh public serialization starts its own table, even after a failed write.
+	const words = encode(sampleLeaf);
+	assert.deepStrictEqual(bodyOf(words).slice(0, 2), [0xFFF4, 0]);
+	assert.deepStrictEqual(deserialise(words), sampleLeaf);
+});
+
 // Compares the decoded value through the runtime's own recursive printer and writer. Node's
 // deepStrictEqual would overflow first: it takes about three frames per level of nesting.
 const checkDecoded = function(words, expected, littleEndian) {
@@ -177,6 +216,57 @@ checkRoundTrip('siblings each use their own depth', [nestedArrays(LIMIT - 1, 1.5
 test('a negative int', function() {
 	// 0xFFF5 holds a 32-bit int as two words, low first; 0xFFF7 is an empty footer
 	assert.strictEqual(deserialise(assemble([0xFFF5, 0xFFF9, 0xFFFF], [0xFFF7])), -7);
+});
+
+test('tagged struct fields preserve both words of a signed int', function() {
+	for (const id of [-2147483648, -7, 32768, 2147483647]) {
+		const value = leaf(id, 'alpha', 1.5, false);
+		const words = encode(value);
+		assert.deepStrictEqual(bodyOf(words).slice(2, 5), [0xFFF5, id & 0xFFFF, id >>> 16]);
+		assert.deepStrictEqual(deserialise(words), value);
+	}
+});
+
+test('buffered array records preserve scalar words, strings and nested output order', function() {
+	const record = leaf(-7, 'x\u0000🌱', -1.25, true);
+	const standalone = encode(record);
+	const tail = '漢'.repeat(65536);
+	for (const n of [511, 512, 513]) {
+		const flags = Array(n).fill(false);
+		const value = [flags, record, [record, tail], record];
+		const body = [0xFFF8, 4, 0xFFF8, n].concat(Array(n).fill(0xFFFD), bodyOf(standalone),
+			[0xFFF8, 2], bodyOf(standalone), [0xFFFB, 0, 1], wordsOf(tail), bodyOf(standalone));
+		const words = encode(value);
+		assert.deepStrictEqual(words, assemble(body, footerOf(standalone)));
+		assert.deepStrictEqual(deserialise(words), value);
+	}
+	// A smaller write must not include words from the last block.
+	assert.deepStrictEqual(encode([true]), assemble([0xFFF8, 1, 0xFFFE], [0xFFF7]));
+});
+
+test('short string prefixes use every pending word, including the final array tail', function() {
+	// Consecutive equal prefixes, then a different index, a different length and
+	// a different leading bool. A non-BMP character occupies two wire words.
+	HaxeRuntime.initStruct(70101, 'Caption', ['text'], [RuntimeType.RTString]);
+	const caption = text => ({ _id: 70101, text });
+	const values = [box('ab'), box('cd'), caption('ef'), caption('x'),
+		true, caption('🌱'), false, caption('yz'), true];
+	const expected = [0xFFF8, values.length].concat(
+		[0xFFF4, 0], stringWords('ab'), [0xFFF4, 0], stringWords('cd'),
+		[0xFFF4, 1], stringWords('ef'), [0xFFF4, 1], stringWords('x'),
+		[0xFFFE, 0xFFF4, 1], stringWords('🌱'), [0xFFFD, 0xFFF4, 1], stringWords('yz'), [0xFFFE]);
+	const words = encode(values);
+	assert.deepStrictEqual(bodyOf(words), expected);
+	assert.deepStrictEqual(deserialise(words), values);
+});
+
+test('binary dispatch checks arrays first and requires an own struct marker', function() {
+	const items = [sampleLeaf];
+	items._id = EMPTY_ID;
+	assert.deepStrictEqual(deserialise(encode(items)), [sampleLeaf]);
+	const inherited = Object.create({ _id: EMPTY_ID });
+	assert.throws(() => encode([inherited]), /Cannot serialize/);
+	assert.deepStrictEqual(deserialise(encode([box('ok')])), [box('ok')]);
 });
 
 test('round trip of a big endian buffer', function() {

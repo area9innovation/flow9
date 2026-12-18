@@ -3157,7 +3157,7 @@ Native.memoryLeakReset();
 	#end
 
 	#if js
-	private static var doubleToString : Dynamic;
+	private static var writeDouble : Float -> StringBuf -> BinaryWords -> Void;
 	private static var stringToDouble : Dynamic;
 	#end
 
@@ -3189,8 +3189,10 @@ Native.memoryLeakReset();
 		if (untyped __js__("typeof")(ArrayBuffer) == "undefined" ||
 				untyped __js__("typeof")(Float64Array) == "undefined") {
 			var binaryParser = new BinaryParser(false, false);
-			doubleToString = function(value : Float) : String {
-				return packDoubleBytes(binaryParser.fromDouble(value));
+			writeDouble = function(value, buf, words) {
+				var s = packDoubleBytes(binaryParser.fromDouble(value));
+				if (words == null) buf.addSub(s, 0);
+				else for (i in 0...4) words.addChar(StringTools.fastCodeAt(s, i));
 			}
 			stringToDouble = function(str : String) : Float {
 				return binaryParser.toDouble(unpackDoubleBytes(str));
@@ -3199,12 +3201,14 @@ Native.memoryLeakReset();
 			var arrayBuffer = untyped __js__ ("new ArrayBuffer(16)");
 			var uint16Array = untyped __js__ ("new Uint16Array(arrayBuffer)");
 			var float64Array = untyped __js__ ("new Float64Array(arrayBuffer)");
-			doubleToString = function(value : Float) : String {
+			writeDouble = function(value, buf, words) {
 				float64Array[0] = value;
-				var ret : StringBuf = new StringBuf();
-				ret.addChar(uint16Array[0]); ret.addChar(uint16Array[1]);
-				ret.addChar(uint16Array[2]); ret.addChar(uint16Array[3]);
-				return ret.toString();
+				if (words == null) {
+					buf.addSub(js.Syntax.code("String.fromCharCode({0}[0], {0}[1], {0}[2], {0}[3])", uint16Array), 0);
+				} else {
+					words.addChar(uint16Array[0]); words.addChar(uint16Array[1]);
+					words.addChar(uint16Array[2]); words.addChar(uint16Array[3]);
+				}
 			}
 			stringToDouble = function(str : String) : Float {
 				uint16Array[0] = str.charCodeAt(0); uint16Array[1] = str.charCodeAt(1);
@@ -3238,55 +3242,118 @@ Native.memoryLeakReset();
 		initBinarySerialization();
 	}
 
-	private static inline function writeBinaryInt32( value : Int, buf : StringBuf) : Void {
-		buf.addChar(value & 0xFFFF);
-		buf.addChar(value >> 16);
+	private static inline function writeWord(value : Int, buf : StringBuf, words : BinaryWords) : Void {
+		if (words == null) buf.addChar(value); else words.addChar(value);
+	}
+
+	private static function writeBinaryInt32(value : Int, buf : StringBuf, words : BinaryWords) : Void {
+		writeWord(value & 0xFFFF, buf, words);
+		writeWord(value >>> 16, buf, words);
 	}
 
 	public static inline function writeInt(value : Int, buf : StringBuf) : Void {
+		writeBinaryInt(value, buf, null);
+	}
+
+	private static inline function writeBinaryInt(value : Int, buf : StringBuf, words : BinaryWords) : Void {
 		if (value & 0xFFFF8000 != 0) {
-			buf.addChar(0xFFF5);
-			writeBinaryInt32(value, buf);
+			#if js
+			// Both words are unsigned, even for a negative int field.
+			if (words == null) {
+				buf.addSub(js.Syntax.code("String.fromCharCode(0xFFF5, {0}, {1})", value & 0xFFFF, value >>> 16), 0);
+				return;
+			}
+			#end
+			writeWord(0xFFF5, buf, words);
+			writeBinaryInt32(value, buf, words);
 		} else {
-			buf.addChar(value);
+			writeWord(value, buf, words);
 		}
 	}
 
 	static var structIdxs : Map<Int,Int>; // struct id -> idx in the struct def table in the footer
-	static var structDefs : Array< Array<Dynamic> >; // [ [fields count, structname] ]
+	static var structDefs : Array<Int>; // runtime struct ids in first-use (wire index) order
 
 	private static function writeStructDefs(buf : StringBuf) : Void {
+		if (structDefs == null) {
+			buf.addSub("\uFFF7", 0); // empty footer
+			return;
+		}
 		writeArrayLength(structDefs.length, buf);
-		for (struct_def in structDefs) {
+		for (id in structDefs) {
+			var arity = HaxeRuntime._structargs_.get(id).length;
+			var name = HaxeRuntime._structnames_.get(id);
+			#if js
+			// Append the common [arity, name] prefix in one go. Both lengths must fit
+			// their short encodings before fromCharCode narrows them to single words.
+			if (arity < 0x8000 && name.length <= 0xFFFF) {
+				buf.addSub(js.Syntax.code("String.fromCharCode(0xFFF8, 2, {0}, 0xFFFA, {1})", arity, name.length), 0);
+				buf.addSub(name, 0);
+				continue;
+			}
+			#end
 			buf.addChar(0xFFF8); buf.addChar(0x0002);
-			buf.addChar(struct_def[0]);
-			buf.addChar(0xFFFA);
-			buf.addChar(struct_def[1].length);
-			buf.addSub(struct_def[1], 0);
+			writeInt(arity, buf);
+			writeBinaryString(name, buf);
 		}
 	}
 
-	private static function writeArrayLength(arr_len: Int, buf: StringBuf) : Void {
-		if (arr_len == 0) {
-			buf.addChar(0xFFF7);
+	private static function writeBinaryString(value : String, buf : StringBuf, ?words : BinaryWords) : Void {
+		if (value.length > 65535) {
+			writeWord(0xFFFB, buf, words);
+			writeBinaryInt32(value.length, buf, words);
 		} else {
-			if ( arr_len > 65535 ) {
-				buf.addChar(0xFFF9);
-				writeBinaryInt32(arr_len, buf);
-			} else {
-				buf.addChar(0xFFF8);
-				buf.addChar(arr_len);
-			}
+			// Reuse the tag literal instead of allocating a one-character string per value.
+			if (words == null) buf.addSub("\uFFFA", 0); else words.addChar(0xFFFA);
+			writeWord(value.length, buf, words);
+		}
+		// Flush the prefix, then append the existing string without copying its code units.
+		if (words != null) words.flush();
+		buf.addSub(value, 0);
+	}
+
+	private static function writeArrayLength(arr_len: Int, buf: StringBuf, ?words : BinaryWords) : Void {
+		if (arr_len == 0) {
+			writeWord(0xFFF7, buf, words);
+		} else if (arr_len > 65535) {
+			writeWord(0xFFF9, buf, words);
+			writeBinaryInt32(arr_len, buf, words);
+		} else {
+			writeWord(0xFFF8, buf, words);
+			writeWord(arr_len, buf, words);
 		}
 	}
-	private static function writeBinaryValue(value : Dynamic, buf : StringBuf) : Void {
-		switch ( HaxeRuntime.typeOf(value) ) {
+
+	#if js
+	// The writer needs only the outer kind. Avoid building an RTArray or named
+	// RTStruct for every element; the struct branch reads the actual ID below.
+	private static var binaryArrayKind = RTArray(RTUnknown);
+	private static var binaryStructKind = RTStruct("");
+	private static inline var binaryStructKey = #if readable "_name" #elseif namespace "kind" #else "_id" #end;
+	#end
+
+	private static inline function binaryKind(value : Dynamic) : RuntimeType {
+		#if js
+		return if (value != null && js.Syntax.typeof(value) == "object") {
+			// Keep array precedence and own-field checks consistent with HaxeRuntime.typeOf.
+			if (HaxeRuntime.isArray(value)) binaryArrayKind
+			else if (Reflect.hasField(value, binaryStructKey)) binaryStructKind
+			else HaxeRuntime.typeOf(value);
+		} else HaxeRuntime.typeOf(value);
+		#else
+		return HaxeRuntime.typeOf(value);
+		#end
+	}
+
+	private static function writeBinaryValue(value : Dynamic, buf : StringBuf, ?words : BinaryWords) : Void {
+		if (words != null) words.beginValue();
+		switch (binaryKind(value)) {
 			case RTVoid:
-				buf.addChar(0xFFFF);
+				writeWord(0xFFFF, buf, words);
 			case RTBool:
-				buf.addChar( value ? 0xFFFE : 0xFFFD );
+				writeWord(value ? 0xFFFE : 0xFFFD, buf, words);
 			case RTDouble:
-				buf.addChar(0xFFFC);
+				writeWord(0xFFFC, buf, words);
 				#if flash
 				doubleBytes.writeDouble(value);
 				doubleBytes.position = 0;
@@ -3294,25 +3361,24 @@ Native.memoryLeakReset();
 				buf.addChar(doubleBytes.readShort()); buf.addChar(doubleBytes.readShort());
 				doubleBytes.position = 0;
 				#elseif js
-				buf.addSub(doubleToString(value), 0);
+				writeDouble(value, buf, words);
 				#end
 			case RTString:
-				var str_len : Int = value.length;
-				if (value.length > 65535) {
-					buf.addChar(0xFFFB);
-					writeBinaryInt32(str_len, buf);
-				} else {
-					buf.addChar(0xFFFA);
-					buf.addChar(str_len);
-				}
-				buf.addSub(value, 0);
-			case RTArray(t):
+				writeBinaryString(value, buf, words);
+			case RTArray(_):
 				var arr_len = value.length;
-				writeArrayLength(arr_len, buf);
-				for (i in 0...arr_len ) {
-					writeBinaryValue(value[i], buf);
+				writeArrayLength(arr_len, buf, words);
+				#if js
+				if (arr_len > 0) {
+					// Nested arrays share the outer array's pending words and output order.
+					var items = words == null ? new BinaryWords(buf) : words;
+					for (i in 0...arr_len) writeField(value[i], false, buf, items);
+					if (words == null) items.finish();
 				}
-			case RTStruct(n):
+				#else
+				for (i in 0...arr_len) writeBinaryValue(value[i], buf);
+				#end
+			case RTStruct(_):
 			#if (js && readable)
 				var struct_id = HaxeRuntime._structids_.get(value._name);
 			#elseif namespace
@@ -3324,41 +3390,70 @@ Native.memoryLeakReset();
 				var field_types = HaxeRuntime._structargtypes_.get(struct_id);
 				var fields_count = struct_fields.length;
 
-				var struct_idx = 0;
-				if ( structIdxs.exists(struct_id) ) {
-					struct_idx = structIdxs.get(struct_id);
-				} else {
+				if (structIdxs == null) {
+					structIdxs = new Map<Int,Int>();
+					structDefs = [];
+				}
+				var struct_idx = structIdxs.get(struct_id);
+				if (struct_idx == null) {
 					struct_idx = structDefs.length;
+					if (struct_idx > 0xFFFF) throw "Too many distinct structs to serialize";
 					structIdxs.set(struct_id, struct_idx);
-					structDefs.push([fields_count, HaxeRuntime._structnames_.get(struct_id)]);
+					structDefs.push(struct_id);
 				}
 
+				#if js
+				if (words != null) {
+					words.addChar(0xFFF4);
+					words.addChar(struct_idx);
+				} else buf.addSub(js.Syntax.code("String.fromCharCode(0xFFF4, {0})", struct_idx), 0);
+				#else
 				buf.addChar(0xFFF4);
 				buf.addChar(struct_idx);
+				#end
 
 				for (i in 0...fields_count) {
 					var field : Dynamic = Reflect.field(value, struct_fields[i]);
-					if (field_types[i] == RTInt) {
-						writeInt(field, buf);
-					} else {
-						writeBinaryValue(field, buf);
-					}
+					writeField(field, field_types[i] == RTInt, buf, words);
 				}
 			case RTRefTo(t):
-				buf.addChar(0xFFF6);
-				writeBinaryValue( value.__v, buf );
+				writeWord(0xFFF6, buf, words);
+				writeBinaryValue(value.__v, buf, words);
 			default:
 				throw "Cannot serialize " + value;
 		}
 	}
 
+	// Avoid recursive dispatch for scalar fields and array elements. Only a declared
+	// int field uses integer encoding; an untyped JS number is always a double.
+	private static inline function writeField(field : Dynamic, isInt : Bool, buf : StringBuf, words : BinaryWords) : Void {
+		if (words != null) words.beginValue();
+		if (isInt) {
+			writeBinaryInt(field, buf, words);
+		} else {
+			#if js
+			switch (js.Syntax.typeof(field)) {
+				case "string":
+					writeBinaryString(field, buf, words != null && !words.empty() ? words : null);
+				case "number":
+					writeWord(0xFFFC, buf, words);
+					writeDouble(field, buf, words);
+				case "boolean": writeWord(field ? 0xFFFE : 0xFFFD, buf, words);
+				default: writeBinaryValue(field, buf, words);
+			}
+			#else
+			writeBinaryValue(field, buf);
+			#end
+		}
+	}
+
 	public static function toBinary(value : Dynamic) : String {
 		var buf : StringBuf = new StringBuf();
-		// Init struct def table
-		structIdxs = new Map<Int,Int>();
-		structDefs = new Array< Array<Dynamic> >();
+		// Discard the previous table even after an error; allocate on the first struct.
+		structIdxs = null;
+		structDefs = null;
 
-		writeBinaryValue(value, buf);
+		writeField(value, false, buf, null);
 		var str = buf.toString();
 
 		var struct_defs_buf = new StringBuf();
@@ -4092,5 +4187,82 @@ async.parallel(fns, function(err, results) { cb(results) });");
 		if (nextCode == 45 || nextCode == 58) return nullTime;
 
 		return makeTime(year, month, day, hour, min, sec);
+	}
+}
+
+// StringBuf on JS builds a chain of intermediate strings. For array contents, emit
+// blocks of UTF-16 words instead, so the chain doesn't grow with every record field.
+private class BinaryWords {
+	static inline var blockSize = 512;
+	static var spare : Array<Int>;
+	var words : Array<Int>;
+	var pos = 0;
+	var buf : StringBuf;
+	#if js
+	var lastPrefix = "";
+	#end
+
+	public inline function new(buf : StringBuf) {
+		this.buf = buf;
+		// Lend only numeric scratch space, never an output or a reference to its input.
+		words = spare == null ? [] : spare;
+		spare = null;
+	}
+
+	// Check at value boundaries. The largest single write is a tagged double,
+	// so fromCharCode.apply receives at most blockSize + 4 arguments.
+	public inline function beginValue() {
+		if (pos >= blockSize) flush();
+	}
+
+	public inline function addChar(c : Int) {
+		words[pos++] = c & 0xFFFF;
+	}
+
+	public inline function empty() : Bool {
+		return pos == 0;
+	}
+
+	#if js
+	// Records with the same layout and string length often have the same prefix.
+	// Compare the actual words: an index, field value or tag can differ at any position.
+	function matchesPrefix() : Bool {
+		if (lastPrefix.length != pos) return false;
+		for (i in 0...pos) {
+			if (StringTools.fastCodeAt(lastPrefix, i) != words[i]) return false;
+		}
+		return true;
+	}
+	#end
+
+	public function flush() {
+		#if js
+		// Up to a tagged double's worth of words, avoid resizing the scratch array
+		// and expanding it as an argument list for every string or short tail.
+		var part : String;
+		if (pos <= 5) {
+			if (!matchesPrefix()) {
+				lastPrefix = switch (pos) {
+					case 1: String.fromCharCode(words[0]);
+					case 2: js.Syntax.code("String.fromCharCode({0}[0], {0}[1])", words);
+					case 3: js.Syntax.code("String.fromCharCode({0}[0], {0}[1], {0}[2])", words);
+					case 4: js.Syntax.code("String.fromCharCode({0}[0], {0}[1], {0}[2], {0}[3])", words);
+					case 5: js.Syntax.code("String.fromCharCode({0}[0], {0}[1], {0}[2], {0}[3], {0}[4])", words);
+					default: "";
+				};
+			}
+			part = lastPrefix;
+		} else {
+			if (words.length != pos) words.resize(pos);
+			part = js.Syntax.code("String.fromCharCode.apply(null, {0})", words);
+		}
+		buf.addSub(part, 0);
+		pos = 0;
+		#end
+	}
+
+	public inline function finish() {
+		if (pos != 0) flush();
+		spare = words;
 	}
 }
