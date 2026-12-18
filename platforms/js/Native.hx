@@ -2384,6 +2384,75 @@ Native.memoryLeakReset();
 		return result;
 	}
 
+	#if (js && !(flow_nodejs && flow_webmodule))
+	private static function decodeQueryComponent(text : String) : String {
+		if (text.indexOf("%") < 0 && text.indexOf("+") < 0) return text;
+		// A malformed escape in one field must not prevent the application from starting.
+		try { return StringTools.urlDecode(text); } catch (_ : Dynamic) { return text; }
+	}
+
+	private static inline function parameterKey(field : String, equals : Int, fromQuery : Bool) : String {
+		var key = equals < 0 ? field : field.substring(0, equals);
+		return fromQuery ? decodeQueryComponent(key) : key;
+	}
+
+	private static inline function parameterValue(field : String, equals : Int, fromQuery : Bool) : String {
+		var value = equals < 0 ? "" : field.substr(equals + 1);
+		return fromQuery ? decodeQueryComponent(value) : value;
+	}
+
+	private static function addParameters(parameters : Map<String, String>, fields : Array<String>, fromQuery : Bool) : Void {
+		for (field in fields) {
+			if (fromQuery && field == "") continue;
+			var equals = field.indexOf("=");
+			parameters.set(parameterKey(field, equals, fromQuery), parameterValue(field, equals, fromQuery));
+		}
+	}
+
+	// Scan in reverse to match the map's last write. Only absence permits fallback.
+	private static function findParameter(name : String, fields : Array<String>, fromQuery : Bool, start = 0) : Null<String> {
+		var i = fields.length;
+		while (i > start) {
+			var field = fields[--i];
+			if (fromQuery && field == "") continue;
+			var equals = field.indexOf("=");
+			if (parameterKey(field, equals, fromQuery) == name) return parameterValue(field, equals, fromQuery);
+		}
+		return null;
+	}
+	#end
+
+	#if (js && flow_nodejs && flow_webmodule)
+	private static inline function requestFields() : Dynamic {
+		return untyped request.method == "GET" ? untyped request.query : untyped request.body;
+	}
+	#end
+
+	#if (js && !flow_nodejs && !nwjs)
+	private static var hostQueryDelimiter = ~/[\/?=&]/;
+	private static function browserHostQuery() : String {
+		var source : Dynamic = untyped js.Browser.window.urlParameters;
+		if (source == null) return "";
+		// URL and Location objects have a real search component, including for opaque URLs.
+		if (Std.isOfType(source.href, String) && Std.isOfType(source.search, String)) {
+			var search : String = source.search;
+			return search.substring(1);
+		}
+		var text : String = untyped String(source);
+		text = text.split("#")[0];
+		if (!hostQueryDelimiter.match(text)) {
+			// A string without a delimiter is a flag, including a namespaced key such as "ui:theme".
+			return Std.isOfType(source, String) ? text : "";
+		}
+		// URLSearchParams serializes to fields. A colon in a key is data too:
+		// "ui:theme=dark&name=embedded" starts a field list before any path or query marker.
+		var first = hostQueryDelimiter.matched(0);
+		if (first == "=" || first == "&") return text;
+		var question = text.indexOf("?");
+		return question < 0 ? "" : text.substring(question + 1);
+	}
+	#end
+
 	public static function getAllUrlParameters() : Array<Array<String>> {
 		var parameters : Map<String, String> = new Map();
 
@@ -2395,38 +2464,23 @@ Native.memoryLeakReset();
 		}
 		#elseif js
 			#if (flow_nodejs && flow_webmodule)
-			var params : Array<String> = [];
-			var parametersMap = {};
-			if (untyped request.method == "GET") {
-				parametersMap = untyped request.query;
-			} else {
-				parametersMap = untyped request.body;
+			// Express has already parsed the request. Do not encode and decode it again.
+			var fields = requestFields();
+			var keys : Array<String> = fields == null ? [] : untyped Object.keys(fields);
+			for (key in keys) {
+				parameters.set(key, untyped String(fields[key]));
 			}
-			untyped Object.keys(untyped parametersMap).map(function(key, index) {
-				params.push(key + "=" + untyped parametersMap[key]);
-			});
-			#elseif (flow_nodejs)
-			var params = process.argv.slice(2);
-			#elseif (nwjs)
-
-			// Command line parameters
-			var params1 = nw.Gui.app.argv;
-
-			// Query string parameters from url query string (e.g., from the app manifest file - package.json)
-			// (first character in search string is "?", so we skip it)
-			var paramString2 = js.Browser.window.location.search.substring(1);
-			var params2 : Array<String> = paramString2.split("#")[0].split("&");
-
-			var params = params1.concat(params2);
-
+			#elseif flow_nodejs
+			addParameters(parameters, process.argv.slice(2), false);
 			#else
-			var paramString = js.Browser.window.location.search.substring(1);
-			var params : Array<String> = paramString.split("&");
+			#if nwjs
+			addParameters(parameters, nw.Gui.app.argv, false);
+			#else
+			// Embedded browser hosts may supply a fallback query separately from location.
+			addParameters(parameters, browserHostQuery().split("&"), true);
 			#end
-			for (keyvalue in params) {
-				var pair = keyvalue.split("=");
-				parameters.set(pair[0], (pair.length > 1)? StringTools.urlDecode(pair[1]) : "");
-			}
+			addParameters(parameters, js.Browser.window.location.search.substring(1).split("&"), true);
+			#end
 		#end
 
 		var i = 0;
@@ -2446,19 +2500,37 @@ Native.memoryLeakReset();
 	}
 
 	public static function getUrlParameter(name : String) : String {
-		var value = "";
-
-	#if (js && flow_nodejs && flow_webmodule)
-		if (untyped request.method == "GET") {
-			value = untyped request.query[name];
-		} else if (untyped request.method == "POST") {
-			value = untyped request.body[name];
+	#if js
+		#if (flow_nodejs && flow_webmodule)
+		var fields = requestFields();
+		if (fields != null && untyped Object.prototype.propertyIsEnumerable.call(fields, name)) return untyped String(fields[name]);
+		#else
+		#if flow_nodejs
+		var value = findParameter(name, process.argv, false, 2);
+		#else
+		var value = findParameter(name, js.Browser.window.location.search.substring(1).split("&"), true);
+		#if nwjs
+		if (value == null) value = findParameter(name, nw.Gui.app.argv, false);
+		#else
+		if (value == null) value = findParameter(name, browserHostQuery().split("&"), true);
+		#end
+		#end
+		if (value != null) return value;
+		#end
+		// mergePredefinedParams prepends defaults to the bulk result.
+		if (untyped __js__("typeof predefinedBundleParams != 'undefined'")) {
+			var pairs : Array<Array<String>> = untyped predefinedBundleParams;
+			var i = pairs.length;
+			while (i > 0) {
+				var pair = pairs[--i];
+				if (pair[0] == name) return pair[1];
+			}
 		}
+		return "";
 	#else
-		value = Util.getParameter(name);
-	#end
-
+		var value = Util.getParameter(name);
 		return value != null ? value : "";
+	#end
 	}
 
 	#if js
