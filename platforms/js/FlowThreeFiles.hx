@@ -4,7 +4,7 @@ import js.three.ObjectLoader;
 import js.three.Texture;
 
 private typedef ModelFileListener = { loaded : Dynamic -> Void, failed : Dynamic -> Void };
-private typedef TextureLoad = { entry : ParsedModel, subscribers : Array<TextureBinding>, ?abort : Void -> Void };
+private typedef TextureLoad = { subscribers : Array<TextureBinding>, ?abort : Void -> Void };
 private typedef TextureBinding = {
 	id : String, texture : Dynamic, loaded : Texture -> Void, cancel : Void -> Void, dispose : Void -> Void
 };
@@ -20,9 +20,6 @@ typedef ParsedModel = {
 // when the first pair is published; drop it when the last pair is evicted.
 class ParsedIndex extends haxe.ds.StringMap<ParsedModel> {
 	public final pairs = new Map<String, js.lib.Map<String, ParsedModel>>();
-	// A shortcut only for live compressed dispatches in this mode. The
-	// manager's full key still distinguishes overlapping base contexts.
-	public var loading : Map<String, ParsedModel>;
 
 	public inline function find(url : String, material : String) : ParsedModel {
 		return if (material == null) get(url) else {
@@ -95,10 +92,6 @@ class FlowThreeFiles {
 		var indexes = enabled ? cache.include : cache.anonymous;
 		var index = indexes[type];
 		if (index == null) indexes[type] = index = new ParsedIndex();
-		if (index.loading != null && RenderSupport3D.LOADING_CACHE_ENABLED) {
-			var active = index.loading.get(url);
-			if (active != null && sameBase(active)) return active;
-		}
 		// Ordinary TextureLoader uses an image element, not the file transport.
 		var image = type == "texture" && !StringTools.endsWith(url, ".dds") && !StringTools.endsWith(url, ".pvr");
 		var base = Browser.document.baseURI;
@@ -115,7 +108,7 @@ class FlowThreeFiles {
 		}
 		var entry = RenderSupport3D.LOADING_CACHE_ENABLED ? cache.get(id) : null;
 		if (entry == null) return {
-			url: url, material: material, base: base, location: location, source: absolute,
+			url: url, material: material, base: base, location: location, source: type == "obj2" ? absolute : url,
 			index: index, token: {id: id}, value: null
 		};
 		// The base changed but the same input still resolves to this model.
@@ -125,17 +118,6 @@ class FlowThreeFiles {
 		entry.index = index;
 		index.add(entry);
 		return entry;
-	}
-
-	// Revalidate the construction-time key at explicit dispatch. A sibling
-	// may already have completed, or the base or credentials may have changed.
-	public static function textureRequest(cache : ParsedCache, entry : ParsedModel) : ParsedModel {
-		var indexes = FlowXhr.httpStarted && FlowXhr.credentialsEnabled ? cache.include : cache.anonymous;
-		if (RenderSupport3D.LOADING_CACHE_ENABLED && entry.index == indexes["texture"] && sameBase(entry)) {
-			var current = cache.get(entry.token.id);
-			return current != null ? current : entry;
-		}
-		return lookup(cache, entry.url, "texture");
 	}
 
 	public static function store(cache : ParsedCache, entry : ParsedModel, value : Dynamic) {
@@ -169,7 +151,7 @@ class FlowThreeFiles {
 	// Three r119's nested FileLoaders share pending requests by URL alone, even
 	// with Cache disabled. Scope just the file transport; use Three's parsers
 	// and leave image requests and page-owned loaders alone.
-	static function read(manager : Dynamic, url : String, binary : Bool, loaded : Dynamic -> Void, failed : Dynamic -> Void, ?prepared : ParsedModel, ?texture : TextureLoad) : Void {
+	static function read(manager : Dynamic, url : String, binary : Bool, loaded : Dynamic -> Void, failed : Dynamic -> Void, ?texture : TextureLoad) : Void {
 		var resolved : String = manager.resolveURL(url);
 		if (StringTools.startsWith(resolved, "data:")) {
 			// Preserve FileLoader's data-URI decoder even on browsers without data-URI XHR.
@@ -178,9 +160,8 @@ class FlowThreeFiles {
 			loader.load(url, loaded, null, failed);
 			return;
 		}
-		// A manager URL modifier or a base change can invalidate the prepared URL.
-		var absolute = prepared != null && resolved == prepared.url && sameBase(prepared)
-			? prepared.source : resolve(resolved, Browser.document.baseURI);
+		// File identity follows the manager's URL modifier and the current base.
+		var absolute = resolve(resolved, Browser.document.baseURI);
 		var key = resolvedKey(absolute, binary ? "arraybuffer" : "text", FlowXhr.httpStarted && FlowXhr.credentialsEnabled);
 		// DDS/PVR mipmaps are writable views onto the response buffer.
 		if (texture != null) key = withSpelling(url, key);
@@ -272,8 +253,7 @@ class FlowThreeFiles {
 		}, function(error) Browser.console.error(error));
 	}
 
-	public static function loadGltf(loader : Dynamic, entry : ParsedModel, onLoad : Dynamic -> Void, onError : Dynamic -> Void) {
-		var url = entry.url;
+	public static function loadGltf(loader : Dynamic, url : String, onLoad : Dynamic -> Void, onError : Dynamic -> Void) {
 		var manager = loader.manager;
 		// Install on this parser only. Embedded GLB buffers still go through Three's GLB parser.
 		loader.register(function(parser : Dynamic) {
@@ -293,7 +273,7 @@ class FlowThreeFiles {
 			var base = js.Syntax.code("THREE.LoaderUtils.extractUrlBase({0})", url);
 			try loader.parse(bytes, base, function(model) { onLoad(model); manager.itemEnd(url); }, failed)
 			catch (e : Dynamic) failed(e);
-		}, failed, entry);
+		}, failed);
 	}
 
 	public static function loadObject(manager : Dynamic, entry : ParsedModel, loaded : Dynamic -> Bool -> Void,
@@ -310,7 +290,7 @@ class FlowThreeFiles {
 				materials.preload();
 				obj.setMaterials(materials);
 			} else obj.addMaterials(bridge.addMaterialsFromMtlLoader(materials));
-			var source = bridge == null ? entry.url : entry.source;
+			var source = entry.source;
 			if (bridge == null) consistent = consistent && sameBase(entry);
 			else if (entry.location != null && entry.location != Browser.location.href) {
 				source = new js.html.URL(entry.url, Browser.location.href).href;
@@ -318,13 +298,6 @@ class FlowThreeFiles {
 			}
 			read(manager, source, bridge != null, function(data) loaded(obj.parse(data), consistent), failed);
 		}, failed);
-	}
-
-	static function retire(pending : Map<String, TextureLoad>, load : TextureLoad) {
-		var entry = load.entry;
-		pending.remove(entry.token.id);
-		if (entry.index.loading.get(entry.url) == entry) entry.index.loading.remove(entry.url);
-		load.entry = null;
 	}
 
 	// A disabled material may consume an existing dispatch, but must never
@@ -337,10 +310,8 @@ class FlowThreeFiles {
 		if (load == null && !start) return;
 		var first = load == null;
 		if (first) {
-			load = { entry: entry, subscribers: [] };
+			load = { subscribers: [] };
 			pending.set(id, load);
-			if (entry.index.loading == null) entry.index.loading = new Map();
-			entry.index.loading.set(entry.url, entry);
 		}
 		var binding : TextureBinding = { id: id, texture: texture, loaded: loaded, cancel: null, dispose: null };
 		binding.cancel = function() {
@@ -350,7 +321,7 @@ class FlowThreeFiles {
 			if (pending.get(id) != load) return;
 			load.subscribers.remove(binding);
 			if (load.subscribers.length == 0) {
-				retire(pending, load);
+				pending.remove(id);
 				var abort = load.abort;
 				load.abort = null;
 				if (abort != null) abort();
@@ -367,13 +338,11 @@ class FlowThreeFiles {
 		if (!first) return;
 		function finish(value : Texture) {
 			if (pending.get(id) != load) return;
-			retire(pending, load);
+			pending.remove(id);
 			var subscribers = load.subscribers;
 			load.subscribers = null;
 			if (value != null && RenderSupport3D.LOADING_CACHE_ENABLED) {
 				untyped value.loaded = true;
-				// A retry may reuse the validated URL, never a past release token.
-				entry.token = {id: id};
 				store(cache, entry, value);
 			}
 			// As with the original loaded event, notify bindings before the
@@ -413,7 +382,7 @@ class FlowThreeFiles {
 					throw e;
 				};
 				finish(result);
-			}, failed, entry, load);
+			}, failed, load);
 		} catch (e : Dynamic) failed(e);
 	}
 

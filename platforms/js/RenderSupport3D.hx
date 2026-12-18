@@ -410,7 +410,7 @@ class RenderSupport3D {
 			var cancelled = false;
 			var loader : Dynamic = js.Syntax.code("new THREE.GLTFLoader({0})", manager);
 			FlowThreeFiles.loadGltf(loader,
-				entry,
+				url,
 				function (gltf : Dynamic) {
 					if (!cancelled) {
 						if (gltf.scene.children != null && gltf.scene.children.length == 1) {
@@ -540,7 +540,9 @@ class RenderSupport3D {
 			var onLoad = function() {
 				if (compressed) {
 					Object3DHelper.retryMap(texture);
-					var request = FlowThreeFiles.textureRequest(loadingCache, entry);
+					// Activation may follow a base or credential change, a sibling's
+					// completion or a failed attempt. Each miss gets a fresh token.
+					var request = FlowThreeFiles.lookup(loadingCache, url, "texture");
 					var binding : Dynamic = untyped texture.pendingLoad;
 					if (binding != null) {
 						if (binding.id == request.token.id) return;
@@ -559,7 +561,7 @@ class RenderSupport3D {
 			};
 
 			untyped texture.load = onLoad;
-			if (compressed && LOADING_CACHE_ENABLED && loadingCache.loadingTextures.get(entry.token.id) != null) {
+			if (compressed && LOADING_CACHE_ENABLED) {
 				FlowThreeFiles.loadCompressed(manager, entry, texture, onLoadFn, false);
 			}
 
