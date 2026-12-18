@@ -399,7 +399,9 @@ class FlowThreeFiles {
 		}
 		function failed(error : Dynamic) {
 			finish(null);
-			Browser.console.error(error);
+			// As in Three's loader, itemError reports failed transfers. Avoid
+			// retaining the entire XHR in the console; still report exceptions.
+			if (!Std.isOfType(error, js.html.Event)) Browser.console.error(error);
 		}
 		try {
 			var loader : Dynamic = StringTools.endsWith(entry.url, ".dds") ? js.Syntax.code("new THREE.DDSLoader({0})", manager)
