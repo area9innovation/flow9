@@ -103,13 +103,7 @@ class BytesOutput {
 
 		var utf8_bytes = haxe.io.Bytes.ofString(str);
 		
-		#if sys
-		var size = haxe.Utf8.length(str);
-		#else
-		var size = str.length;
-		#end
-
-		var utf16_bytes = haxe.io.Bytes.alloc(size * 2);
+		var utf16_bytes = haxe.io.Bytes.alloc(Util.utf16Length(str) * 2);
 		var codepoint = 0;
 		var state = UTF8_ACCEPT, prev = UTF8_ACCEPT;
 		var utf16_pos = 0;
@@ -127,12 +121,14 @@ class BytesOutput {
 			
 			if (state == UTF8_ACCEPT) {
 				if (codepoint > 0xffff) {
-					utf16_bytes.set(utf16_pos++, 0xFD);
-					utf16_bytes.set(utf16_pos++, 0xFF);
-				} else {
-					utf16_bytes.set(utf16_pos++, codepoint & 0x00FF);
-					utf16_bytes.set(utf16_pos++, (codepoint & 0xFF00) >> 8);
+					codepoint -= 0x10000;
+					var high = 0xd800 + (codepoint >> 10);
+					utf16_bytes.set(utf16_pos++, high & 0xff);
+					utf16_bytes.set(utf16_pos++, high >> 8);
+					codepoint = 0xdc00 + (codepoint & 0x3ff);
 				}
+				utf16_bytes.set(utf16_pos++, codepoint & 0xff);
+				utf16_bytes.set(utf16_pos++, codepoint >> 8);
 			} else if (state == UTF8_REJECT) {
 				utf16_bytes.set(utf16_pos++, 0xFD);
 				utf16_bytes.set(utf16_pos++, 0xFF);

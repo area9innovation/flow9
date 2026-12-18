@@ -1,9 +1,11 @@
+import colorspace;
 import formats/css/css_pegop;
 import formats/css/css;
 import formats/css/cssterm;
 import formats/css/stylesheet;
 import lingo/pegaction;
 import lingo/pegcode/parsic;
+import loop;
 
 export {
 	// Parses a CSS snippet to a stylesheet
@@ -11,6 +13,11 @@ export {
 	parseCssTrace(css : string, addWarning : (string) -> void) -> Stylesheet;
 
 	mergeCssStyle(orig : CssStyle, new : CssStyle) -> CssStyle;
+	// Resolve the border portion of ordered graphics layers, keeping width and
+	// paint at their source positions so interleaved graphics keep their order.
+	// independentStroke indicates another stroke paint outside these layers.
+	cssGraphicsBorderLayers(styles : [CssStyle], independentStroke : bool) -> [[GraphicsStyle]];
+	independentCssStroke(style : CssStyle) -> bool;
 	cssMarginWidth2double(margin : CssMarginWidth) -> double;
 	getCssStyleParaLineAlignmentFromString(cssVal : string) -> CssStyleParaLineAlignment;
 }
@@ -196,15 +203,10 @@ addCssDeclaration2style(
 		};
 		CssStyle(style with listStyle=listStyle);
 	} else if (prop == "color") {
-		col = cssTerm2color(d.expr, -1);
 		st = toLowerCase(cssTerm2string(d.expr, ""));
 		if (st == "transparent") {
 			CssStyle(style with opacity=0.0);
-		} else if (col != -1) {
-			CssStyle(style with color=col);
-		} else {
-			style;
-		}
+		} else eitherMap(cssScalarPaintColor(d.expr), \rgb -> if (rgb == defCssStyle.color) style else CssStyle(style with color=rgb), style);
 	} else if (prop == "stroke") { // stroke is SVG CSS
 		col = cssTerm2color(d.expr, -1);
 		if (col != -1) {
@@ -220,12 +222,18 @@ addCssDeclaration2style(
 			style;
 		}
 	} else if (prop == "fill") { // fill is SVG CSS
-		col = cssTerm2color(d.expr, -1);
-		if (col != -1) {
-			CssStyle(style with fill=col);
-		} else {
-			style;
-		}
+		if (isCssName(d.expr, "none")) {
+			CssStyle(style with fill=defCssStyle.fill, svgExtra=setTree(style.svgExtra, "fill", CssName("none")));
+		} else if (isCssName(d.expr, "currentcolor")) {
+			CssStyle(style with fill=cssForeground(style.color), svgExtra=setTree(style.svgExtra, "fill", CssName("currentcolor")));
+		} else eitherMap(cssScalarPaintColor(d.expr), \rgb -> {
+			// Legacy positional styles use zero for omitted fill. Retain the
+			// declaration when an explicit color has that same numeric value.
+			if (rgb == -1) style else {
+				extra = if (rgb == defCssStyle.fill) setTree(style.svgExtra, "fill", CssInt(rgb)) else removeFromTree(style.svgExtra, "fill");
+				CssStyle(style with fill=rgb, svgExtra=extra);
+			}
+		}, style);
 	} else if (prop == "opacity") {
 		v = cssTerm2double(d.expr, -1.0);
 		if (v >= 0.0 && v <= 1.0) {
@@ -310,10 +318,23 @@ addCssDeclaration2style(
 			addWarning("Unknow work-spacing: " + d2s(v));
 			style;
 		}
-	} else if (prop == "border") {
-		CssStyle(style with border=cssTerm2Border(d.expr, style.border, addWarning))
-	} else if (prop == "border-color") {
-		CssStyle(style with border=cssTerm2BorderColor(d.expr, style.border))
+	} else if (prop == "border" || prop == "border-color") {
+		sourceM = if (prop == "border") normalizeCssBorder(d.expr) else Some(d.expr);
+		eitherMap(sourceM, \source -> {
+			bound = bindCssCurrentColor(source, style.color);
+			mode = \behavior -> if (bound == source) behavior else CssBorderCurrentColor(behavior, d.expr);
+			if (prop == "border") {
+				eitherMap(cssTerm2Border(bound, addWarning), \border -> {
+					reset = bound == CssInherit();
+					transparent = !reset && !hasCssStrokePaint(border);
+					behavior = if (transparent || reset) CssBorderClears(true, reset) else CssBorderReplace();
+					replacement = CssStyle(style with border=border, borderMode=mode(behavior),
+						svgExtra=markTransparentOverride(style.svgExtra, transparent));
+					composeFullCssBorder(style, replacement);
+				}, style);
+			} else eitherMap(cssBorderTermColor(bound, None()), \paint ->
+				overlayCssBorderColor(style, solidBorderStroke(paint), mode(CssBorderColorOnly()), paint.alpha == 0.0), style);
+		}, style);
 	} else if (prop == "border-radius") {
 		br = cssTerm2BorderRadius(d.expr, emptyBorderRadius, addWarning);
 		if (br != emptyBorderRadius) {
@@ -488,78 +509,168 @@ cssListStyleContainsNone(term : CssTerm) -> bool {
 	}
 }
 
-cssTerm2BorderColor(c : CssTerm, def : [GraphicsStyle]) -> [GraphicsStyle] {
-	extractedColor = cssTerm2BorderColorHepler(c, 0);
-	extractedStyles =
-		if (extractedColor == 0) []
-		else [Stroke(extractedColor)];
-	concat(def, extractedStyles)
+isCssName(term : CssTerm, lowercase : string) -> bool {
+	switch (term) {
+		CssName(s): toLowerCaseAscii(s) == lowercase;
+		default: false;
+	}
 }
 
-cssTerm2BorderColorHepler(t1 : CssTerm, colorAcc : int) -> int {
-	switch (t1 : CssTerm) {
-		CssString(__): cssTerm2color(t1, colorAcc);
-		CssName(__): cssTerm2color(t1, colorAcc);
-		CssDouble(__): cssTerm2color(t1, colorAcc);
-		CssInt(__): cssTerm2color(t1, colorAcc);
-		CssHexInt(__): cssTerm2color(t1, colorAcc);
-		CssNegate(__): cssTerm2color(t1, colorAcc);
+cssForeground(color : int) -> int {
+	if (color == defCssStyle.color) 0 else color;
+}
 
-		CssPercentage(v): cssTerm2color(t1, colorAcc);
+// Keep the original term for later style merges. The public .border holds real
+// graphics colors even before an inherited foreground is available.
+bindCssCurrentColor(term : CssTerm, foreground : int) -> CssTerm {
+	switch (term) {
+		CssList(ts): CssList(map(ts, \t -> bindCssAtomCurrentColor(t, foreground)));
+		CssAtom(): bindCssAtomCurrentColor(term, foreground);
+	}
+}
 
-		default: colorAcc;
+bindCssAtomCurrentColor(term : CssAtom, foreground : int) -> CssAtom {
+	switch (term) {
+		CssName(__): if (isCssName(term, "currentcolor")) CssInt(cssForeground(foreground)) else term;
+		CssArray(ts): CssArray(map(ts, \t -> bindCssCurrentColor(t, foreground)));
+		CssLinearGradient(r, stops): CssLinearGradient(r, bindCssCurrentColor(stops, foreground));
+		default: term;
+	}
+}
+
+// Keep a valid transparent color distinct from both a failed lookup and every
+// signed RGB value accepted by the numeric extension.
+CssBorderPaint(rgb : int, alpha : double);
+opaqueBorderPaint(rgb : int) -> CssBorderPaint { CssBorderPaint(rgb, 1.0); }
+
+solidBorderStroke(paint : CssBorderPaint) -> [GraphicsStyle] {
+	if (paint.alpha == 0.0) [] else [Stroke(paint.rgb)];
+}
+
+cssBorderTermColor(term : CssTerm, current : Maybe<CssBorderPaint>) -> Maybe<CssBorderPaint> {
+	switch (term : CssTerm) {
+		CssString(s): if (startsWith(s, "#")) cssBorderTermColor(CssHexInt(s), current) else maybeMap(svgName2colorM(s), opaqueBorderPaint);
+		CssName(s): {
+			name = toLowerCaseAscii(s);
+			if (name == "transparent") Some(CssBorderPaint(0, 0.0))
+			else if (contains(cssBorderWidthKeywords, name)) current else maybeMap(svgName2colorM(s), opaqueBorderPaint);
+		}
+		CssDimension(__, unit): if (contains(cssUnscaledBorderUnits, toLowerCaseAscii(unit))) current else None();
+		CssHexInt(s): {
+			// Hash colors produce RGB or the fallback. Numeric 0x values may legitimately be negative.
+			color = cssTerm2color(term, -1);
+			if (startsWith(s, "#") && color == -1) None() else Some(opaqueBorderPaint(color));
+		}
+		CssDouble(__): cssBorderNumericColor(term);
+		CssInt(v): Some(opaqueBorderPaint(v));
+		// A quoted operand from the PEG action can be a raw string rather than a numeric term.
+		CssNegate(v): if (isSameStructType(v, v) && isCssBorderNumber(v)) cssBorderNumericColor(term) else None();
+		CssPercentage(__): maybeMap(current, \paint -> CssBorderPaint(paint with rgb=cssTerm2color(term, paint.rgb)));
+		default: current;
+	}
+}
+
+cssBorderNumericColor(term : CssTerm) -> Maybe<CssBorderPaint> {
+	// The numeric extension accepts every signed int. If the conversion returns its
+	// fallback, retry with a different one to distinguish an explicit black from failure.
+	color = cssTerm2color(term, 0);
+	if (color != 0 || cssTerm2color(term, 1) == 0) Some(opaqueBorderPaint(color)) else None();
+}
+
+isCssBorderNumber(term : CssTerm) -> bool {
+	switch (term : CssTerm) {
+		CssInt(__): true;
+		CssDouble(__): true;
+		CssHexInt(s): !startsWith(s, "#");
+		default: false;
+	}
+}
+
+cssBorderWidthKeywords = ["thin", "medium", "thick"];
+cssUnscaledBorderUnits = [
+	"cm", "mm", "q", "in", "pc", "ch", "ex", "cap", "ic", "lh", "rem", "rch", "rex", "rcap", "ric", "rlh",
+	"vw", "vh", "vi", "vb", "vmin", "vmax", "svw", "svh", "svi", "svb", "svmin", "svmax",
+	"lvw", "lvh", "lvi", "lvb", "lvmin", "lvmax", "dvw", "dvh", "dvi", "dvb", "dvmin", "dvmax",
+	"cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax"
+];
+
+isBorderWidthComponent(t : CssTerm) -> bool {
+	switch (t) {
+		CssName(s): contains(cssBorderWidthKeywords, toLowerCaseAscii(s));
+		CssPx(__): true;
+		CssPt(__): true;
+		CssEm(__): true;
+		CssDimension(__, __): true;
+		default: false;
+	}
+}
+
+normalizeBorderParts(original : CssTerm, terms : [CssTerm], setZeroWidth : (int) -> CssTerm) -> Maybe<CssTerm> {
+	// Resolve roles before substituting currentColor (which might itself be
+	// black). A decimal zero may stand for a width or a numeric color, never both.
+	colors = countA(terms, \t -> switch (t : CssTerm) {
+		CssSolid(): false;
+		CssLinearGradient(__, __): false;
+		default: !isBorderWidthComponent(t);
+	});
+	gradient = containsStruct(terms, CssLinearGradient(CssDeg(CssInt(0)), CssList([])));
+	zeroWidth = if ((colors > 1 || gradient) && !exists(terms, isBorderWidthComponent))
+		findi(terms, \t -> t == CssInt(0) || t == CssDouble(0.0) || t == CssNegate(CssInt(0)) || t == CssNegate(CssDouble(0.0)))
+		else None();
+	colorCount = if (isSome(zeroWidth)) colors - 1 else colors;
+	if (colorCount > 1) None()
+	else Some(eitherMap(zeroWidth, setZeroWidth, original));
+}
+
+normalizeCssBorder(term : CssTerm) -> Maybe<CssTerm> {
+	zero = CssPx(CssInt(0));
+	switch (term) {
+		CssList(ts): normalizeBorderParts(term, ts, \i -> CssList(replace(ts, i, zero)));
+		CssArray(ts): normalizeBorderParts(term, ts, \i -> CssArray(replace(ts, i, zero)));
+		default: Some(term);
 	}
 }
 
 cssTerm2Border(
 	c : CssTerm,
-	def : [GraphicsStyle],
 	addWarning : (string) -> void
-) -> [GraphicsStyle] {
+) -> Maybe<[GraphicsStyle]> {
 	getGraphicsStyleFromCssTerms = \terms -> {
 		getWidthFromCss = \-> {
-			width = fold(terms, 0.0, \acc, t -> {
+			fold(terms, [], \acc : [GraphicsStyle], t -> {
 				switch (t : CssTerm) {
-					CssPt(value): {
-						cssTerm2double(value, acc);
-					}
-					CssPx(value): {
-						cssTerm2double(value, acc);
-					}
-					CssEm(value): {
-						cssTerm2double(t, acc);
-					}
-					default: {
-						acc;
-					}
+					CssPt(value): [StrokeWidth(cssTerm2double(value, 0.0))];
+					CssPx(value): [StrokeWidth(cssTerm2double(value, 0.0))];
+					CssEm(__): [StrokeWidth(cssTerm2double(t, 0.0))];
+					default: acc;
 				}
 			});
-			if (width != 0.0) {
-				[StrokeWidth(width)]
-			} else {
-				[];
-			}
 		};
-		fold(terms, def, \acc, t -> {
-			switch (t : CssTerm) {
-				CssSolid(): {
-					color = fold(terms, 0, \colorAcc, t1 -> {
-						cssTerm2BorderColorHepler(t1, colorAcc)
-					});
-					concat([Stroke(color)], getWidthFromCss());
+		color = fold(terms, Some(opaqueBorderPaint(0)), \accColor : Maybe<CssBorderPaint>, part -> {
+			if (isNone(accColor)) accColor else cssBorderTermColor(part, accColor)
+		});
+		maybeBind(color, \paint -> {
+			stroke = foldUntil2(terms, None(), \acc : Maybe<[GraphicsStyle]>, t -> {
+				switch (t : CssTerm) {
+					CssSolid(): Pair(false, Some(solidBorderStroke(paint)));
+					CssLinearGradient(rotation, colors): {
+						gradient = CssLinearGradient2GraphicsStyle(CssLinearGradient(rotation, colors), true, []);
+						// A failed gradient invalidates the shorthand, even if a solid term follows.
+						if (gradient == []) Pair(true, None()) else {
+							points = extractStruct(gradient, StrokeLineGradient(0.0, [])).points;
+							Pair(false, Some(if (exists(points, \p -> p.alpha != 0.0)) gradient else []));
+						}
+					}
+					default: Pair(false, acc);
 				}
-				CssLinearGradient(rotation, colors): {
-					gs = CssLinearGradient2GraphicsStyle(CssLinearGradient(rotation, colors), true, []);
-					concat(gs, getWidthFromCss());
-				}
-				default: acc;
-			}
+			});
+			maybeMap(stroke, \gs -> concat(gs, getWidthFromCss()));
 		});
 	};
 
 	switch (c : CssTerm) {
 		CssSolid(): {
-			[Stroke(svgName2color("black", 0))];
+			Some([Stroke(0)]);
 		}
 		CssList(terms): {
 			getGraphicsStyleFromCssTerms(terms);
@@ -568,12 +679,12 @@ cssTerm2Border(
 			getGraphicsStyleFromCssTerms(terms);
 		}
 		CssInherit(): {
-			defCssStyle.border;
+			Some(defCssStyle.border);
 		}
 
 		default: {
 			addWarning("Expected CssSolid or CssLinearGradient or CssList in CSS term: " + toString(c));
-			def
+			None()
 		}
 	}
 }
@@ -622,6 +733,36 @@ cssTerm2BorderRadius(
 	}
 }
 
+cssGradientRgbChannel(t : CssTerm) -> Maybe<int> {
+	byte = \value -> Some(round(max(0.0, min(255.0, value))));
+	switch (t : CssTerm) {
+		CssPercentage(n): byte(cssTerm2double(n, 0.0) * 255.0 / 100.0);
+		CssNegate(n): if (isSameStructType(n, n)) maybeMap(cssGradientRgbChannel(n), \__ -> 0) else None();
+		default: if (isCssBorderNumber(t)) byte(cssTerm2double(t, 0.0)) else None();
+	}
+}
+
+cssScalarPaintColor(t : CssTerm) -> Maybe<int> {
+	maybeBind(cssPaintColor(t, true), \paint -> if (paint.alpha == 0.0) None() else Some(paint.rgb));
+}
+
+cssPaintColor(t : CssTerm, allowAlpha : bool) -> Maybe<CssBorderPaint> {
+	switch (t : CssTerm) {
+		CssStruct(name, args): {
+			if (toLowerCaseAscii(name) != "rgb" || length(args) != 1) None() else switch (args[0] : CssTerm) {
+				CssList(channels): {
+					// Scalar paint is RGB-only: the grammar validated the alpha, so
+					// drop it without changing either the RGB bytes or style opacity.
+					rgb = if (allowAlpha && length(channels) == 4) take(channels, 3) else channels;
+					if (length(rgb) != 3) None() else maybeMap(mapM(rgb, cssGradientRgbChannel), \bytes -> opaqueBorderPaint(rgb2int(RGB(bytes[0], bytes[1], bytes[2]))));
+				}
+				default: None();
+			}
+		}
+		default: cssBorderTermColor(t, None());
+	}
+}
+
 CssLinearGradient2GraphicsStyle(c : CssLinearGradient, isStroke : bool, def : [GraphicsStyle]) -> [GraphicsStyle] {
 	// Add 270.0deg, because browsers and renderform have different opinions about angle 0deg.
 	rotation = 270.0 + switch (c.rotation : CssTerm) {
@@ -638,18 +779,16 @@ CssLinearGradient2GraphicsStyle(c : CssLinearGradient, isStroke : bool, def : [G
 	}
 	switch (c.colors : CssTerm) {
 		CssList(terms): {
-			rawColors = fold(terms, [], \acc, t -> {
-				col = cssTerm2color(t, -1);
-				if (col != -1) {
-					arrayPush(acc, col);
-				} else {
-					acc;
-				}
-			});
+			// Border shorthands are atomic. Background gradients historically skip unknown stops.
+			rawColors = if (isStroke) either(mapM(terms, \t -> cssPaintColor(t, false)), [])
+				else filtermap(terms, \t -> {
+					rgb = cssTerm2color(t, -1);
+					if (rgb == -1) None() else Some(opaqueBorderPaint(rgb));
+				});
 			if (length(rawColors) > 1) {
 				eachColorPercent = 1.0 / i2d(length(rawColors) - 1);
 				points = foldi(rawColors, [], \idx, acc, color -> {
-					arrayPush(acc, GradientPoint(color, 1.0, eachColorPercent * i2d(idx)));
+					arrayPush(acc, GradientPoint(color.rgb, color.alpha, eachColorPercent * i2d(idx)));
 				});
 				if (isStroke) {
 					[StrokeLineGradient(rotation, points)];
@@ -814,15 +953,221 @@ parseCssBackground(cssTerms : [CssTerm], cssStyle : CssStyle) -> CssStyle {
 	});
 }
 
-mergeCssStyle(orig : CssStyle, new : CssStyle) -> CssStyle {
-	CssStyle(
+isUnspecifiedCssBorder(style : CssStyle) -> bool {
+	style.border == [] && cssBorderBehavior(style.borderMode) != CssBorderReplace() && !isTransparentOverride(style);
+}
+
+// Like explicit black SVG fill, an empty color-only overlay needs presence
+// information. A manually emptied ordinary overlay still means unspecified.
+isTransparentOverride(style : CssStyle) -> bool {
+	style.borderMode == CssBorderColorOnly() && hasTransparentBorder(style);
+}
+
+hasTransparentBorder(style : CssStyle) -> bool {
+	lookupTree(style.svgExtra, "border-color") == Some(CssName("transparent")) && !hasCssStrokePaint(style.border);
+}
+
+hasCssStrokePaint(border : [GraphicsStyle]) -> bool {
+	containsStruct(border, Stroke(0)) || containsStruct(border, StrokeLineGradient(0.0, []));
+}
+
+withoutCssStrokePaint(border : [GraphicsStyle]) -> [GraphicsStyle] {
+	removeAllStructs(removeAllStructs(border, Stroke(0)), StrokeLineGradient(0.0, []));
+}
+
+markTransparentOverride(extra : Tree<string, CssTerm>, active : bool) -> Tree<string, CssTerm> {
+	if (active) setTree(extra, "border-color", CssName("transparent"))
+	else if (lookupTree(extra, "border-color") == Some(CssName("transparent"))) removeFromTree(extra, "border-color") else extra;
+}
+
+cssBorderBaseMode(mode : CssBorderMode) -> CssBorderMode {
+	switch (mode) {
+		CssBorderCurrentColor(behavior, __): behavior;
+		default: mode;
+	}
+}
+
+cssBorderBehavior(mode : CssBorderMode) -> CssBorderMode {
+	base = cssBorderBaseMode(mode);
+	if (isSameStructType(base, CssBorderClears(false, false))) CssBorderReplace() else base;
+}
+
+clearsCssBorderWidth(style : CssStyle) -> bool {
+	switch (cssBorderBaseMode(style.borderMode)) {
+		CssBorderClears(__, width): width;
+		CssBorderReplace(): style.border == [];
+		default: false;
+	}
+}
+
+clearsCssBorderPaint(style : CssStyle) -> bool {
+	switch (cssBorderBaseMode(style.borderMode)) {
+		CssBorderClears(paint, __): paint || hasTransparentBorder(style);
+		CssBorderColorOnly(): hasCssStrokePaint(style.border) || isTransparentOverride(style);
+		default: hasTransparentBorder(style) || clearsCssBorderWidth(style);
+	}
+}
+
+// Declarations in a CSS style are cascaded before it is used as a graphics layer.
+// Retain clears that still apply to the incoming named stack, even after repainting.
+composeFullCssBorder(earlier : CssStyle, later : CssStyle) -> CssStyle {
+	// Inside the cascade a full widthless shorthand also discards a previously
+	// supplied CSS width, unlike the concatenation of two separate TStyle layers.
+	paint = clearsCssBorderPaint(earlier);
+	width = !containsStruct(later.border, StrokeWidth(0.0)) && (containsStruct(earlier.border, StrokeWidth(0.0)) || clearsCssBorderWidth(earlier));
+	if (!paint && !width) later else {
+		clear = CssBorderClears(paint || clearsCssBorderPaint(later), width || clearsCssBorderWidth(later));
+		mode = switch (later.borderMode) {
+			CssBorderCurrentColor(__, source): CssBorderCurrentColor(clear, source);
+			default: clear;
+		};
+		CssStyle(later with borderMode=mode);
+	}
+}
+
+overlayCssBorderColor(style : CssStyle, color : [GraphicsStyle], paintMode : CssBorderMode, transparent : bool) -> CssStyle {
+	unspecified = isUnspecifiedCssBorder(style);
+	if (unspecified || cssBorderBehavior(style.borderMode) == CssBorderColorOnly()) {
+		// Compose color-only styles before a width is known. Keep independent
+		// graphics modifiers on either side of the active paint.
+		replacesPaint = transparent || hasCssStrokePaint(color);
+		border = if (replacesPaint) withoutCssStrokePaint(style.border) else style.border;
+		keepTransparent = transparent || (!replacesPaint && isTransparentOverride(style));
+		CssStyle(style with border=concat(border, color), borderMode=if (replacesPaint || unspecified) paintMode else style.borderMode,
+			svgExtra=markTransparentOverride(style.svgExtra, keepTransparent));
+	} else if (transparent) {
+		// Suppress the paint, not the width or any independent stroke opacity.
+		CssStyle(style with border=concat(withoutCssStrokePaint(style.border), color), borderMode=CssBorderClears(true, clearsCssBorderWidth(style)),
+			svgExtra=markTransparentOverride(style.svgExtra, true));
+	} else if (!containsStruct(color, Stroke(0))) {
+		CssStyle(style with border=concat(style.border, color));
+	} else {
+		// The native renderer applies any line gradient after the solid stroke.
+		border = removeAllStructs(style.border, StrokeLineGradient(0.0, []));
+		behavior = CssBorderClears(true, clearsCssBorderWidth(style));
+		mode = switch (paintMode) {
+			CssBorderCurrentColor(__, source): CssBorderCurrentColor(behavior, source);
+			default: behavior;
+		};
+		CssStyle(style with border=concat(border, color), borderMode=mode);
+	}
+}
+
+resolveCssBorder(style : CssStyle, foreground : int) -> [GraphicsStyle] {
+	switch (style.borderMode) {
+		CssBorderCurrentColor(__, source): {
+			// Rebind only the active paint. Width, opacity and manual graphics
+			// styles may come from an earlier border or an independent merge.
+			paint = eitherMap(normalizeCssBorder(source), \t -> {
+				value = bindCssCurrentColor(t, foreground);
+				switch (value : CssTerm) {
+					CssInt(rgb): [Stroke(rgb)]; // border-color:currentColor
+					default: either(cssTerm2Border(value, \__ -> {}), []);
+				}
+			}, []);
+			if (paint == []) style.border else eitherMap(lastfindi(style.border, \g -> isSameStructType(g, paint[0])),
+				\idx -> replace(style.border, idx, paint[0]), style.border);
+		}
+		default: style.border;
+	}
+}
+
+// A hidden border must not expose StrokeWidth to another stroke or to clients
+// that draw a border whenever .border is nonempty. Restore its computed width
+// only for the cascade. An explicit manual replacement supersedes this value.
+expandHiddenBorder(style : CssStyle) -> CssStyle {
+	if (lookupTree(style.svgExtra, "border-color") != Some(CssName("transparent"))) style
+	else if (style.borderMode == CssBorderReplace()) {
+		// The caller replaced the graphics, even if the source style's metadata was copied.
+		CssStyle(style with svgExtra=removeFromTree(markTransparentOverride(style.svgExtra, false), "border-width"));
+	} else switch (lookupTreeDef(style.svgExtra, "border-width", CssInherit()) : CssTerm) {
+		CssDouble(width): {
+			extra = removeFromTree(style.svgExtra, "border-width");
+			if (style.borderMode == CssBorderFromValue() && !hasCssStrokePaint(style.border) && !containsStruct(style.border, StrokeWidth(0.0))) {
+				CssStyle(style with border=concat([StrokeWidth(width)], style.border), borderMode=CssBorderClears(true, false), svgExtra=extra);
+			} else CssStyle(style with svgExtra=markTransparentOverride(extra, isTransparentOverride(style)));
+		}
+		default: style;
+	}
+}
+
+storeHiddenBorderWidth(style : CssStyle) -> CssStyle {
+	if (cssBorderBehavior(style.borderMode) != CssBorderReplace() || !hasTransparentBorder(style) || !containsStruct(style.border, StrokeWidth(0.0))) style
+	else {
+		width = extractStruct(style.border, StrokeWidth(0.0)).width;
+		CssStyle(style with border=removeAllStructs(style.border, StrokeWidth(0.0)), borderMode=CssBorderFromValue(),
+			svgExtra=setTree(style.svgExtra, "border-width", CssDouble(width)));
+	}
+}
+
+CssBorderSources(widthLayer : int, solidLayer : int, gradientLayer : int, transparent : bool, foreground : int);
+
+independentCssStroke(style : CssStyle) -> bool {
+	style.stroke != defCssStyle.stroke || hasCssStrokePaint(style.background);
+}
+
+// Only the last graphics width matters. A positive standalone width can reveal
+// a zero CSS border; a width supplied with independent paint belongs to it.
+lastGraphicsWidthRevealsBorder(layers : [CssStyle], borderWidthLayer : int) -> bool {
+	lastWidth = lastfindi(layers, \s -> s.strokeWidth != defCssStyle.strokeWidth || containsStruct(s.background, StrokeWidth(0.0)));
+	eitherMap(lastWidth, \i -> {
+		s = layers[i];
+		width = if (s.strokeWidth != defCssStyle.strokeWidth) s.strokeWidth else extractStruct(s.background, StrokeWidth(0.0)).width;
+		i >= borderWidthLayer && !independentCssStroke(s) && width > 0.0;
+	}, false);
+}
+
+cssGraphicsBorderLayers(styles : [CssStyle], independentStroke : bool) -> [[GraphicsStyle]] {
+	layers = map(styles, expandHiddenBorder);
+	// Native graphics have separate solid and gradient paints. Full named layers
+	// contribute to those same slots; a color override or reset clears both CSS
+	// paints. Keep each surviving operation at its position among explicit graphics.
+	sources = foldi(layers, CssBorderSources(-1, -1, -1, false, defCssStyle.color), \i, acc, layer -> {
+		clear = clearsCssBorderPaint(layer);
+		solid = containsStruct(layer.border, Stroke(0));
+		gradient = containsStruct(layer.border, StrokeLineGradient(0.0, []));
+		CssBorderSources(
+			if (containsStruct(layer.border, StrokeWidth(0.0))) i else if (clearsCssBorderWidth(layer)) -1 else acc.widthLayer,
+			if (solid) i else if (clear) -1 else acc.solidLayer,
+			if (gradient) i else if (clear) -1 else acc.gradientLayer,
+			if (clear) hasTransparentBorder(layer) else acc.transparent && !solid && !gradient,
+			if (layer.color != defCssStyle.color) layer.color else acc.foreground
+		);
+	});
+	width = extractStruct(elementAt(layers, sources.widthLayer, defCssStyle).border, StrokeWidth(1.0)).width;
+	zeroBorder = width == 0.0 && (sources.solidLayer >= 0 || sources.gradientLayer >= 0);
+	hidden = sources.transparent || (zeroBorder && (independentStroke || exists(layers, independentCssStroke))
+		&& !lastGraphicsWidthRevealsBorder(layers, sources.widthLayer));
+	mapi(layers, \i, layer -> {
+		border = resolveCssBorder(layer, sources.foreground);
+		filter(border, \item -> switch (item : GraphicsStyle) {
+			StrokeWidth(__): !hidden && i == sources.widthLayer;
+			Stroke(__): !hidden && i == sources.solidLayer;
+			StrokeLineGradient(__, __): !hidden && i == sources.gradientLayer;
+			default: true;
+		});
+	});
+}
+
+mergeCssStyle(earlier : CssStyle, later : CssStyle) -> CssStyle {
+	orig = expandHiddenBorder(earlier);
+	new = expandHiddenBorder(later);
+	foreground = if (new.color == defCssStyle.color) orig.color else new.color;
+	borderStyle = if (isUnspecifiedCssBorder(new)) orig
+		else if (cssBorderBehavior(new.borderMode) == CssBorderColorOnly()) overlayCssBorderColor(orig, new.border, new.borderMode, isTransparentOverride(new))
+		else composeFullCssBorder(orig, new);
+	extra = markTransparentOverride(mergeTree(orig.svgExtra, new.svgExtra), hasTransparentBorder(borderStyle));
+	newFillSource = lookupTree(new.svgExtra, "fill");
+	fillStyle = if (new.fill == defCssStyle.fill && isNone(newFillSource)) orig else new;
+	fill = if (lookupTree(fillStyle.svgExtra, "fill") == Some(CssName("currentcolor"))) cssForeground(foreground) else fillStyle.fill;
+	storeHiddenBorderWidth(CssStyle(
 		concat(new.family, orig.family),
 		if (new.fontSize == defCssStyle.fontSize) orig.fontSize else new.fontSize,
 		if (new.letterSpacing == defCssStyle.letterSpacing) orig.letterSpacing else new.letterSpacing,
 		if (new.wordSpacing == defCssStyle.wordSpacing) orig.wordSpacing else new.wordSpacing,
 		new.bold,
 		new.italic,
-		if (new.color == defCssStyle.color) orig.color else new.color,
+		foreground,
 		if (new.fontBackgroundFill == defCssStyle.fontBackgroundFill) orig.fontBackgroundFill else new.fontBackgroundFill,
 		if (new.backgroundFill == defCssStyle.backgroundFill) orig.backgroundFill else new.backgroundFill,
 		if (new.lineHeight == defCssStyle.lineHeight) orig.lineHeight else new.lineHeight,
@@ -832,18 +1177,18 @@ mergeCssStyle(orig : CssStyle, new : CssStyle) -> CssStyle {
 		mergeCssStyleTransform(orig.transform, new.transform),
 		if (new.transformOrigin == defCssStyle.transformOrigin) orig.transformOrigin else new.transformOrigin,
 		if (new.position == defCssStyle.position) orig.position else new.position,
-		if (length(new.border) == 0) orig.border else new.border,
+		resolveCssBorder(borderStyle, foreground),
 		if (new.borderRadius == defCssStyle.borderRadius) orig.borderRadius else new.borderRadius,
 		if (length(new.background) == 0) orig.background else new.background,
 		if (length(new.backgroundImage) == 0) orig.backgroundImage else new.backgroundImage,
 		if (new.stroke == defCssStyle.stroke) orig.stroke else new.stroke,
 		if (new.strokeWidth == defCssStyle.strokeWidth) orig.strokeWidth else new.strokeWidth,
-		if (new.fill == defCssStyle.fill) orig.fill else new.fill,
+		fill,
 		if (new.form == defCssStyle.form) orig.form else new.form,
 		mergeCssBox(orig.box, new.box),
 		if (new.whiteSpace == CssWhiteSpaceNormal()) orig.whiteSpace else new.whiteSpace,
 		if (new.listStyle == CssListStyleUnspecified()) orig.listStyle else new.listStyle,
-		if (new.svgExtra == defCssStyle.svgExtra) orig.svgExtra else new.svgExtra,
+		if (new.fill != defCssStyle.fill && isNone(newFillSource)) removeFromTree(extra, "fill") else extra,
 		if (new.display == defCssStyle.display) orig.display else new.display,
 		if (new.textAlignment.isDefault) orig.textAlignment else new.textAlignment,
 		if (new.fontFeatureSettings == defCssStyle.fontFeatureSettings) orig.fontFeatureSettings else new.fontFeatureSettings,
@@ -853,8 +1198,9 @@ mergeCssStyle(orig : CssStyle, new : CssStyle) -> CssStyle {
 			if (new.paddings.paddingBottom == defCssStyle.paddings.paddingBottom) orig.paddings.paddingBottom else new.paddings.paddingBottom,
 			if (new.paddings.paddingLeft == defCssStyle.paddings.paddingLeft) orig.paddings.paddingLeft else new.paddings.paddingLeft,
 		),
-		if (new.isDirectionRTL == defCssStyle.isDirectionRTL) orig.isDirectionRTL else new.isDirectionRTL
-	)
+		if (new.isDirectionRTL == defCssStyle.isDirectionRTL) orig.isDirectionRTL else new.isDirectionRTL,
+		borderStyle.borderMode
+	));
 }
 
 mergeCssBox(orig : CssBox, new : CssBox) -> CssBox {

@@ -468,9 +468,21 @@
     (declare (type (or null fixnum) res))
     (if res res -1)))
 
+(defun strRangeHasUtf16UnitsNative (string units)
+  ;; Each Lisp character contributes at least one unit. Count only the extra units needed.
+  (let ((extra (- units (length string))))
+    (or (<= extra 0)
+        (and (<= extra (length string))
+             (loop for c across string
+                   thereis (and (> (char-code c) #xffff) (zerop (decf extra))))))))
+
 (defun strRangeIndexOfNative (string substring start end)
   (declare (type fixnum start end)
 	   (type (simple-array character (*)) string substring))
+  (when (zerop (length substring))
+    (return-from strRangeIndexOfNative
+      (if (and (<= 0 start) (or (minusp end) (<= start end))
+               (strRangeHasUtf16UnitsNative string start)) start -1)))
   (let* ((ln (length string))
 	 (res (search substring
 		      string

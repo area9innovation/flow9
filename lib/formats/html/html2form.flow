@@ -1,6 +1,7 @@
 // © Copyright 2011 Area9 Technologies.
 import form/arrows;
 import formats/xml;
+import formats/html/html_table_markup;
 import form/gui;
 import form/mathdrawing;
 import form/paragraph;
@@ -39,6 +40,10 @@ export {
 		HtmlWidth(width : double);
 	HTMLStyle(characterStyle : [CharacterStyle], paragraphStyle : [ParagraphStyle], htmlMetricsStyle : [HtmlMetricsStyle]);
 		emptyHTMLStyle = HTMLStyle([], [], []);
+	// Tables recover optional end tags and implied rows. Non-cell text/handlers are
+	// rendered before the grid; trailing and bottom captions follow it. If a grid
+	// needs more than 65,536 slots beyond its source cells, cells are stacked in
+	// row order without grid borders or span geometry. This is not an HTML5 parser.
 	html2form(s : string, stylesheet : Tree<string, HTMLStyle>, special : [HTMLSpecial]) -> Form;
 	html2formGetWordCount(s : string) -> int;
 	getHtmlPictureMagnify(fullForm : Form, scaledForm : Form, p_caption : string, stylesheet : Tree<string, HTMLStyle>, maxw : Maybe<double>, scale : Maybe<double>, extraZoom : bool, backgroundColor : Maybe<int>) -> Form;
@@ -95,7 +100,7 @@ export {
 HTMLRightNumberingText : [CharacterStyle] = [FontFamily("Roboto"), FontSize(16.0), Fill(0x797979)];
 
 html2formGetWordCount(s : string) -> int {
-	fold(parseXml3(s), 0, \i, elem -> {
+	fold(parseHtml2FormNodes(s, []), 0, \i, elem -> {
 		i + html2formParseXmlNode(elem);
 	});
 }
@@ -112,7 +117,8 @@ html2formParseXmlNode(xml : XmlNode) -> int {
 				|| tag == "ol" || tag == "ul" || tag == "li"
 				|| tag == "a" || tag == "em" || tag == "i"
 				|| tag == "b" || tag == "strong" || tag == "code"
-				|| tag == "table" || tag == "thead" || tag == "tbody" || tag == "td" || tag == "tr" || tag == "th"
+				|| tag == "table" || tag == "caption" || tag == "thead" || tag == "tbody" || tag == "tfoot"
+				|| tag == "tr" || tag == "th"
 				|| tag == "span" || tag == "u" || tag == "sup" || tag == "sub"
 				|| tag == "br" || tag == "hr" || tag == "img" ) {
 				curWordCount := ^curWordCount + html2formParseXmlChildren(children);
@@ -161,7 +167,7 @@ html2form(s : string, stylesheet : Tree<string, HTMLStyle>, special : [HTMLSpeci
 		idfn
 	);
 
-	nodes = parseXml3WithStrategy(s, [XmlParseLeadingSpaces(true, true)]) |> stripXmlComments |> preprocessHtml;
+	nodes = parseHtml2FormNodes(s, [XmlParseLeadingSpaces(true, true)]) |> preprocessHtml;
 
 	// Checks if top node contains attribute xml:lang=zh
 	specialLanguage = if (length(nodes) > 0) {
@@ -827,6 +833,30 @@ getDefaultFontStyle(special : [HTMLSpecial]) {
 	});
 }
 
+htmlTableBorderGrid(cellSizes : [Behaviour<WidthHeight>], rows : int, cols : int, draw : ([double], [double]) -> Form) -> Form {
+	columnWidth = \col -> either(maxA(generate(0, rows, \row -> getValue(cellSizes[row * cols + col]).width)), 0.0);
+	rowHeight = \row -> either(maxA(generate(0, cols, \col -> getValue(cellSizes[row * cols + col]).height)), 0.0);
+	updateMaximum = \sizes : [double], index, before, after, measure -> {
+		if (after > sizes[index]) replace(sizes, index, after)
+		else if (before == sizes[index] && after < before) replace(sizes, index, measure(index))
+		else sizes
+	};
+	bounds : DynamicBehaviour<Pair<[double], [double]>> = make(Pair([], []));
+	Constructor(Select(bounds, \b -> draw(b.first, b.second)), \ -> {
+		// This layer mounts after the content grid. Read its measured sizes once;
+		// later a shrinking maximum needs only its own row or column rescanned.
+		unsubscribe = arraySubscribe2(cellSizes, \i, old, size -> {
+			b = getValue(bounds);
+			nextDistinct(bounds, Pair(
+				updateMaximum(b.first, i / cols, old.height, size.height, rowHeight),
+				updateMaximum(b.second, i % cols, old.width, size.width, columnWidth)
+			))
+		});
+		nextDistinct(bounds, Pair(generate(0, rows, rowHeight), generate(0, cols, columnWidth)));
+		unsubscribe
+	})
+}
+
 htmlAcc2Form(_acc : HtmlAcc, availableWidth : Behaviour<double>, paragraphStyle : [ParagraphStyle]) -> Form {
 	acc = flushHtmlStory(_acc);
 
@@ -952,7 +982,7 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 			}
 
 			cs = htmls.characterStyle;
-			if (tag == "html" || tag == "body" || tag == "td"
+			if (tag == "html" || tag == "body" || tag == "td" || tag == "caption"
 				|| tag == "p" || tag == "h1" || tag == "h2" || tag == "h3"
 				|| tag == "h4" || tag == "h5" || tag == "h6"
 				|| tag == "div" || tag == "pre" || tag == "blockquote") {
@@ -1097,17 +1127,8 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 				styled = HtmlAcc(HTMLStyle(concat(cs, [/*FontFamily("Courier")*/]), ps, hms), acc.story, acc.storyStyle, acc.paragraph, acc.listNumber, acc.paragraphNumber);
 				renderHtmlChildren(children, availableWidth, stylesheet, acc, styled, special);
 			} else if (tag == "table") {
-				initRows = fold(children, [], \ac, tr -> {
-					switch (tr : XmlNode) {
-						XmlElement(trt, at, c): {
-							if (trt == "thead" || trt == "tbody")
-								concat(ac, c)
-							else
-								concat(ac, [tr]);
-						}
-						XmlText(t) : ac;
-					}
-				});
+				contents = htmlTableContents(children);
+				sourceRows = contents.rows;
 
 				align2double = \align -> {
 					lowerAlign = align |> toLowerCase;
@@ -1121,41 +1142,43 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 					eitherMap(find(pairs, \p -> p.first == lowerAlign), secondOfPair, 0.0)
 				}
 
-				rowsCount = length(initRows);
+				rowsCount = length(sourceRows);
+				// Each grid position gets a size behaviour and two references, even if
+				// it has no source cell. Allow 64K extra positions for sparse tables,
+				// in addition to the source cells already present in the document.
+				maxSlots = fold(sourceRows, 65536, \n, row -> n + min(intMax - 1 - n, length(row.cells)));
+				maxColumns = maxSlots / max(1, rowsCount);
+				addColumns = \a, b -> if (a > maxColumns - b) maxColumns + 1 else a + b;
 				additionalCells = generate(0, rowsCount, \__ -> ref 0);
-				rows : [HTMLRow] = mapi(initRows, \i, tr -> {
-					switch (tr : XmlNode) {
-						XmlElement(trt, at, c): {
-							fold(c, HTMLRow(false, 0, []), \ac : HTMLRow, td -> {
-								switch (td : XmlNode) {
-									XmlElement(td2, tdatt, tdc): {
-										xAlign = getXmlAttribute(tdatt, "align", "") |> align2double;
-										yAlign = getXmlAttribute(tdatt, "valign", "") |> align2double;
-										rowspan = min(getXmlAttribute(tdatt, "rowspan", "1") |> s2i, rowsCount - i);
-										if (rowspan > 1) {
-											fori(i + 1, i + rowspan - 1, \curRow -> additionalCells[curRow] := ^(additionalCells[curRow]) + 1);
-										}
-										colspan = getXmlAttribute(tdatt, "colspan", "1") |> s2i;
-										tdf = \aw -> renderHtmlXml(td, aw, stylesheet, [TightWidth()], special);
-										res = HTMLCell(xAlign, yAlign, colspan, rowspan, tdf);
-										HTMLRow(
-											ac.spanExists || rowspan > 1 || colspan > 1,
-											ac.colspansSum + colspan,
-											arrayPush(ac.cells, res)
-										)
-									}
-									XmlText(t): ac;
-								}
-							});
+				rows : [HTMLRow] = mapi(sourceRows, \i, row -> {
+					fold(row.cells, HTMLRow(false, 0, []), \ac : HTMLRow, td -> {
+						xAlign = getXmlAttribute(td.attributes, "align", "") |> align2double;
+						yAlign = getXmlAttribute(td.attributes, "valign", "") |> align2double;
+						rowspan = min(getXmlAttribute(td.attributes, "rowspan", "1") |> s2i, row.rowsLeftInGroup);
+						// HTML limits a single cell to 1000 columns; clamp before narrowing to int.
+						span = s2d(getXmlAttribute(td.attributes, "colspan", "1"));
+						colspan = if (span >= 1000.0) 1000 else if (span >= 1.0) floor(span) else 1;
+						if (rowspan > 1) {
+							fori(i + 1, i + rowspan - 1, \curRow -> additionalCells[curRow] := addColumns(^(additionalCells[curRow]), colspan));
 						}
-						XmlText(t): HTMLRow(false, 0, []);
-					}
+						tdf = \aw -> renderHtmlXml(td, aw, stylesheet, [TightWidth()], special);
+						res = HTMLCell(xAlign, yAlign, colspan, rowspan, tdf);
+						HTMLRow(
+							ac.spanExists || rowspan > 1 || colspan > 1,
+							addColumns(ac.colspansSum, colspan),
+							arrayPush(ac.cells, res)
+						)
+					})
 				});
 				// Distribute the available width to the columns evenly
-				colsCount = foldi(rows, 0, \i, macc, r : HTMLRow -> max(macc, r.colspansSum + ^(additionalCells[i])));
+				columns = foldi(rows, 0, \i, macc, r : HTMLRow -> max(macc, addColumns(r.colspansSum, ^(additionalCells[i]))));
+				fitsGrid = columns <= maxColumns;
+				colsCount = if (fitsGrid) columns else 0;
 				newAWSrc = getXmlAttribute(attrs, "width", "");
 				hasBorder = getXmlAttribute(attrs, "border", "") != "";
 				newAW = if (newAWSrc != "") const(newAWSrc |> s2d) else availableWidth;
+				renderExtra = \e -> renderHtmlXml(e, newAW, stylesheet, [TightWidth()], special);
+				before = map(contents.before, renderExtra);
 
 				cellSizes = generate(0, rowsCount * colsCount, \__ -> makeWH());
 
@@ -1191,12 +1214,13 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 
 				allOK = ref true;
 
-				iteri(rows, \baseRow, r : HTMLRow -> {
+				if (fitsGrid) iteri(rows, \baseRow, r : HTMLRow -> {
 					iteri(r.cells, \baseCol, c : HTMLCell -> {
 						freeCell = findNextFreeCell(baseRow, baseCol);
 						row = freeCell.first;
 						col = freeCell.second;
-						allOK := ^allOK && 0 <= row && row < rowsCount && 0 <= col && col < colsCount;
+						allOK := ^allOK && 0 <= row && row < rowsCount && 0 <= col && col < colsCount
+							&& c.colspan <= colsCount - col && c.rowspan <= rowsCount - row;
 						if (^allOK) {
 							colspan = c.colspan;
 							rowspan = c.rowspan;
@@ -1272,9 +1296,15 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 
 				tableWidth = make(0.0);
 				fitted : ref bool = ref true;
-				gridSizes : DynamicBehaviour<Pair<[double], [double]>> = make(Pair([],[]));
 
-				table = if (^allOK) {
+				table = if (!fitsGrid) {
+					// Above budget, stack the source cells in reading order. Rows stay
+					// separated; column alignment, grid borders and span geometry are omitted.
+					Lines(map(rows, \r -> {
+						cells = map(r.cells, \c -> c.makeContent(newAW));
+						Border(0.0, 0.0, 0.0, 4.0, Lines(cells))
+					}))
+				} else if (^allOK) {
 					cells = mapi(cellsSrc, \row, r ->
 						mapi(r, \col, cell -> Inspect([ISize(cellSizes[pair2index(row, col)])], ^cell))
 					);
@@ -1283,12 +1313,10 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 							[Width(tableWidth)],
 							Group([
 								Grid(cells),
-								Iff(hasBorder, \ -> Select(gridSizes, \gs -> getGridBorders(gs.second, gs.first)))
+								Iff(hasBorder, \ -> htmlTableBorderGrid(cellSizes, rowsCount, colsCount, getGridBorders))
 							])
 						),
 						\ -> {
-							cellSizesB = mergeu(cellSizes);
-
 							/*[-Rewise-]
 							this throttle fixes render of table borders grid.
 							*/
@@ -1298,41 +1326,16 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 									stallu(tableWidth, s2i(getUrlParameterDef("case44771", "100")));
 
 							fitted := true;
-							subscriptions = [
-								\ -> connectSelect2Distinctu(newAW, tableWidthFixed.first, colWidth2, \aw, cws -> {
-									if (!^fitted) {
-										aw / i2d(colsCount)
-									} else if (cws > aw && aw > 0.0) {
-										fitted := false;
-										aw / i2d(colsCount)
-									} else
-										aw;
-								}),
-								\ -> subscribe(cellSizesB.first, \cSizes -> {
-									nextDistinct(gridSizes,
-										Pair(
-											generate(0, colsCount, \j -> {
-												either(
-													maxA(generate(0, rowsCount, \i -> cSizes[pair2index(i, j)].width)),
-													0.0
-												)
-											}),
-											generate(0, rowsCount, \i -> {
-												either(
-													maxA(map(subrange(cSizes, pair2index(i, 0), colsCount), \v -> v.height)),
-													0.0
-												)
-											})
-										)
-									);
-								}),
-							];
-
-							uns = map(subscriptions, apply0);
+							unsubscribeWidth = connectSelect2Distinctu(newAW, tableWidthFixed.first, colWidth2, \aw, cws -> {
+								if (!^fitted) aw / i2d(colsCount)
+								else if (cws > aw && aw > 0.0) {
+									fitted := false;
+									aw / i2d(colsCount)
+								} else aw
+							});
 							\ -> {
-								cellSizesB.second();
 								tableWidthFixed.second();
-								applyall(uns);
+								unsubscribeWidth();
 							}
 						}
 					);
@@ -1340,7 +1343,9 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 					Text("Array out of bounds error during processing of 'table' tag", [Fill(red)])
 				}
 
-				HtmlAcc(HTMLStyle(cs, ps, hms), acc.story, acc.storyStyle, Cons(table, acc.paragraph), acc.listNumber, acc.paragraphNumber);
+				captionedTable = if (before == [] && contents.after == []) table
+					else Lines(concatA([before, [table], map(contents.after, renderExtra)]));
+				HtmlAcc(HTMLStyle(cs, ps, hms), acc.story, acc.storyStyle, Cons(captionedTable, acc.paragraph), acc.listNumber, acc.paragraphNumber);
 			} else if (tag == "link" || tag == "head" || tag == "title" || tag == "meta" || tag == "script") {
 				// Tags we ignore
 				renderHtmlChildren(children, availableWidth, stylesheet, acc, acc, special);

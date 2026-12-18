@@ -42,6 +42,101 @@ Here is an example:
 
 	sheet = parseCss(cssString);
 
+### Constructing and merging styles
+
+`CssStyle.border` is still a `[GraphicsStyle]` ready to render. When combining styles,
+`mergeCssStyle(earlier, later)` also uses `later.borderMode`:
+
+| `borderMode` | Effect on the earlier border |
+| --- | --- |
+| `CssBorderFromValue()` (the `defCssStyle` default) | Replace it if a border value is present (renderable graphics or a stored hidden width); otherwise keep it. |
+| `CssBorderReplace()` | Replace it, even with `[]`. A manual empty replacement resets the stored width. |
+| `CssBorderColorOnly()` | Apply the `border-color` stroke and keep the earlier width. |
+| `CssBorderClears(paint, width)` | Full replacement that remembers which properties to clear on earlier named graphics. `border:inherit` clears both; a subsequent color keeps the width reset. |
+| `CssBorderCurrentColor(mode, source)` | Use the wrapped merge mode and resolve `currentColor` against the merged `.color` (black when unspecified). The parser keeps the original border term so a later foreground change also updates gradient stops. |
+
+`border:5px solid transparent` emits neither a stroke nor a `StrokeWidth`.
+The parser keeps its width in `.svgExtra` with the transparent color and uses
+`CssBorderFromValue()` to restore it when a subsequent color is applied. This
+keeps other graphics (such as an independent SVG stroke) at their own width.
+An explicit unitless zero alongside a color is a zero width, in any order;
+`border:5px solid 0` and `border-color:0` still specify numeric black.
+Two explicit colors invalidate the shorthand. A signed border number must
+have one attached sign: `-0e1` is valid, while `-+0e1` and `- 0` are not.
+
+When named `TStyle` layers are used on graphics, the border width stays at the
+layer that supplied it. For example, `.item{border:5px solid transparent}` followed by
+`.selected{border-color:blue}` draws blue at 5px. A separate named layer with
+`border:solid blue` supplies paint but no graphics width, so it also uses the
+earlier width. Within a single selector, the same shorthand replaces the
+earlier border, including its width. Explicit graphics between named layers
+keep their order. A later standalone `StrokeWidth(2.0)` can make a zero-width
+border visible; otherwise that border supplies neither paint nor width to a
+separate SVG stroke. The last graphics width wins: a width supplied alongside
+an SVG stroke belongs to that stroke and supersedes any earlier standalone
+width. Paint without a width leaves the previous width in effect.
+
+Ordinary named layers contribute solid strokes and line gradients separately,
+just like explicit graphics: Qt uses the line gradient when both are present.
+`border-color` replaces earlier named paints of either kind. `border:inherit`
+clears those paints **and** the stored named width, including when a color is
+applied in the same selector. A widthless transparent paint only hides the
+border; a later color can still use the earlier width.
+`border-color:transparent` removes the existing solid or gradient paint while
+retaining the width and any independent stroke opacity. A later color can then
+paint at that width. An independently parsed transparent longhand records its
+color under the `"border-color"` key in `.svgExtra` so `mergeCssStyle` can apply it;
+an ordinary empty border still means unspecified under `CssBorderFromValue()`.
+
+Positional `CssStyle` constructors now take **34 arguments**: the original 33 in the
+same order, followed by `borderMode : CssBorderMode` after `isDirectionRTL`. Append
+`CssBorderFromValue()` to preserve the previous behavior for manually constructed styles.
+Named updates to `defCssStyle` need no extra argument. Updating an unrelated field on
+a parsed style preserves its mode. To **replace** the whole border on a parsed style
+(including one produced by `border-color` alone), set both fields:
+
+	replacement = CssStyle(parsed with border=[Stroke(255)], borderMode=CssBorderReplace());
+
+Merging `replacement` over a 5px border gives a blue stroke at the default width of 1px.
+Use `border=[]` with the same mode to clear it, even when the source style
+contains a transparent color or a saved hidden width in `.svgExtra`.
+
+For SVG paint, use `cssStyleFill(style)`: `Some(0)` paints black, any other
+`Some(rgb)` paints that color, and `None()` has no fill color. The positional
+`.fill : int` field and its legacy manual default remain unchanged. Parsed
+styles retain the explicit zero-valued fill, `none` or `currentColor` in
+`.svgExtra` so it survives the cascade. Invalid declarations leave the previous
+paint intact. To replace a bound fill manually, remove the `"fill"` key from
+`.svgExtra` when setting a nonzero `.fill`. For explicit black on a style `s`,
+set **both** the numeric fill and its presence marker:
+
+	black = CssStyle(s with fill=0, svgExtra=setTree(s.svgExtra, "fill", CssInt(0)));
+
+This replaces an existing nonblack or `currentColor` fill and remains black
+after a subsequent foreground merge. Exhaustive switches on `CssBorderMode`
+should handle `CssBorderClears(paint, width)` and `CssBorderCurrentColor(mode, source)`.
+
+### Reading raw CSS terms
+
+Switches that enumerate the concrete variants of `CssTerm`, `CssAtom` or `CssUnaryTerm`
+must add `CssDimension(value, unit)` unless an existing branch already covers it.
+For example, a `CssTerm` switch with `CssAtom()` and `CssList(__)` is still exhaustive:
+`CssAtom()` covers `CssDimension`. A `default` branch also covers the new case.
+
+In `CssDimension`, `value : CssNumericLiteral` is the number and `unit : string`
+is the attached suffix with its original spelling. For example, the `1rem` in
+`border:1rem solid blue` is now `CssDimension(CssInt(1), "rem")` rather than two
+terms, `CssInt(1)` and `CssName("rem")`. Attached `px`, `pt` and `em` still use
+`CssPx`, `CssPt` and `CssEm`; the numeric grammar for other properties is unchanged.
+The `fill` and `color` properties validate `rgb()` channels with the same RGB
+grammar as border gradients before building their ordinary `CssStruct`/`CssList`
+terms. Scalar paints additionally accept a fourth comma-separated alpha number
+or percentage, as in `rgb(0,128,128,0.5)`. The raw list retains the alpha;
+the RGB-only paint uses the first three channels.
+
+`CssHexInt(s : string)` keeps its constructor, but hash tokens retain their `#`:
+`#0aBC` gives `CssHexInt("#0aBC")`, while `0x0aBC` gives `CssHexInt("0aBC")`.
+
 <h2 id=list_of_supported_properties>List of currently supported css properties</h2>
 
 * [font-family](#font_family)

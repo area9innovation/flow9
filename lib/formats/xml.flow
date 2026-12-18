@@ -88,6 +88,23 @@ export {
 	// If you do not have a single root, this is useful
 	parseXml3(xml : string) -> [XmlNode];
 	parseXml3WithStrategy(xml : string, strategy : [XmlParsingOption]) -> [XmlNode2];
+	// Adapt the event stream before building the tree.
+	parseXml3WithEventFilter(xml : string, strategy : [XmlParsingOption], filterEvents : ([XmlEvent]) -> [XmlEvent]) -> [XmlNode2];
+	// Markup dialects can isolate element bodies before XML scanning, then adjust structural tokens.
+	// Given an element name and body start, bodyEnd returns the position of its closing tag
+	// (or EOF), or None for an ordinary element. Each isolated element is one XmlElement2 token.
+	XmlTreeToken ::= XmlEvent, XmlElement2;
+	parseXml3WithMarkup(xml : string, strategy : [XmlParsingOption], bodyEnd : (string, int) -> Maybe<int>,
+		filterTokens : ([XmlTreeToken]) -> [XmlTreeToken]) -> [XmlNode2];
+	// A dialect can observe tag events and provide independently scanned tokens for an isolated body.
+	// With no child tokens supplied, the bounded substring is scanned as ordinary XML.
+	XmlMarkupBody(end : int, childTokens : Maybe<[XmlTreeToken]>);
+	collectXmlMarkupTokens(xml : string, strategy : [XmlParsingOption], readBody : (XmlTagEvent, int) -> Maybe<XmlMarkupBody>) -> [XmlTreeToken];
+	// HTML tag syntax. The visitor receives the offset after the tag and can emit implied
+	// ends before it. Emitting a bounded element also advances the scanner past its body.
+	collectHtmlMarkupTokens(xml : string, strategy : [XmlParsingOption], visit : (XmlTagEvent, int, (XmlTagEvent, Maybe<XmlMarkupBody>) -> void) -> void) -> [XmlTreeToken];
+	isHtmlTagSpace(code : int) -> bool;
+	buildXmlGroups(tokens : [XmlTreeToken], strategy : [XmlParsingOption]) -> [XmlNode2];
 
 	stripXmlComments(xml : [XmlNode2]) -> [XmlNode];
 
@@ -318,9 +335,16 @@ makeTextParser(parameters : [XmlParsingOption]) -> (string, DynamicBehaviour<Xml
 
 // Function to find the proper end of an XML tag, accounting for attribute values that might contain angle brackets
 // <span data-mathml="<span>data-mathml-internal-span</span>">
-// quote is the quote of the attribute value open at i, or "" outside values. A value ends only at its
-// own kind of quote, as parseAttributes reads it, so title="it's" ends at the second "
-findTagEnd(s : string, i : int, quote : string) -> int {
+// An HTML quoted value starts after '=' and optional space; backslashes are data.
+// The legacy XML reader accepts backslash-escaped quotes.
+htmlValueQuote(s : string, before : int) -> bool {
+	if (before < 0) false else {
+		c = getCharCodeAt(s, before);
+		if (isHtmlTagSpace(c)) htmlValueQuote(s, before - 1) else c == 0x3D
+	}
+}
+
+findTagEnd(s : string, i : int, quote : string, html : bool) -> int {
 	l = strlen(s);
 	if (i >= l) {
 		-1; // Base case - reached end of string without finding closing bracket
@@ -328,15 +352,16 @@ findTagEnd(s : string, i : int, quote : string) -> int {
 		ch = getCharAt(s, i);
 
 		// The character before is read only for a quote that opens or closes a value
-		if ((ch == "\"" || ch == "'") && (quote == "" || ch == quote) && (i == 0 || getCharAt(s, i - 1) != "\\")) {
+		if ((ch == "\"" || ch == "'") && (ch == quote || (quote == "" && (!html || htmlValueQuote(s, i - 1))))
+			&& (html || i == 0 || getCharAt(s, i - 1) != "\\")) {
 			// A quoted value starts or ends (if not escaped)
-			findTagEnd(s, i + 1, if (quote == "") ch else "");
+			findTagEnd(s, i + 1, if (quote == "") ch else "", html);
 		} else if (ch == ">" && quote == "") {
 			// Found the end of the tag, but only if not inside quotes
 			i;
 		} else {
 			// Keep searching
-			findTagEnd(s, i + 1, quote);
+			findTagEnd(s, i + 1, quote, html);
 		}
 	}
 }
@@ -344,6 +369,7 @@ findTagEnd(s : string, i : int, quote : string) -> int {
 // After a '<' turns out to be text, every later '<' is tried as a tag, and their candidate
 // tags overlap. This state keeps that from scanning the same input once per '<'.
 XmlRecovery(
+	htmlTags : bool,
 	mutable recovered : bool,
 	// From the second recovery on, the tag end findTagEnd gives for each later '<', in input order.
 	// Entries behind the scan are dropped, so this holds at most one per '<' still ahead.
@@ -360,18 +386,19 @@ XmlTagEnd(lt : int, end : int);
 
 // Walks i down to from, carrying where findTagEnd(s, i, quote) ends for each quote, and
 // keeps the end for each '<' at i - 1.
-cacheXmlTagEnds(s : string, i : int, from : int, outside : int, single : int, quoted : int, acc : List<XmlTagEnd>) -> List<XmlTagEnd> {
+cacheXmlTagEnds(s : string, i : int, from : int, outside : int, single : int, quoted : int, acc : List<XmlTagEnd>, html : bool) -> List<XmlTagEnd> {
 	if (i < from) acc
 	else {
 		c = xmlCharCodeAt(s, i);
-		unescaped = i == 0 || getCharCodeAt(s, i - 1) != 0x5C; // \
+		unescaped = html || i == 0 || getCharCodeAt(s, i - 1) != 0x5C; // \
 		singleQuote = c == 0x27 && unescaped; // '
 		doubleQuote = c == 0x22 && unescaped; // "
-		o = if (singleQuote) single else if (doubleQuote) quoted else if (c == 0x3E) i else outside; // >
+		opensQuote = (singleQuote || doubleQuote) && (!html || htmlValueQuote(s, i - 1));
+		o = if (opensQuote) (if (singleQuote) single else quoted) else if (c == 0x3E) i else outside; // >
 		cacheXmlTagEnds(s, i - 1, from, o,
 			if (singleQuote) outside else single,
 			if (doubleQuote) outside else quoted,
-			if (i > 0 && getCharCodeAt(s, i - 1) == 0x3C) Cons(XmlTagEnd(i - 1, o), acc) else acc // <
+			if (i > 0 && getCharCodeAt(s, i - 1) == 0x3C) Cons(XmlTagEnd(i - 1, o), acc) else acc, html // <
 		);
 	}
 }
@@ -381,7 +408,7 @@ recoverXml(s : string, start : int, rec : XmlRecovery) -> void {
 	if (!rec.recovered) {
 		rec.recovered ::= true;
 	} else if (isNone(rec.tagEnds)) {
-		rec.tagEnds ::= Some(cacheXmlTagEnds(s, strlen(s), start + 2, -1, -1, -1, makeList()));
+		rec.tagEnds ::= Some(cacheXmlTagEnds(s, strlen(s), start + 2, -1, -1, -1, makeList(), rec.htmlTags));
 	}
 }
 
@@ -389,7 +416,7 @@ recoverXml(s : string, start : int, rec : XmlRecovery) -> void {
 xmlTagEnd(s : string, start : int, rec : XmlRecovery) -> int {
 	switch (rec.tagEnds) {
 		Some(tagEnds): xmlCachedTagEnd(s, tagEnds, start, rec);
-		None(): findTagEnd(s, start + 1, "");
+		None(): findTagEnd(s, start + 1, "", rec.htmlTags);
 	}
 }
 
@@ -404,12 +431,12 @@ xmlCachedTagEnd(s : string, tagEnds : List<XmlTagEnd>, start : int, rec : XmlRec
 				e.end;
 			} else {
 				rec.tagEnds ::= Some(tagEnds);
-				findTagEnd(s, start + 1, "");
+				findTagEnd(s, start + 1, "", rec.htmlTags);
 			}
 		}
 		EmptyList(): {
 			rec.tagEnds ::= Some(tagEnds);
-			findTagEnd(s, start + 1, "");
+			findTagEnd(s, start + 1, "", rec.htmlTags);
 		}
 	}
 }
@@ -425,13 +452,9 @@ xmlDropFailedAttrs(rec : XmlRecovery, start : int) -> void {
 	}
 }
 
-doParseXml(s : string, events : DynamicBehaviour<XmlEvent>, parseText : (string, DynamicBehaviour<XmlEvent>) -> void, validateNames : bool) -> void {
-	doParseXmlFrom(s, 0, events, parseText, validateNames, XmlRecovery(false, None(), makeTree()));
-}
-
 doParseXmlFrom(
 	s : string, start : int, events : DynamicBehaviour<XmlEvent>, parseText : (string, DynamicBehaviour<XmlEvent>) -> void,
-	validateNames : bool, rec : XmlRecovery
+	validateNames : bool, rec : XmlRecovery, emitTag : (XmlTagEvent, int) -> int
 ) -> void {
 	l = strlen(s);
 	tagStart = strRangeIndexOf(s, "<", start, l);
@@ -452,14 +475,14 @@ doParseXmlFrom(
 				if (strContainsAt(s, start, "<!-->") || strContainsAt(s, start, "<!--->")) {
 					// With no --> at all, <!--> and <!---> are an empty comment, as in HTML5
 					next(events, XmlCommentEvent(""));
-					doParseXmlFrom(s, start + (if (strContainsAt(s, start, "<!-->")) 5 else 6), events, parseText, validateNames, rec);
+					doParseXmlFrom(s, start + (if (strContainsAt(s, start, "<!-->")) 5 else 6), events, parseText, validateNames, rec, emitTag);
 				} else {
 					next(events, XmlCommentEvent(strRight(s, start + 4)));
 					next(events, XmlEndEvent());
 				}
 			} else {
 				next(events, XmlCommentEvent(substring(s, start + 4, endComment - start - 4)));
-				doParseXmlFrom(s, endComment + 3, events, parseText, validateNames, rec);
+				doParseXmlFrom(s, endComment + 3, events, parseText, validateNames, rec, emitTag);
 			}
 		} else if (strContainsAt(s, start, "<![CDATA[")) {
 			endComment = strRangeIndexOf(s, "]]>", start + 9, l);
@@ -468,8 +491,13 @@ doParseXmlFrom(
 				next(events, XmlEndEvent());
 			} else {
 				next(events, XmlTextEvent(substring(s, start + 9, endComment - start - 9)));
-				doParseXmlFrom(s, endComment + 3, events, parseText, validateNames, rec);
+				doParseXmlFrom(s, endComment + 3, events, parseText, validateNames, rec, emitTag);
 			}
+		} else if (rec.htmlTags && !htmlTagOpener(xmlCharCodeAt(s, start + 1))) {
+			// In HTML (including inline SVG) the '<' in e.g. 'Width < 40' is text.
+			// Do not let it consume the following end tag as part of a candidate.
+			parseText("<", events);
+			doParseXmlFrom(s, start + 1, events, parseText, validateNames, rec, emitTag);
 		} else {
 			// It's a tag
 			endTag = xmlTagEnd(s, start, rec);
@@ -477,14 +505,14 @@ doParseXmlFrom(
 			switch (event) {
 				Some(e): {
 					// Everything looks good, so send that and do the rest
-					next(events, e);
-					doParseXmlFrom(s, endTag + 1, events, parseText, validateNames, rec);
+					after = emitTag(e, endTag + 1);
+					doParseXmlFrom(s, after, events, parseText, validateNames, rec, emitTag);
 				}
 				None(): {
 					// No end, or names that are not valid: treat the '<' as text
 					parseText("<", events);
 					recoverXml(s, start, rec);
-					doParseXmlFrom(s, start + 1, events, parseText, validateNames, rec);
+					doParseXmlFrom(s, start + 1, events, parseText, validateNames, rec, emitTag);
 				}
 			}
 		}
@@ -492,7 +520,7 @@ doParseXmlFrom(
 		// Before the tag, there is some text
 		parseText(substring(s, start, tagStart - start), events);
 		// Recursively handle the rest
-		doParseXmlFrom(s, tagStart, events, parseText, validateNames, rec);
+		doParseXmlFrom(s, tagStart, events, parseText, validateNames, rec, emitTag);
 	}
 };
 
@@ -523,8 +551,13 @@ isXmlNameChar(c : int) -> bool {
 	isXmlNameStartChar(c) || (0x30 <= c && c <= 0x39) || c == 0x2D || c == 0x2E; // 0-9 - .
 }
 
+htmlTagOpener(c : int) -> bool {
+	(0x41 <= c && c <= 0x5a) || (0x61 <= c && c <= 0x7a) || c == 0x2f || c == 0x21 || c == 0x3f // letter, /, !, ?
+}
+
 parseXmlWithStrategy(s, events, strategy) {
-	doParseXml(s, events, makeTextParser(strategy), contains(strategy, XmlValidateNames()))
+	doParseXmlFrom(s, 0, events, makeTextParser(strategy), contains(strategy, XmlValidateNames()), XmlRecovery(false, false, None(), makeTree()),
+		\e, after -> { next(events, e); after })
 }
 
 
@@ -560,23 +593,26 @@ parseTag(s : string, start : int, end : int, validate : bool, rec : XmlRecovery)
 		bodyEnd = if (bodyLength < 1 || skip >= ul) bodyStart else start + 1 + min(ul, skip + bodyLength);
 
 		// Separate tag from attributes at the first space
-		sep = xmlTagNameEnd(s, bodyStart, bodyEnd, validate);
+		sep = xmlTagNameEnd(s, bodyStart, bodyEnd, validate, rec.htmlTags);
 		if (sep == -1) None()
 		else {
-			tag = if (sep == bodyEnd) substring(s, bodyStart, bodyEnd - bodyStart) else xmlTrimmedTagName(s, bodyStart, bodyEnd, sep);
+			tag = if (rec.htmlTags || sep == bodyEnd) substring(s, bodyStart, sep - bodyStart) else xmlTrimmedTagName(s, bodyStart, bodyEnd, sep);
 			if (validate && !isValidXmlName(tag)) None()
-			else if (endTag && !emptyElement) Some(XmlElementEnd(tag))
+			else if (endTag && (!emptyElement || rec.htmlTags)) Some(XmlElementEnd(tag))
 			else {
-				attrs = if (sep == bodyEnd) Some(makeList())
-				else if (validate && rec.recovered) {
+				// A final slash belongs to an unquoted HTML value unless whitespace
+				// separates it. Let the attribute reader consume it in that case.
+				attrEnd = if (rec.htmlTags && emptyElement) end else bodyEnd;
+				failed = if (sep < bodyEnd && validate && rec.recovered) {
 					// The scan only moves on, so no later candidate ends before start
 					xmlDropFailedAttrs(rec, start);
-					failed = lookupTreeDef(rec.failedAttrs, bodyEnd, makeSet());
-					xmlAttributes(XmlAttrRange(s, bodyEnd, validate, Some(failed), rec), sep + 1, makeList(), makeList());
-				} else xmlAttributes(XmlAttrRange(s, bodyEnd, validate, None(), rec), sep + 1, makeList(), makeList());
+					Some(lookupTreeDef(rec.failedAttrs, attrEnd, makeSet()))
+				} else None();
+				range = XmlAttrRange(s, attrEnd, validate, failed, rec, emptyElement);
+				attrs = if (sep == bodyEnd) Some(makeList()) else xmlAttributes(range, sep + 1, makeList(), makeList());
 				maybeMap(attrs, \as -> {
 					a = list2array(as);
-					if (emptyElement) XmlEmptyElement(tag, a)
+					if (range.emptyElement) XmlEmptyElement(tag, a)
 					else if (processing) XmlProcessingEvent(tag, a)
 					else XmlElementStart(tag, a);
 				});
@@ -587,13 +623,13 @@ parseTag(s : string, start : int, end : int, validate : bool, rec : XmlRecovery)
 
 // The first space in s[i, end), or end. When validating, -1 at a character no name can have, other
 // than one the trims in parseTag may take. isValidXmlName still checks the trimmed name.
-xmlTagNameEnd(s : string, i : int, end : int, validate : bool) -> int {
+xmlTagNameEnd(s : string, i : int, end : int, validate : bool, html : bool) -> int {
 	if (i >= end) end
 	else {
 		c = getCharCodeAt(s, i);
-		if (isXmlSpace(c)) i
+		if (isMarkupSpace(c, html) || (html && c == 0x2f)) i
 		else if (validate && !isXmlTrimSpace(c) && !isXmlNameChar(c)) -1
-		else xmlTagNameEnd(s, i + 1, end, validate);
+		else xmlTagNameEnd(s, i + 1, end, validate, html);
 	}
 }
 
@@ -613,6 +649,14 @@ isXmlSpace(c : int) -> bool {
 	c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D;
 }
 
+isHtmlTagSpace(c) {
+	isXmlSpace(c) || c == 0x0C
+}
+
+isMarkupSpace(c : int, html : bool) -> bool {
+	if (html) isHtmlTagSpace(c) else isXmlSpace(c)
+}
+
 // What trim, ltrim and rtrim take: space and U+00A0
 isXmlTrimSpace(c : int) -> bool {
 	c == 0x20 || c == 0xA0;
@@ -630,7 +674,7 @@ xmlBackSpaces(s : string, e : int, from : int) -> int {
 
 // The attributes of a tag are read from s up to end. With failed, the positions read by earlier
 // candidates that failed in this range: reading on from one fails, and a walk that fails adds its own.
-XmlAttrRange(s : string, end : int, validate : bool, failed : Maybe<Set<int>>, rec : XmlRecovery);
+XmlAttrRange(s : string, end : int, validate : bool, failed : Maybe<Set<int>>, rec : XmlRecovery, mutable emptyElement : bool);
 
 // The attributes in s[i, end), reversed onto acc. When validating, None for a name that is not valid.
 // read has the positions read so far, when failed is given.
@@ -639,45 +683,53 @@ xmlAttributes(r : XmlAttrRange, i : int, read : List<int>, acc : List<XmlAttribu
 	end = r.end;
 	if (i >= end) {
 		Some(acc);
-	} else if (isXmlSpace(getCharCodeAt(s, i))) {
-		// Whitespace to be eaten first
+	} else if (isMarkupSpace(getCharCodeAt(s, i), r.rec.htmlTags) || (r.rec.htmlTags && getCharCodeAt(s, i) == 0x2F)) {
+		// Outside values, HTML also treats '/' as a separator.
 		xmlAttributes(r, i + 1, read, acc);
 	} else if (eitherMap(r.failed, \f -> containsSet(f, i), false)) {
 		// An earlier candidate failed from here in the same range
 		xmlAttributesFailed(r, read);
 	} else {
 		// The name runs to the first = or space
-		j = xmlNameStop(s, i, end);
+		j = xmlNameStop(s, i, end, r.rec.htmlTags);
 		name = substring(s, i, j - i);
+		// In HTML, whitespace may surround '='. Look past it before deciding
+		// that a name is a boolean attribute; words in a value aren't names.
+		html = r.rec.htmlTags;
+		equals = if (html) htmlSkipTagSpace(s, j, end) else j;
 		read2 = if (isSome(r.failed)) Cons(i, read) else read;
 		if (r.validate && !isValidXmlName(name)) {
 			xmlAttributesFailed(r, read2);
-		} else if (j == end) {
+		} else if (equals == end) {
 			// "abc"
 			Some(Cons(XmlAttribute(name, ""), acc));
-		} else if (getCharCodeAt(s, j) != 0x3D || (j + 1 < end && isXmlSpace(getCharCodeAt(s, j + 1)))) { // =
-			// "abcd rest=something" or "abc= rest=something"
-			xmlAttributes(r, j + 1 + b2i(getCharCodeAt(s, j) == 0x3D), read2, Cons(XmlAttribute(name, ""), acc));
+		} else if (getCharCodeAt(s, equals) != 0x3D) {
+			xmlAttributes(r, if (html) equals else j + 1, read2, Cons(XmlAttribute(name, ""), acc));
+		} else if (!html && equals + 1 < end && isXmlSpace(getCharCodeAt(s, equals + 1))) {
+			// The legacy XML reader treats "abc= rest" as two attributes.
+			xmlAttributes(r, equals + 2, read2, Cons(XmlAttribute(name, ""), acc));
 		} else {
 			// "abc=def something"
-			v = j + 1;
+			v = if (html) htmlSkipTagSpace(s, equals + 1, end) else equals + 1;
 			q = if (v < end) getCharCodeAt(s, v) else -1;
 			if (q == 0x22 || q == 0x27) { // " '
 				quote = fromCharCode(q);
-				endQuote = xmlEndQuote(s, v + 1, end, quote);
+				endQuote = if (html) strRangeIndexOf(s, quote, v + 1, end) else xmlEndQuote(s, v + 1, end, quote);
 				if (endQuote == -1) {
 					// Missing end quote, so we take the lot
 					Some(Cons(XmlAttribute(name, substring(s, v, end - v)), acc));
 				} else {
-					value = strReplace(substring(s, v + 1, endQuote - v - 1), "\\" + quote, quote) |> xmlUnescape;
+					text = substring(s, v + 1, endQuote - v - 1);
+					value = xmlUnescape(if (html) text else strReplace(text, "\\" + quote, quote));
 					xmlAttributes(r, endQuote + 1, read2, Cons(XmlAttribute(name, value), acc));
 				}
 			} else {
 				// Unquoted
-				nextSpace = xmlValueStop(s, v, end);
+				nextSpace = xmlValueStop(s, v, end, r.rec.htmlTags);
 				value = substring(s, v, nextSpace - v);
 				if (nextSpace == end) {
 					// No more stuff, so we take the lot
+					if (html) r.emptyElement ::= false;
 					Some(Cons(XmlAttribute(name, value), acc));
 				} else {
 					xmlAttributes(r, nextSpace + 1, read2, Cons(XmlAttribute(name, value), acc));
@@ -685,6 +737,10 @@ xmlAttributes(r : XmlAttrRange, i : int, read : List<int>, acc : List<XmlAttribu
 			}
 		}
 	}
+}
+
+htmlSkipTagSpace(s : string, i : int, end : int) -> int {
+	if (i < end && isHtmlTagSpace(getCharCodeAt(s, i))) htmlSkipTagSpace(s, i + 1, end) else i
 }
 
 // The candidate fails: keep the positions it read, for the candidates after it in the same range
@@ -700,13 +756,20 @@ xmlAttributesFailed(r : XmlAttrRange, read : List<int>) -> Maybe<List<XmlAttribu
 }
 
 // The first = or space in s[i, end), or end
-xmlNameStop(s : string, i : int, end : int) -> int {
-	if (i < end && getCharCodeAt(s, i) != 0x3D && !isXmlSpace(getCharCodeAt(s, i))) xmlNameStop(s, i + 1, end) else i;
+xmlNameStop(s : string, i : int, end : int, html : bool) -> int {
+	if (i >= end) end else {
+		c = getCharCodeAt(s, i);
+		if (c == 0x3D || isMarkupSpace(c, html) || (html && c == 0x2F)) i else xmlNameStop(s, i + 1, end, html)
+	}
 }
 
-// The first space, newline or return in s[i, end), or end. A tab does not end an unquoted value.
-xmlValueStop(s : string, i : int, end : int) -> int {
-	if (i < end && getCharCodeAt(s, i) != 0x20 && getCharCodeAt(s, i) != 0x0A && getCharCodeAt(s, i) != 0x0D) xmlValueStop(s, i + 1, end) else i;
+// The legacy XML reader keeps tabs in unquoted values. HTML uses all five tag spaces.
+xmlValueStop(s : string, i : int, end : int, html : bool) -> int {
+	if (i >= end) end else {
+		c = getCharCodeAt(s, i);
+		space = if (html) isHtmlTagSpace(c) else c == 0x20 || c == 0x0A || c == 0x0D;
+		if (space) i else xmlValueStop(s, i + 1, end, html)
+	}
 }
 
 // The first quote in s[i, end) without a backslash just before it in that range, or -1.
@@ -716,8 +779,7 @@ xmlEndQuote(s : string, i : int, end : int, quote : string) -> int {
 	if (q > i && getCharCodeAt(s, q - 1) == 0x5C) xmlEndQuote(s, q + 1, end, quote) else q;
 }
 
-parseXml2WithStrategy(xml : string, strategy : [XmlParsingOption]) -> XmlNode {
-	// Collect all events
+collectXmlEvents(xml : string, strategy : [XmlParsingOption]) -> [XmlEvent] {
 	events : DynamicBehaviour<XmlEvent> = make(XmlEndEvent());
 	list = ref makeList();
 	us = subscribe2(events, \e -> {
@@ -727,8 +789,11 @@ parseXml2WithStrategy(xml : string, strategy : [XmlParsingOption]) -> XmlNode {
 	});
 	parseXmlWithStrategy(xml, events, strategy);
 	us();
-	tokens = list2array(^list);
+	list2array(^list)
+}
 
+parseXml2WithStrategy(xml : string, strategy : [XmlParsingOption]) -> XmlNode {
+	tokens = collectXmlEvents(xml, strategy);
 	keepComments = contains(strategy, XmlKeepComments());
 
 	result1 = buildXml(tokens, 0, keepComments);
@@ -744,7 +809,7 @@ parseXml2(xml : string) -> XmlNode {
 }
 
 // Tail-recursive, so a document with many top-level groups does not use stack per group
-parseNextXmlGroup(i : int, tokens : [XmlEvent], keepComments : bool, groups : List<XmlNode2>) -> [XmlNode2] {
+parseNextXmlGroup(i : int, tokens : [XmlTreeToken], keepComments : bool, groups : List<XmlNode2>) -> [XmlNode2] {
 	if (length(tokens) > i) {
 		tempXml = buildXml(tokens, i, keepComments);
 		parseNextXmlGroup(tempXml.second, tokens, keepComments, Cons(tempXml.first, groups));
@@ -754,20 +819,64 @@ parseNextXmlGroup(i : int, tokens : [XmlEvent], keepComments : bool, groups : Li
 }
 
 parseXml3WithStrategy(xml : string, strategy : [XmlParsingOption]) -> [XmlNode2] {
-	// Collect all events
-	events : DynamicBehaviour<XmlEvent> = make(XmlEndEvent());
-	list = ref makeList();
-	us = subscribe2(events, \e -> {
-		if (e != XmlEndEvent()) {
-			list := Cons(e, ^list);
-		}
-	});
-	parseXmlWithStrategy(xml, events, strategy);
-	us();
-	tokens = list2array(^list);
+	parseXml3WithEventFilter(xml, strategy, idfn)
+}
 
+parseXml3WithEventFilter(xml, strategy, filterEvents) {
+	buildXmlGroups(filterEvents(collectXmlEvents(xml, strategy)), strategy)
+}
+
+parseXml3WithMarkup(xml, strategy, bodyEnd, filterTokens) {
+	tokens = collectXmlMarkupTokens(xml, strategy, \event, after -> switch (event) {
+		XmlElementStart(tag, __): maybeMap(bodyEnd(tag, after), \end -> XmlMarkupBody(end, None()));
+		default: None();
+	});
+	buildXmlGroups(filterTokens(tokens), strategy)
+}
+
+buildXmlGroups(tokens, strategy) {
+	parseNextXmlGroup(0, tokens, contains(strategy, XmlKeepComments()), makeList())
+}
+
+collectXmlMarkupTokens(xml, strategy, readBody) {
+	collectMarkupTokens(xml, strategy, false, \event, after, emit -> emit(event, readBody(event, after)))
+}
+
+collectHtmlMarkupTokens(xml, strategy, visit) {
+	collectMarkupTokens(xml, strategy, true, visit)
+}
+
+collectMarkupTokens(xml : string, strategy : [XmlParsingOption], htmlTags : bool,
+	visit : (XmlTagEvent, int, (XmlTagEvent, Maybe<XmlMarkupBody>) -> void) -> void) -> [XmlTreeToken] {
 	keepComments = contains(strategy, XmlKeepComments());
-	parseNextXmlGroup(0, tokens, keepComments, makeList());
+	events : DynamicBehaviour<XmlEvent> = make(XmlEndEvent());
+	list : ref List<XmlTreeToken> = ref makeList();
+	us = subscribe2(events, \e -> if (e != XmlEndEvent()) rlistPush(list, e));
+	resume = ref 0;
+	emit = \e : XmlTagEvent, bounded -> switch (e) {
+		XmlElementStart(tag, attrs): switch (bounded) {
+			None(): rlistPush(list, e);
+			Some(b): {
+				body = switch (b.childTokens) {
+					Some(children): children;
+					None(): collectXmlEvents(substring(xml, ^resume, b.end - ^resume), strategy);
+				};
+				node = buildXmlTree(body, 0, keepComments, XmlBuildFrame(tag, attrs, makeList()), makeList(), true);
+				rlistPush(list, node.first);
+				close = findTagEnd(xml, b.end + 2, "", htmlTags);
+				resume := if (close == -1) strlen(xml) else close + 1
+			}
+		}
+		default: rlistPush(list, e);
+	};
+	emitTag = \event, after -> {
+		resume := after;
+		visit(event, after, emit);
+		^resume
+	};
+	doParseXmlFrom(xml, 0, events, makeTextParser(strategy), contains(strategy, XmlValidateNames()), XmlRecovery(htmlTags, false, None(), makeTree()), emitTag);
+	us();
+	list2array(^list)
 }
 
 parseXml3(xml : string) -> [XmlNode] {
@@ -799,19 +908,21 @@ stripXmlCommentsFrom(xml : [XmlNode2], index : int, nodes : List<XmlNode>, paren
 	}
 }
 
-buildXml(tokens : [XmlEvent], index : int, keepComments : bool) -> Pair<XmlNode2, int> {
+buildXml(tokens : [XmlTreeToken], index : int, keepComments : bool) -> Pair<XmlNode2, int> {
 	buildXmlRoot(tokens, index, keepComments, makeList());
 }
 
 // Leading text is returned only if no element (or retained comment) follows it.
-buildXmlRoot(tokens : [XmlEvent], index : int, keepComments : bool, text : List<string>) -> Pair<XmlNode2, int> {
+buildXmlRoot(tokens : [XmlTreeToken], index : int, keepComments : bool, text : List<string>) -> Pair<XmlNode2, int> {
 	if (index >= length(tokens)) {
 		Pair(XmlText(list2string(text)), index);
 	} else {
-		switch (tokens[index] : XmlEvent) {
+		current = tokens[index];
+		switch (current : XmlTreeToken) {
+			XmlElement2(__, __, __): Pair(current, index + 1);
 			XmlEmptyElement(tag, attributes): Pair(XmlElement2(tag, attributes, []), index + 1);
 			XmlElementStart(tag, attributes): buildXmlTree(tokens, index + 1, keepComments,
-				XmlBuildFrame(tag, attributes, makeList()), makeList());
+				XmlBuildFrame(tag, attributes, makeList()), makeList(), false);
 			XmlTextEvent(t): buildXmlRoot(tokens, index + 1, keepComments, Cons(t, text));
 			XmlEndEvent(): Pair(XmlText(list2string(text)), index + 1);
 			XmlCommentEvent(c): if (keepComments) Pair(XmlComment(c), index + 1)
@@ -826,15 +937,15 @@ buildXmlRoot(tokens : [XmlEvent], index : int, keepComments : bool, text : List<
 XmlBuildFrame(tag : string, attributes : [XmlAttribute], nodes : List<XmlNode2>);
 
 // Preserve the legacy 200-event lookahead for a mismatched closing tag.
-xmlClosePosition(tokens : [XmlEvent], index : int, endtag : string) -> int {
+xmlClosePosition(tokens : [XmlTreeToken], index : int, endtag : string) -> int {
 	if (index >= length(tokens)) index
-	else switch (tokens[index] : XmlEvent) {
+	else switch (tokens[index] : XmlTreeToken) {
 		XmlEndEvent(): index + 1;
 		XmlElementEnd(tag): {
 			if (tag == endtag) index + 1
 			else {
 				e = min(index + 200, length(tokens));
-				c = countUntil(index + 1, e, \i -> switch (tokens[i] : XmlEvent) {
+				c = countUntil(index + 1, e, \i -> switch (tokens[i] : XmlTreeToken) {
 					XmlElementEnd(t): t == endtag;
 					default: false;
 				});
@@ -846,30 +957,35 @@ xmlClosePosition(tokens : [XmlEvent], index : int, endtag : string) -> int {
 	}
 }
 
-buildXmlTree(tokens : [XmlEvent], index : int, keepComments : bool, frame : XmlBuildFrame, parents : List<XmlBuildFrame>) -> Pair<XmlNode2, int> {
-	close = xmlClosePosition(tokens, index, frame.tag);
+buildXmlTree(tokens : [XmlTreeToken], index : int, keepComments : bool, frame : XmlBuildFrame, parents : List<XmlBuildFrame>, boundedRoot : bool) -> Pair<XmlElement2, int> {
+	// For an isolated body, only its source boundary closes the root; even a stray
+	// end tag inside it must not discard the text that follows.
+	close = if (boundedRoot && isEmptyList(parents) && index < length(tokens)) -1 else xmlClosePosition(tokens, index, frame.tag);
 	if (close >= 0) {
-		node : XmlNode2 = XmlElement2(frame.tag, frame.attributes, list2array(frame.nodes));
+		node = XmlElement2(frame.tag, frame.attributes, list2array(frame.nodes));
 		switch (parents) {
 			EmptyList(): Pair(node, close);
 			Cons(parent, rest): buildXmlTree(tokens, close, keepComments,
-				XmlBuildFrame(parent.tag, parent.attributes, Cons(node, parent.nodes)), rest);
+				XmlBuildFrame(parent.tag, parent.attributes, Cons(node, parent.nodes)), rest, boundedRoot);
 		}
 	} else {
-		switch (tokens[index] : XmlEvent) {
+		current = tokens[index];
+		switch (current : XmlTreeToken) {
+			XmlElement2(__, __, __): buildXmlTree(tokens, index + 1, keepComments,
+				XmlBuildFrame(frame.tag, frame.attributes, Cons(current, frame.nodes)), parents, boundedRoot);
 			XmlElementStart(tag, attributes): buildXmlTree(tokens, index + 1, keepComments,
-				XmlBuildFrame(tag, attributes, makeList()), Cons(frame, parents));
+				XmlBuildFrame(tag, attributes, makeList()), Cons(frame, parents), boundedRoot);
 			XmlEmptyElement(tag, attributes): buildXmlTree(tokens, index + 1, keepComments,
-				XmlBuildFrame(frame.tag, frame.attributes, Cons(XmlElement2(tag, attributes, []), frame.nodes)), parents);
+				XmlBuildFrame(frame.tag, frame.attributes, Cons(XmlElement2(tag, attributes, []), frame.nodes)), parents, boundedRoot);
 			XmlTextEvent(text): buildXmlTree(tokens, index + 1, keepComments,
-				XmlBuildFrame(frame.tag, frame.attributes, Cons(XmlText(text), frame.nodes)), parents);
+				XmlBuildFrame(frame.tag, frame.attributes, Cons(XmlText(text), frame.nodes)), parents, boundedRoot);
 			XmlCommentEvent(c): buildXmlTree(tokens, index + 1, keepComments,
-				XmlBuildFrame(frame.tag, frame.attributes, if (keepComments) Cons(XmlComment(c), frame.nodes) else frame.nodes), parents);
+				XmlBuildFrame(frame.tag, frame.attributes, if (keepComments) Cons(XmlComment(c), frame.nodes) else frame.nodes), parents, boundedRoot);
 			// xmlClosePosition left a stray end tag, whose own element closes shortly after
-			XmlElementEnd(__): buildXmlTree(tokens, index + 1, keepComments, frame, parents);
-			XmlProcessingEvent(__, __): buildXmlTree(tokens, index + 1, keepComments, frame, parents);
+			XmlElementEnd(__): buildXmlTree(tokens, index + 1, keepComments, frame, parents, boundedRoot);
+			XmlProcessingEvent(__, __): buildXmlTree(tokens, index + 1, keepComments, frame, parents, boundedRoot);
 			// Not reached: the parse functions drop end events before building the tree
-			XmlEndEvent(): buildXmlTree(tokens, index + 1, keepComments, frame, parents);
+			XmlEndEvent(): buildXmlTree(tokens, index + 1, keepComments, frame, parents, boundedRoot);
 		}
 	}
 }

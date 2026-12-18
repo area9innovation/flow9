@@ -8,7 +8,7 @@ javafxModules = "javafx.controls,javafx.fxml,javafx.base,javafx.graphics"
 javafxSubstituteHosts = "java-sub-host=RenderSupport=com.area9innovation.flow.javafx.FxRenderSupport,FlowRuntime=com.area9innovation.flow.javafx.FxFlowRuntime"
 javafxJavaFiles = "javafx/com/area9innovation/flow/javafx/*.java"
 
-websocket = "java-websocket-1.5.1/*"
+websocket = "java-websocket-1.6.0/*"
 
 usage = """
 Run flow file using java target.
