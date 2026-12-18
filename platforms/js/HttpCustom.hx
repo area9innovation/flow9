@@ -255,8 +255,8 @@ class HttpCustom extends haxe.Http {
 			}
 		}
 
-		// r.withCredentials = withCredentials;
-		// Handled by HttpSupport.hx
+		// Browsers disallow setting withCredentials on a synchronous window request.
+		if (async) FlowXhr.applyCredentials(r);
 
 		#if (haxe_ver >= "4.0.0")
 			if( !Lambda.exists(headers, function(h) return h.name == "Content-Type") && method != 'GET')

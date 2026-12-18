@@ -9,18 +9,26 @@ class RequestQueue {
 		// Nothing to initialize there
 	}
 
-	public function request(url: String, headers: Array<Array<String>>): Promise<String> {
-		if (blobCache.exists(url)) {
+	// Keep the queue's URL-based sharing policy within each credential mode.
+	// A relative URL can refer to a different host after a document base change.
+	public static function cacheKey(url : String) : String {
+		var absolute = try new js.html.URL(url, js.Browser.document.baseURI).href catch (e : Dynamic) url;
+		return haxe.Json.stringify([url, absolute, FlowXhr.httpStarted && FlowXhr.credentialsEnabled]);
+	}
+
+	public function request(url: String, headers: Array<Array<String>>, ?key : String): Promise<String> {
+		if (key == null) key = cacheKey(url);
+		if (blobCache.exists(key)) {
 			return new Promise<String>(function(resolve, reject) {
 				// Use cached blob
-				var blob = blobCache.get(url);
-				blobUsage.set(url, blobUsage.get(url) + 1);
+				var blob = blobCache.get(key);
+				blobUsage.set(key, blobUsage.get(key) + 1);
 
 				resolve(blob);
 			});
-		} else if (pendingRequests.exists(url)) {
+		} else if (pendingRequests.exists(key)) {
 			// Request already in progress, return existing promise
-			return pendingRequests.get(url);
+			return pendingRequests.get(key);
 		}
 
 		// Create a new promise and store it in the pending requests map
@@ -35,14 +43,14 @@ class RequestQueue {
 			blobXhr.responseType = js.html.XMLHttpRequestResponseType.BLOB;
 			blobXhr.onload = function (oEvent) {
 				// Removes request from the download queue
-				pendingRequests.remove(url);
+				pendingRequests.remove(key);
 
 				if (blobXhr.status == 200) {
 					var type = blobXhr.getResponseHeader("content-type");
 
 					// Adds content to blobs cache
-		  			blobCache.set(url, js.html.URL.createObjectURL(blobXhr.response));
-		  			resolve(blobCache.get(url));
+					blobCache.set(key, js.html.URL.createObjectURL(blobXhr.response));
+					resolve(blobCache.get(key));
 				} else if (blobXhr.status >= 400) {
 					// Handle errors
 					reject("Request failed: " + blobXhr.status);
@@ -50,11 +58,12 @@ class RequestQueue {
 			};
 
 			blobXhr.onerror = reject;
+			FlowXhr.applyCredentials(blobXhr);
 			blobXhr.send(null);
 		});
 
 		// Places request into the download queue
-		pendingRequests.set(url, promise);
+		pendingRequests.set(key, promise);
 
 		return promise;
 	}

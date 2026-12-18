@@ -8,6 +8,8 @@ import js.three.Scene;
 
 using DisplayObjectHelper;
 
+private typedef PendingSlot = {material : Dynamic, slot : String, ?weak : Dynamic};
+
 class Object3DHelper {
 	public static inline function invalidateStage(object : Object3D) : Void {
 		if (untyped object.updateProjectionMatrix != null) {
@@ -159,56 +161,72 @@ class Object3DHelper {
 		onMaterial(parent, event, disp);
 	}
 
+	static function pruneSlots(map : Dynamic, ?material : Dynamic, ?slot : String) {
+		var slots : Array<PendingSlot> = map.pendingSlots;
+		var i = slots.length;
+		while (i > 0) {
+			var use = slots[--i];
+			var owner = use.weak == null ? use.material : use.weak.deref();
+			// A parameter override may already have cleared another slot.
+			if (owner == null || (owner == material && use.slot == slot) || untyped owner[use.slot] != map) slots.splice(i, 1);
+		}
+		if (slots.length == 0) map.pendingSlots = null;
+		map.parent = slots.length == 0 ? null : slots[slots.length - 1].material;
+	}
+
+	// A caller may hold the failed texture indefinitely without retrying it.
+	// Older hosts without WeakRef still release slots through the setters and disposal.
+	public static function failedMap(map : Dynamic) {
+		if (map.pendingSlots == null) return;
+		pruneSlots(map);
+		var slots : Array<PendingSlot> = map.pendingSlots;
+		if (slots == null || js.Syntax.code("typeof WeakRef !== 'function'")) return;
+		for (use in slots) {
+			use.weak = js.Syntax.code("new WeakRef({0})", use.material);
+			use.material = null;
+		}
+		map.parent = null;
+	}
+
+	public static function retryMap(map : Dynamic) {
+		var slots : Array<PendingSlot> = map.pendingSlots;
+		if (slots == null || slots[0].weak == null) return;
+		for (use in slots) if (use.weak != null) {
+			use.material = use.weak.deref();
+			use.weak = null;
+		}
+		pruneSlots(map);
+	}
+
+	// The same unfulfilled placeholder can be assigned to several slots,
+	// even before load3DTexture. A GPU dispose releases just this use.
+	static function disposeMap(material : Dynamic, slot : String, evict : Bool) : Void {
+		var map : Dynamic = untyped material[slot];
+		if (map == null) return;
+		if (map.isCompressedTexture && map.pendingSlots != null) pruneSlots(map, material, slot);
+		map.dispose();
+		if (evict) FlowThreeFiles.evict(map);
+	}
+
+	public static function replaceMap(material : Dynamic, slot : String, map : Dynamic) {
+		disposeMap(material, slot, false);
+		if (map.isCompressedTexture && map.load != null) {
+			if (map.pendingSlots == null) map.pendingSlots = [];
+			map.pendingSlots.push({material: material, slot: slot});
+		}
+		map.parent = material;
+		untyped material[slot] = map;
+	}
+
 	public static function disposeMaterial(material : Material) : Void {
 		emitMaterial(material, "removed");
-
-		if (untyped material.map != null) {
-			untyped material.map.dispose();
-
-			if (untyped material.map.cacheId != null) {
-				var loadingCache : Map<String, Dynamic> = untyped ThreeJSStage.loadingManager == null ? [] : ThreeJSStage.loadingManager.cache;
-				loadingCache.remove(untyped material.map.cacheId);
-				untyped material.map.cacheId = null;
-		}
-		}
-
-		if (untyped material.alphaMap != null) {
-			untyped material.alphaMap.dispose();
-
-			if (untyped material.alphaMap.cacheId != null) {
-				var loadingCache : Map<String, Dynamic> = untyped ThreeJSStage.loadingManager == null ? [] : ThreeJSStage.loadingManager.cache;
-				loadingCache.remove(untyped material.alphaMap.cacheId);
-				untyped material.alphaMap.cacheId = null;
-		}
-		}
-
-		if (untyped material.bumpMap != null) {
-			untyped material.bumpMap.dispose();
-
-			if (untyped material.bumpMap.cacheId != null) {
-				var loadingCache : Map<String, Dynamic> = untyped ThreeJSStage.loadingManager == null ? [] : ThreeJSStage.loadingManager.cache;
-				loadingCache.remove(untyped material.bumpMap.cacheId);
-				untyped material.bumpMap.cacheId = null;
-		}
-		}
-
-		if (untyped material.displacementMap != null) {
-			untyped material.displacementMap.dispose();
-
-			if (untyped material.displacementMap.cacheId != null) {
-				var loadingCache : Map<String, Dynamic> = untyped ThreeJSStage.loadingManager == null ? [] : ThreeJSStage.loadingManager.cache;
-				loadingCache.remove(untyped material.displacementMap.cacheId);
-				untyped material.displacementMap.cacheId = null;
-		}
-		}
+		disposeMap(material, "map", true);
+		disposeMap(material, "alphaMap", true);
+		disposeMap(material, "bumpMap", true);
+		disposeMap(material, "displacementMap", true);
 
 		material.dispose();
-
-		if (untyped material.cacheId != null) {
-			var loadingCache : Map<String, Dynamic> = untyped ThreeJSStage.loadingManager == null ? [] : ThreeJSStage.loadingManager.cache;
-			loadingCache.remove(untyped material.cacheId);
-			untyped material.cacheId = null;
-		}
+		FlowThreeFiles.evict(material);
 	}
 
 
@@ -550,14 +568,18 @@ class Object3DHelper {
 		}
 
 		if (untyped object.dispose != null) {
+			// Disposing the placeholder itself releases all its uses.
+			if (untyped object.isCompressedTexture) {
+				if (untyped object.pendingLoad != null) untyped object.pendingLoad.cancel();
+				if (untyped object.pendingSlots != null) {
+					untyped object.pendingSlots = null;
+					untyped object.parent = null;
+				}
+			}
 			untyped object.dispose();
 		}
 
-		if (untyped object.cacheId != null) {
-			var loadingCache : Map<String, Dynamic> = untyped ThreeJSStage.loadingManager == null ? [] : ThreeJSStage.loadingManager.cache;
-			loadingCache.remove(untyped object.cacheId);
-			untyped object.cacheId = null;
-		}
+		FlowThreeFiles.evict(object);
 	}
 
 	public static function updateAlpha(object : Object3D) {

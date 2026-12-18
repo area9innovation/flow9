@@ -58,13 +58,17 @@ class ThreeJSStage extends Container {
 	public var isNativeWidget : Bool = false;
 	public var orbitControlsEnabled : Bool = true;
 
-	public function new(width : Float, height : Float) {
-		super();
-
+	public static function getLoadingManager() : LoadingManager {
 		if (ThreeJSStage.loadingManager == null) {
 			ThreeJSStage.loadingManager = new LoadingManager();
-			untyped ThreeJSStage.loadingManager.cache = new Map<String, Dynamic>();
+			untyped ThreeJSStage.loadingManager.cache = new FlowThreeFiles.ParsedCache();
 		}
+		return ThreeJSStage.loadingManager;
+	}
+
+	public function new(width : Float, height : Float) {
+		super();
+		getLoadingManager();
 
 		widgetWidth = width;
 		widgetHeight = height;
