@@ -52,6 +52,12 @@ test('browser direct and cached lookups agree and decoded names survive forwardi
 	assert.deepEqual([...forwarded.readParameter('notes')], ['line\t1', 'line\t1']);
 	app.changeCached('host', 'changed');
 	assert.deepEqual([...app.readParameter('host')], ['changed', 'embedded']);
+	page.location.search = '?host=earlier&%68ost&&=unnamed&&bad=A+%xx';
+	assert.deepEqual([...app.readParameter('host')], ['changed', '']);
+	assert.equal(app.readParameter('')[1], 'unnamed');
+	assert.equal(app.readParameter('bad')[1], 'A+%xx');
+	page.location.search = '';
+	assert.deepEqual([...app.readParameter('host')], ['changed', 'embedded']);
 	page.urlParameters = 'lang=en&topic=Are+you+ready?&theme=light';
 	assert.deepEqual([...app.readParameter('topic')], ['', 'Are you ready?']);
 	assert.equal(Object.fromEntries(app.parameterPairs()).lang, 'en');
@@ -116,4 +122,9 @@ test('web module stringifies parsed fields and preserves own field names', () =>
 			{set: (name, value) => { headers[name] = value; }});
 		assert.deepEqual(headers, {'X-tags': 'one,two|one,two|7', 'X-__id__': 'id|id|2', 'X-hx__closures__': 'tag|tag|3'});
 	}
+	const hidden = Object.create({tags: 'inherited'});
+	Object.defineProperty(hidden, '__id__', {value: 'hidden'});
+	const headers = {};
+	handler({method: 'GET', query: hidden}, {set: (name, value) => { headers[name] = value; }});
+	assert.deepEqual(headers, {'X-tags': '||0', 'X-__id__': '||0', 'X-hx__closures__': '||0'});
 });

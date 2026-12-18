@@ -2362,22 +2362,45 @@ Native.memoryLeakReset();
 
 	#if (js && !(flow_nodejs && flow_webmodule))
 	private static function decodeQueryComponent(text : String) : String {
+		if (text.indexOf("%") < 0 && text.indexOf("+") < 0) return text;
 		// A malformed escape in one field must not prevent the application from starting.
 		try { return StringTools.urlDecode(text); } catch (_ : Dynamic) { return text; }
+	}
+
+	private static inline function parameterKey(field : String, equals : Int, fromQuery : Bool) : String {
+		var key = equals < 0 ? field : field.substring(0, equals);
+		return fromQuery ? decodeQueryComponent(key) : key;
+	}
+
+	private static inline function parameterValue(field : String, equals : Int, fromQuery : Bool) : String {
+		var value = equals < 0 ? "" : field.substr(equals + 1);
+		return fromQuery ? decodeQueryComponent(value) : value;
 	}
 
 	private static function addParameters(parameters : Map<String, String>, fields : Array<String>, fromQuery : Bool) : Void {
 		for (field in fields) {
 			if (fromQuery && field == "") continue;
 			var equals = field.indexOf("=");
-			var key = equals < 0 ? field : field.substring(0, equals);
-			var value = equals < 0 ? "" : field.substr(equals + 1);
-			if (fromQuery) {
-				key = decodeQueryComponent(key);
-				value = decodeQueryComponent(value);
-			}
-			parameters.set(key, value);
+			parameters.set(parameterKey(field, equals, fromQuery), parameterValue(field, equals, fromQuery));
 		}
+	}
+
+	// Scan in reverse to match the map's last write. Only absence permits fallback.
+	private static function findParameter(name : String, fields : Array<String>, fromQuery : Bool, start = 0) : Null<String> {
+		var i = fields.length;
+		while (i > start) {
+			var field = fields[--i];
+			if (fromQuery && field == "") continue;
+			var equals = field.indexOf("=");
+			if (parameterKey(field, equals, fromQuery) == name) return parameterValue(field, equals, fromQuery);
+		}
+		return null;
+	}
+	#end
+
+	#if (js && flow_nodejs && flow_webmodule)
+	private static inline function requestFields() : Dynamic {
+		return untyped request.method == "GET" ? untyped request.query : untyped request.body;
 	}
 	#end
 
@@ -2418,7 +2441,7 @@ Native.memoryLeakReset();
 		#elseif js
 			#if (flow_nodejs && flow_webmodule)
 			// Express has already parsed the request. Do not encode and decode it again.
-			var fields = untyped request.method == "GET" ? untyped request.query : untyped request.body;
+			var fields = requestFields();
 			var keys : Array<String> = fields == null ? [] : untyped Object.keys(fields);
 			for (key in keys) {
 				parameters.set(key, untyped String(fields[key]));
@@ -2454,12 +2477,30 @@ Native.memoryLeakReset();
 
 	public static function getUrlParameter(name : String) : String {
 	#if js
-		// Bundle defaults come first, so read the last matching pair just like Flow's cached tree.
-		var pairs = getAllUrlParameters();
-		var i = pairs.length;
-		while (i > 0) {
-			var pair = pairs[--i];
-			if (pair[0] == name) return pair[1];
+		#if (flow_nodejs && flow_webmodule)
+		var fields = requestFields();
+		if (fields != null && untyped Object.prototype.propertyIsEnumerable.call(fields, name)) return untyped String(fields[name]);
+		#else
+		#if flow_nodejs
+		var value = findParameter(name, process.argv, false, 2);
+		#else
+		var value = findParameter(name, js.Browser.window.location.search.substring(1).split("&"), true);
+		#if nwjs
+		if (value == null) value = findParameter(name, nw.Gui.app.argv, false);
+		#else
+		if (value == null) value = findParameter(name, browserHostQuery().split("&"), true);
+		#end
+		#end
+		if (value != null) return value;
+		#end
+		// mergePredefinedParams prepends defaults to the bulk result.
+		if (untyped __js__("typeof predefinedBundleParams != 'undefined'")) {
+			var pairs : Array<Array<String>> = untyped predefinedBundleParams;
+			var i = pairs.length;
+			while (i > 0) {
+				var pair = pairs[--i];
+				if (pair[0] == name) return pair[1];
+			}
 		}
 		return "";
 	#else
