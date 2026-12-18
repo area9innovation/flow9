@@ -16,6 +16,8 @@ The material release cases discard the preload handle and dispose the sole activ
 
 The first disposal evicts the cache entry without clearing a sibling's mipmaps. The replacement cases cover pending, reentrant and completed bindings, shared materials across meshes, and ordinary dispose events on all four map slots.
 
+The pending slot cases use one DDS/PVR placeholder in two slots on the same or different materials. Replacing one slot must preserve the other, while explicit cancellation and disposal of the last passive use must suppress delivery.
+
 The picture cases compare Flow-created and page-created Pixi textures in Chrome. They cover credential changes while an image is loading, simultaneous cached textures, views and inline images.
 
 `tests/js/svg_picture.test.js` checks the compiled Flow picture app. Chrome HTML uses the original case-sensitive `.svg` check. Canvas also has Pixi's separate image sizing XHR. A query hint alone does not turn a native image into an XHR.

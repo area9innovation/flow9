@@ -6,7 +6,7 @@ import js.three.Texture;
 private typedef ModelFileListener = { loaded : Dynamic -> Void, failed : Dynamic -> Void };
 private typedef TextureLoad = { entry : ParsedModel, subscribers : Array<TextureBinding>, ?abort : Void -> Void };
 private typedef TextureBinding = {
-	id : String, texture : Dynamic, loaded : Texture -> Void, cancel : Void -> Void
+	id : String, texture : Dynamic, loaded : Texture -> Void, cancel : Void -> Void, dispose : Void -> Void
 };
 
 // The returned scene or texture keeps just the token, not a reference to
@@ -337,7 +337,7 @@ class FlowThreeFiles {
 			if (entry.index.loading == null) entry.index.loading = new Map();
 			entry.index.loading.set(entry.url, entry);
 		}
-		var binding : TextureBinding = { id: id, texture: texture, loaded: loaded, cancel: null };
+		var binding : TextureBinding = { id: id, texture: texture, loaded: loaded, cancel: null, dispose: null };
 		binding.cancel = function() {
 			if (binding.texture == null) return;
 			detach(binding);
@@ -350,8 +350,13 @@ class FlowThreeFiles {
 				if (abort != null) abort();
 			}
 		};
+		// Explicit cancellation is unconditional. A setter also emits dispose
+		// when another slot still needs this exact placeholder.
+		binding.dispose = function() {
+			if (binding.texture != null && binding.texture.pendingSlots == null) binding.cancel();
+		};
 		texture.pendingLoad = binding;
-		texture.addEventListener("dispose", binding.cancel);
+		texture.addEventListener("dispose", binding.dispose);
 		load.subscribers.push(binding);
 		if (!first) return;
 		function finish(value : Texture) {
@@ -401,7 +406,8 @@ class FlowThreeFiles {
 
 	static inline function detach(binding : TextureBinding) {
 		binding.texture.pendingLoad = null;
-		binding.texture.removeEventListener("dispose", binding.cancel);
+		binding.texture.pendingSlots = null;
+		binding.texture.removeEventListener("dispose", binding.dispose);
 		binding.texture = null;
 		binding.loaded = null;
 	}

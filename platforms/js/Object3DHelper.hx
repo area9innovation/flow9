@@ -159,19 +159,41 @@ class Object3DHelper {
 		onMaterial(parent, event, disp);
 	}
 
-	// A dispose listener can replace the slot. Evict only the outgoing map.
-	static function disposeMap(map : Texture) : Void {
+	// The same unfulfilled placeholder can be assigned to several slots,
+	// even before load3DTexture. A GPU dispose releases just this use.
+	static function disposeMap(material : Dynamic, slot : String, evict : Bool) : Void {
+		var map : Dynamic = untyped material[slot];
 		if (map == null) return;
+		var slots : Array<{material : Dynamic, slot : String}> = map.isCompressedTexture ? map.pendingSlots : null;
+		if (slots != null) {
+			var i = slots.length;
+			while (i > 0) {
+				var use = slots[--i];
+				// A parameter override may already have cleared another slot.
+				if ((use.material == material && use.slot == slot) || untyped use.material[use.slot] != map) slots.splice(i, 1);
+			}
+			if (slots.length == 0) map.pendingSlots = null;
+		}
 		map.dispose();
-		FlowThreeFiles.evict(map);
+		if (evict) FlowThreeFiles.evict(map);
+	}
+
+	public static function replaceMap(material : Dynamic, slot : String, map : Dynamic) {
+		disposeMap(material, slot, false);
+		if (map.isCompressedTexture && map.load != null) {
+			if (map.pendingSlots == null) map.pendingSlots = [];
+			map.pendingSlots.push({material: material, slot: slot});
+		}
+		map.parent = material;
+		untyped material[slot] = map;
 	}
 
 	public static function disposeMaterial(material : Material) : Void {
 		emitMaterial(material, "removed");
-		disposeMap(untyped material.map);
-		disposeMap(untyped material.alphaMap);
-		disposeMap(untyped material.bumpMap);
-		disposeMap(untyped material.displacementMap);
+		disposeMap(material, "map", true);
+		disposeMap(material, "alphaMap", true);
+		disposeMap(material, "bumpMap", true);
+		disposeMap(material, "displacementMap", true);
 
 		material.dispose();
 		FlowThreeFiles.evict(material);
@@ -516,6 +538,8 @@ class Object3DHelper {
 		}
 
 		if (untyped object.dispose != null) {
+			// Disposing the placeholder itself releases all its uses.
+			if (untyped object.isCompressedTexture && object.pendingLoad != null) untyped object.pendingLoad.cancel();
 			untyped object.dispose();
 		}
 

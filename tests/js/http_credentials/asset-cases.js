@@ -152,9 +152,54 @@ async function checkFlowAssets(f) {
   } finally { URL.revokeObjectURL(url); }
   await checkParsedModels(f);
   checkTexturePreloads(f);
+  checkPendingSlots(f);
   checkSharedMaterial(f);
   checkMaterialRelease(f);
   checkMapReplacement(f);
+}
+
+function checkPendingSlots(f) {
+  THREE.Cache.enabled = false;
+  for (const kind of ['dds','pvr']) {
+    for (const separate of [false,true]) for (const reverse of [false,true]) {
+      for (const action of ['replace','dispose','cancel']) {
+        const a = new THREE.MeshStandardMaterial(), b = separate ? new THREE.MeshStandardMaterial() : a;
+        const url = `slots/${separate}-${reverse}-${action}.${kind}`, before = calls.length;
+        let ready = 0;
+        const tex = f.makeTexture(null,url,() => ready++,[]);
+        const slots = [[a,'map'],[b,'alphaMap']];
+        if (reverse) slots.reverse();
+        for (const [m,key] of slots) f.maps[key](m,tex);
+        const stop = f.loadTexture(tex);
+        const [[out,key],[live,other]] = slots;
+        if (action === 'cancel') stop();
+        else if (action === 'dispose') Object3DHelper.disposeMaterial(out);
+        else f.maps[key](out,new THREE.DataTexture());
+        check(calls.length,before+1);
+        deliver(calls.at(-1),compressedBytes(kind,17));
+        const survives = action === 'replace' || (action === 'dispose' && separate);
+        if (ready !== +survives) throw Error(`${kind} ${key} ${action}: wrong pending slot delivery`);
+        check(live[other],tex);
+        check(tex.mipmaps?.[0]?.data[0],survives ? 17 : undefined);
+        Object3DHelper.disposeMaterial(live);
+        if (separate) Object3DHelper.disposeMaterial(out);
+      }
+    }
+    // A different passive placeholder shares the request, not the surviving slots.
+    const url = 'slots/passive.' + kind, events = [], before = calls.length;
+    const make = id => f.makeTexture(null,url,() => events.push(id),[]);
+    const owner = make(0); f.loadTexture(owner);
+    const live = new THREE.MeshStandardMaterial(), gone = new THREE.MeshStandardMaterial();
+    const shared = make(1), passive = make(2);
+    f.maps.bumpMap(live,shared,1); f.maps.displacementMap(live,shared,1,0);
+    f.maps.bumpMap(live,new THREE.Texture(),1);
+    f.bindMap(gone,passive); Object3DHelper.disposeMaterial(gone);
+    check(calls.length,before+1); deliver(calls.at(-1),compressedBytes(kind,17));
+    check(events.join(','),'1,0'); check(live.displacementMap.mipmaps[0].data[0],17);
+    check(passive.mipmaps?.length ?? 0,0);
+    Object3DHelper.disposeMaterial(live);
+  }
+  THREE.Cache.enabled = true;
 }
 
 function checkSharedMaterial(f) {

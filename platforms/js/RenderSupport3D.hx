@@ -543,10 +543,14 @@ class RenderSupport3D {
 					var binding : Dynamic = untyped texture.pendingLoad;
 					if (binding != null) {
 						if (binding.id == request.token.id) return;
+						// Rebinding changes the request context, not the attached slots.
+						var slots = untyped texture.pendingSlots;
 						binding.cancel();
+						untyped texture.pendingSlots = slots;
 					}
 					if (request.value != null) {
 						untyped texture.load = null;
+						untyped texture.pendingSlots = null;
 						untyped texture.cacheId = request.token;
 						onLoadFn(request.value);
 					} else FlowThreeFiles.loadCompressed(manager, request, texture, onLoadFn, true);
@@ -641,12 +645,7 @@ class RenderSupport3D {
 
 	public static function set3DMaterialMap(material : Material, map : Texture) : Void {
 		if (untyped material.map != map) {
-			if (untyped material.map != null) {
-				untyped material.map.dispose();
-			}
-
-			untyped map.parent = material;
-			untyped material.map = map;
+			Object3DHelper.replaceMap(material, "map", map);
 			untyped material.transparent = true;
 
 			if (untyped material.uniforms != null) {
@@ -671,12 +670,7 @@ class RenderSupport3D {
 
 	public static function set3DMaterialAlphaMap(material : Material, alphaMap : Texture) : Void {
 		if (untyped material.alphaMap != alphaMap) {
-			if (untyped material.alphaMap != null) {
-				untyped material.alphaMap.dispose();
-			}
-
-			untyped alphaMap.parent = material;
-			untyped material.alphaMap = alphaMap;
+			Object3DHelper.replaceMap(material, "alphaMap", alphaMap);
 			untyped material.transparent = true;
 
 			if (untyped material.uniforms != null) {
@@ -701,12 +695,7 @@ class RenderSupport3D {
 
 	public static function set3DMaterialDisplacementMap(material : Material, displacementMap : Texture, displacementScale : Float, displacementBias : Float) : Void {
 		if (untyped material.displacementMap != displacementMap) {
-			if (untyped material.displacementMap != null) {
-				untyped material.displacementMap.dispose();
-			}
-
-			untyped displacementMap.parent = material;
-			untyped material.displacementMap = displacementMap;
+			Object3DHelper.replaceMap(material, "displacementMap", displacementMap);
 			untyped material.displacementScale = displacementScale;
 			untyped material.displacementBias = displacementBias;
 
@@ -716,12 +705,7 @@ class RenderSupport3D {
 
 	public static function set3DMaterialBumpMap(material : Material, bumpMap : Texture, bumpScale : Float) : Void {
 		if (untyped material.bumpMap != bumpMap) {
-			if (untyped material.bumpMap != null) {
-				untyped material.bumpMap.dispose();
-			}
-
-			untyped bumpMap.parent = material;
-			untyped material.bumpMap = bumpMap;
+			Object3DHelper.replaceMap(material, "bumpMap", bumpMap);
 			untyped material.bumpScale = bumpScale;
 
 			material.invalidateMaterialStage();
