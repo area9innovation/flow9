@@ -5,21 +5,34 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const startup = ['jsutils.js', 'jscommon.js'].map(file =>
+const [jsutils, jscommon] = ['jsutils.js', 'jscommon.js'].map(file =>
 	fs.readFileSync(path.resolve(__dirname, '../../../www/js', file), 'utf8')
-).join('\n');
+);
 
-function load(query, hostQuery, getHost) {
+function load(query, hostQuery, getHost, utils = jsutils) {
 	const context = {
+		URL,
 		window: { location: { href: 'https://example.invalid/book.html' + query }, urlParameters: hostQuery },
 		htmlBundle: true,
 		predefinedBundleParams: [['name', 'bundle'], ['splashscreen', 'show'], ['splashscreen', 'none']],
 		UAParser: class { getBrowser() { return {}; } getOS() { return {}; } getDevice() { return {}; } },
 	};
 	if (getHost) Object.defineProperty(context.window, 'urlParameters', {get: getHost});
-	vm.runInNewContext(startup, context);
+	vm.runInNewContext(utils + '\n' + jscommon, context);
 	return context;
 }
+
+test('jscommon starts with a project jsutils that only supplies getUrlParameter', () => {
+	const utils = `function getUrlParameter(key, url) {
+		return new URL(url || window.location.href).searchParams.get(key) || '';
+	}`;
+	const host = 'https://example.invalid/host?name=embedded';
+	for (const [query, expected] of [['?name=reader', 'reader'], ['', 'embedded']]) {
+		const app = load(query, host, null, utils);
+		assert.equal(app.scriptName, expected);
+		assert.equal(typeof app.window.setLeaveWarningText, 'function');
+	}
+});
 
 test('startup selects the page name, then host name, then bundle default', () => {
 	assert.equal(load('?name=page', '?name=embedded').scriptName, 'page');
