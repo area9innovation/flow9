@@ -124,6 +124,8 @@ class HttpSupport {
 		};
 	}
 
+	private static function ignoreRedirectError(error : js.lib.Error) {}
+
 	// Follow the redirects supported by each native using a single cancellable request chain.
 	private static function sendNodeRequest(options : HttpsRequestOptions, body : String, follow302 : Bool,
 		onResponse : IncomingMessage -> Void, onError : String -> Void) : Void -> Void {
@@ -132,6 +134,12 @@ class HttpSupport {
 		function send(current : HttpsRequestOptions) {
 			var req : ClientRequest = null;
 			var received = false;
+			function requestError(error : js.lib.Error) {
+				if (active == req && !received) {
+					active = null;
+					onError(error.message);
+				}
+			}
 			function receive(response : IncomingMessage) {
 				if (active != req) {
 					response.destroy();
@@ -145,6 +153,10 @@ class HttpSupport {
 				}
 
 				active = null;
+				// A discarded hop can still emit errors. Don't let its listener retain
+				// the active request and its response body through the shared chain.
+				req.removeListener('error', requestError);
+				req.on('error', ignoreRedirectError);
 				response.destroy();
 				if (++hops > 10) {
 					onError("Too many HTTP redirects");
@@ -181,12 +193,7 @@ class HttpSupport {
 			try {
 				req = current.protocol == "https:" ? Https.request(current, receive) : Http.request(current, receive);
 				active = req;
-				req.on('error', function(error) {
-					if (active == req && !received) {
-						active = null;
-						onError(error.message);
-					}
-				});
+				req.on('error', requestError);
 				if (body != "") req.write(body);
 				req.end();
 			} catch (e : Dynamic) {

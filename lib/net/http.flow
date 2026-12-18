@@ -415,8 +415,11 @@ httpStreamingRequestWithTimeout(
 	// Use native implementation when available, otherwise fallback to emulation
 	if (js) {
 		pending = ref true;
+		cancel = ref nop;
 		release = \ -> {
 			pending := false;
+			// A saved cancellation handle must not keep the completed response alive.
+			cancel := nop;
 			runningRealtimeHTTPrequests := ^runningRealtimeHTTPrequests - 1;
 		}
 		onChunkWrapper = \chunk, loaded, total, responseHeaders -> {
@@ -437,7 +440,7 @@ httpStreamingRequestWithTimeout(
 			}
 		}
 
-		cancel = httpStreamingRequestNative(
+		nativeCancel = httpStreamingRequestNative(
 			fixedUrl,
 			methodName2,
 			keyValues2strings(headers2),
@@ -450,11 +453,12 @@ httpStreamingRequestWithTimeout(
 			async,
 			timeout
 		);
+		if (^pending) cancel := nativeCancel;
 		\ -> {
 			if (^pending) {
 				// XHR can deliver its terminal callback inside abort. Release here only if
 				// the transport cancelled silently, as on Node.
-				cancel();
+				^cancel();
 				if (^pending) release();
 			}
 		}

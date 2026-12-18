@@ -39,7 +39,11 @@ test('Flow streaming redirects preserve same-origin requests and release the run
 	}
 	for (const post of [true, false]) {
 		const { cancel, events } = start(post);
+		const first = requests.at(-1);
 		reply(301, { location: '/next' });
+		first.emit('error', Error('previous hop closed'));
+		assert.equal(client.pendingCount(), 1);
+		assert.deepEqual(events, []);
 		const req = requests.at(-1);
 		assert.equal(req.options.path, '/next');
 		assert.equal(req.options.headers['X-Format'], 'text');
