@@ -8,6 +8,8 @@ class HttpCustom extends haxe.Http {
 	var defaultEncodings = ['auto', 'utf8'];
 	var loadedLength = 0;
 	var trackId : Int = 0;
+	private static var trackedOrigin : String = null;
+	private static var previousOrigin : String = null;
 
 	var responseHeaders2 : Array<Array<String>>;
 
@@ -17,7 +19,7 @@ class HttpCustom extends haxe.Http {
 	// Zero overhead when disabled: all methods check window.__flowPendingRequests existence first.
 	// Flow enables tracking by initializing globals via hostCall("eval", ...) when monitoring starts.
 	//
-	// __flowPendingRequests: {id: {startTime, firstByteTime, url}} — currently in-flight requests.
+	// __flowPendingRequests: {id: {startTime, firstByteTime, url}} — timing and endpoint path.
 	//   Memory/performance safe: each entry ~80 bytes, deleted on completion/error/timeout.
 	//   Typical size 1-5 entries. O(1) operations.
 	//
@@ -33,15 +35,70 @@ class HttpCustom extends haxe.Http {
 	//   are latency-bound and produce meaningless bandwidth; aborted requests are skipped entirely.
 	//   Polled and cleared by Flow every 2s. Median resists outliers. Capped at 20 entries.
 
+	private static function plainPath(url : String, start : Int) : Null<String> {
+		var end = url.indexOf("?", start);
+		var hash = url.indexOf("#", start);
+		if (end < 0 || (hash >= 0 && hash < end)) end = hash;
+		var path = start == 0 && end < 0 ? url : url.substring(start, end < 0 ? url.length : end);
+		// Unescaped URI path characters are already normalized, except for whole
+		// segments named . or .. (including at the end). Leave escapes to the browser.
+		return untyped __js__("/[^a-zA-Z0-9_~.!$&'()*+,;=:@/-]|[/][.][.]?(?:[/]|$)/.test({0})", path) ? null : path;
+	}
+
+	private static inline function isAbsoluteHttp(url : String) : Bool {
+		return StringTools.startsWith(url, "https://") || StringTools.startsWith(url, "http://");
+	}
+
+	private static inline function parseEndpoint(url : String, ?base : String) : Dynamic {
+		return untyped __js__("window.URL && typeof window.URL.parse === 'function' ? window.URL.parse({0}, {1} || undefined) : null", url, base);
+	}
+
+	private static function endpointLabel(url : String) : String {
+		if (url.charAt(0) == "/") {
+			// A single leading slash keeps the current base's scheme. <base> can change.
+			var base = js.Browser.document.baseURI;
+			if (base != null && isAbsoluteHttp(base)) {
+				if (url.charAt(1) != "/") {
+					var path = plainPath(url, 0);
+					if (path != null) return path;
+				}
+				var parsed = parseEndpoint(url, base);
+				if (parsed != null) return parsed.pathname;
+			}
+		} else if (isAbsoluteHttp(url)) {
+			// Remember only two browser-validated origins, never credentials or request data.
+			var origin = trackedOrigin != null && StringTools.startsWith(url, trackedOrigin) ? trackedOrigin :
+				previousOrigin != null && StringTools.startsWith(url, previousOrigin) ? previousOrigin : null;
+			if (origin != null) {
+				var path = plainPath(url, origin.length - 1);
+				if (path != null) return path;
+			}
+			var parsed = parseEndpoint(url);
+			if (parsed != null) {
+				if (origin == null) {
+					previousOrigin = trackedOrigin;
+					trackedOrigin = parsed.origin + "/";
+				}
+				return parsed.pathname;
+			}
+		}
+		// Other bases, document-relative URLs, invalid inputs and legacy browsers.
+		var endpoint = js.Browser.document.createAnchorElement();
+		endpoint.href = url;
+		var protocol = endpoint.protocol;
+		return protocol == "http:" || protocol == "https:" ? endpoint.pathname : protocol;
+	}
+
 	private function trackStart(url : String) : Void {
 		untyped __js__("
 			var p = window.__flowPendingRequests;
 			if (p) {
 				var id = ++window.__flowPendingRequestId;
-				p[id] = {startTime: performance.now(), firstByteTime: 0, url: {0}};
+				var label = {0};
+				p[id] = {startTime: performance.now(), firstByteTime: 0, url: label};
 				{1} = id;
 			}
-		", url, trackId);
+		", endpointLabel(url), trackId);
 	}
 
 	private function trackProgress() : Void {
@@ -117,12 +174,9 @@ class HttpCustom extends haxe.Http {
 		var r = me.req = js.Browser.createXMLHttpRequest();
 		me.trackStart(url);
 
-		var wtf8Flag = Util.getParameter("use_wtf8");
-		// Url parameter takes precedence.
-		if (wtf8Flag != null && wtf8Flag != "0") {
-			responseEncoding = "wtf8";
-		} else if (responseEncoding == "utf8") {
-			responseEncoding = "auto";
+		if (responseEncoding == "auto") {
+			var wtf8Flag = Util.getParameter("use_wtf8");
+			if (wtf8Flag != null && wtf8Flag != "0") responseEncoding = "wtf8";
 		} else if (this.arrayBufferEncodings.indexOf(responseEncoding) == -1 && this.defaultEncodings.indexOf(responseEncoding) == -1) {
 			responseEncoding = "auto";
 		}
@@ -166,10 +220,7 @@ class HttpCustom extends haxe.Http {
 
 			if (responseEncoding == "wtf8") {
 				try {
-					encodedResponse = this.parseUtf8Real(
-						new Uint8Array(r.response),
-						r.response.byteLength
-					);
+					encodedResponse = decodeWtf8(new Uint8Array(r.response));
 				} catch (e : Dynamic) {
 					encodedResponse = null;
 					Native.println("ERROR: parseUtf8Full reported: " + e);
@@ -199,13 +250,7 @@ class HttpCustom extends haxe.Http {
 			else me.responseData = r.responseText;
 			#end
 
-			me.responseHeaders2 =
-				r
-					.getAllResponseHeaders()
-					.split("\r\n")
-					.map(function(header) {
-						return header.split(":").map(StringTools.ltrim);
-					});
+			me.responseHeaders2 = HttpSupport.parseResponseHeaders(r.getAllResponseHeaders());
 
 			me.onResponse(s, me.responseData, me.responseHeaders2);
 		};
@@ -236,6 +281,7 @@ class HttpCustom extends haxe.Http {
 				uri = null;
 			} else
 				r.open("GET",url,async);
+			if (responseEncoding == "utf8") r.overrideMimeType("text/plain;charset=UTF-8");
 		} catch( e : Dynamic ) {
 			me.trackEnd(true);
 			me.req = null;
@@ -301,79 +347,50 @@ class HttpCustom extends haxe.Http {
 		}
 	}
 
-	private function parseUtf8Real(str : Uint8Array, size : Int) : String {
-		var out = "";
-		var bytes = 0;
-		var decode_error = String.fromCharCode(0xfffd);
-
-		//second/third/fourth bytes should starts with 10xxxxxx
-		var is_sequence_correct = function(i : Int, bytes : Int) : Bool {
-			var is_correct = true;
-			if (size - i >= bytes) {
-				var mask = 0xc0; // xx000000
-				var next_octet_mask = 0x80; // 10xxxxxx
-
-				for (j in 1...bytes) {
-					var c = str[i + j];
-					is_correct = is_correct && ((c&mask) == next_octet_mask);
-				}
-			}
-			else {
-				is_correct = false;
-			}
-
-			return is_correct;
-		};
-
-		var push_sequence = function(mask : Int, c : Int, i : Int, bytes : Int) {
-			if (is_sequence_correct(i, bytes)) {
-				var w = (c & mask);
-
-				//second/third/fourth bytes
-				for (j in 1...bytes) {
-					c = str[i + j];
-					w = ((w << 6)|(c & 0x3f)); // 0x3f = 0011 1111
-				}
-
-				out += String.fromCharCode(w);
-			}
-			else {
-				out += decode_error;
-			}
-
-			return;
-		};
-
+	private static function decodeWtf8(bytes : Uint8Array) : String {
+		var out = new StringBuf();
+		// Batch UTF-16 units to avoid building a chain of single-character strings.
+		// Keep apply's argument count bounded, even for large responses.
+		var units : Array<Int> = [];
 		var i = 0;
-		while (i < size) {
-			var c = str[i];
+		while (i < bytes.length) {
+			if (units.length >= 4096) {
+				out.add(untyped __js__("String.fromCharCode.apply(null, {0})", units));
+				units = [];
+			}
+			var lead = bytes[i++];
+			if (lead < 0x80) {
+				units.push(lead);
+				continue;
+			}
+			if (lead < 0xc2 || lead > 0xf4) {
+				units.push(0xfffd);
+				continue;
+			}
 
-			if (c <= 0x7f) { // 1 byte sequence, 0x7f = 0111 1111
-				out += String.fromCharCode(c);
+			var count = lead < 0xe0 ? 1 : lead < 0xf0 ? 2 : 3;
+			var code = lead & (0x7f >> (count + 1));
+			// Require the shortest encoding and at most U+10FFFF. Unlike UTF-8,
+			// WTF-8 also accepts the three-byte encodings of surrogate code units.
+			var min = lead == 0xe0 ? 0xa0 : lead == 0xf0 ? 0x90 : 0x80;
+			var max = lead == 0xf4 ? 0x8f : 0xbf;
+			while (count > 0 && i < bytes.length && bytes[i] >= min && bytes[i] <= max) {
+				code = (code << 6) | (bytes[i] & 0x3f);
 				i++;
+				count--;
+				min = 0x80;
+				max = 0xbf;
 			}
-			else if (c <= 0xdf) { //2 bytes sequence, 0xdf = 1101 1111
-				bytes = 2;
-				push_sequence(0x1f, c, i, bytes); // 0x1f = 0001 1111
-				i += bytes;
+			if (count != 0) code = 0xfffd;
+			if (code > 0xffff) {
+				code -= 0x10000;
+				units.push(0xd800 | (code >> 10));
+				code = 0xdc00 | (code & 0x3ff);
 			}
-			else if (c <= 0xef) { // 3 bytes sequence, 0xef = 1110 1111
-				bytes = 3;
-				push_sequence(0x0f, c, i, bytes); // 0x0f = 0000 1111
-				i += bytes;
-			}
-			else if (c <= 0xf7) { // 4 bytes sequence, 0xf7 = 1111 0111
-				bytes = 4;
-				push_sequence(0x07, c, i, bytes); // 0x07 = 0000 0111
-				i += bytes;
-			}
-			else { //error, UTF-8 accept only max 4 octets
-				out += decode_error;
-				i++;
-			}
+			units.push(code);
 		}
-
-		return out;
+		out.add(untyped __js__("String.fromCharCode.apply(null, {0})", units));
+		return out.toString();
 	}
 
 	private function respone2bytesString (str : Uint8Array, size : Int) : String {

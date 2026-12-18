@@ -1,0 +1,86 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Flow HTTP response decoding</title>
+<pre id="result">Running…</pre>
+<script src="client.js"></script>
+<script>
+async function run() {
+  // A MIME parameter with a colon also exercises the public header-pair callback.
+  const type = 'text/plain;charset=windows-1252;note="a:b"';
+  async function read(bytes, mode, timeout = 0) {
+    const url = URL.createObjectURL(new Blob([Uint8Array.from(bytes)], {type}));
+    try {
+      return await new Promise((resolve, reject) => httpFixture.readTextFixture(url, mode, timeout, (status, text, header) => {
+        if (status === 200 && header === type) resolve(text);
+        else reject(Error(`Unexpected status or content-type: ${status}, ${header}`));
+      }));
+    } finally { URL.revokeObjectURL(url); }
+  }
+  function equal(actual, expected) {
+    if (actual !== expected) throw Error(`Expected ${JSON.stringify(expected)}, received ${JSON.stringify(actual)}`);
+  }
+  const bytes = new TextEncoder().encode('é😀');
+  equal(await read(bytes, 'auto'), new TextDecoder('windows-1252').decode(bytes));
+  window.urlParameters = '?use_wtf8=1';
+  equal(await read(bytes, 'utf8'), 'é😀');
+  httpFixture.setTextFixtureDefault('utf8');
+  equal(await read(bytes, 'auto'), 'é😀');
+  equal(await read([0xed, 0xa0, 0x80, 0xe2, 0x82, 65, ...bytes], 'wtf8'), '\ud800\ufffdAé😀');
+  equal(await read([0xc3, 0xa9], 'byte', 10), 'Ã©');
+  // Exercise full batches and a supplementary character spanning the output boundary.
+  const prefix = 'a'.repeat(4095);
+  const block = [...new TextEncoder().encode(prefix + '😀'), 0xed, 0xbf, 0xbf, 0xf4, 0x8f, 0xbf, 0xbf];
+  equal(await read([...block, ...block, 0xf0, 0x90, 65], 'wtf8'), (prefix + '😀\udfff\u{10ffff}').repeat(2) + '\ufffdA');
+  equal(await read([0xe0, 0x9f, 0x80, 0xf4, 0x90, 0x80, 0x80, 0xc2], 'wtf8'), '\ufffd'.repeat(8));
+
+  // Observe the label while pending, but send only local Blob requests.
+  const local = URL.createObjectURL(new Blob(['ok'], {type}));
+  const base = document.createElement('base');
+  base.href = 'https://example.test/docs/';
+  document.head.append(base);
+  const XHR = window.XMLHttpRequest;
+  window.__flowPendingRequests = {};
+  window.__flowPendingRequestId = 0;
+  let label;
+  window.XMLHttpRequest = class extends XHR {
+    open(method) {
+      label = window.__flowPendingRequests[window.__flowPendingRequestId].url;
+      super.open(method, local);
+    }
+  };
+  try {
+    for (const [url, expected, newBase] of [
+      ['/catalog/items', '/catalog/items'],
+      ['/catalog/items/2?q=1#top', '/catalog/items/2'],
+      ['/catalog/items.json', '/catalog/items.json'],
+      ['/v1.2/.index/part..2.tar.gz?q=1#top', '/v1.2/.index/part..2.tar.gz'],
+      ['/docs/./page.html', '/docs/page.html'],
+      ['/docs/page.html/..?q=1', '/docs/'],
+      ['/docs/.#top', '/docs/'],
+      ['/docs/%2e%2e/page.html', '/page.html'],
+      ['/a/../b#top?q=1', '/b'],
+      ['/été', '/%C3%A9t%C3%A9'],
+      ['//other.test/items?q=1', '/items'],
+      ['/catalog/items', 'file:', 'file:///docs/'],
+      ['/catalog/items', '/catalog/items', 'http://example.test/'],
+      ['https://example.test/items?q=1#top', '/items'],
+      ['https://example.test/a-b/2#top?q=1', '/a-b/2'],
+      ['https://example.test/a/../b?q=2', '/b'],
+      ['https://example.test/été', '/%C3%A9t%C3%A9'],
+      [local, 'blob:']
+    ]) {
+      if (newBase) base.href = newBase;
+      equal(await new Promise(resolve => httpFixture.readTextFixture(url, 'utf8', 0, (_, text) => resolve(text))), 'ok');
+      equal(label, expected);
+      equal(Object.keys(window.__flowPendingRequests).length, 0);
+    }
+  } finally {
+    base.remove();
+    window.XMLHttpRequest = XHR;
+    delete window.__flowPendingRequests;
+    delete window.__flowPendingRequestId;
+    URL.revokeObjectURL(local);
+  }
+}
+run().then(() => result.textContent = 'PASS', error => result.textContent = 'FAIL: ' + error);
+</script>
