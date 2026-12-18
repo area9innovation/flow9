@@ -97,8 +97,9 @@ class WebClip extends NativeWidgetClip {
 			appendReloadBlock();
 		}
 
-		var loadedWindow : js.html.Window = null;
-		var pendingLoad : Void -> Void = null;
+		// A saved host call can outlive the iframe. Keep the current window and any
+		// pending work together under a weak key so neither pins a detached page.
+		var currentLoad : js.lib.WeakMap<Void -> Void> = null;
 		on("removed", function() {
 			acceptsFrameEvents = false;
 			removeCrossDomainListener();
@@ -106,10 +107,11 @@ class WebClip extends NativeWidgetClip {
 		on("added", function() {
 			acceptsFrameEvents = true;
 			// Reparenting before the next draw can retain the document. A new browsing context gets its own load.
-			if (loadedWindow != null && loadedWindow == iframe.contentWindow) {
-				if (pendingLoad != null) {
-					var resume = pendingLoad;
-					pendingLoad = null;
+			var win = iframe.contentWindow;
+			if (currentLoad != null && currentLoad.has(win)) {
+				var resume = currentLoad.get(win);
+				if (resume != null) {
+					currentLoad.set(win, null);
 					resume();
 				} else if (onCrossDomainMessage != null) Browser.window.addEventListener('message', onCrossDomainMessage);
 			}
@@ -117,9 +119,12 @@ class WebClip extends NativeWidgetClip {
 		iframe.onload = function() {
 			removeCrossDomainListener();
 			onCrossDomainMessage = null;
-			loadedWindow = iframe.contentWindow;
-			pendingLoad = acceptsFrameEvents ? null : iframe.onload;
-			if (pendingLoad != null || loadedWindow == null) return;
+			var load = new js.lib.WeakMap<Void -> Void>();
+			currentLoad = load;
+			var win = iframe.contentWindow;
+			if (win == null) return;
+			load.set(win, acceptsFrameEvents ? null : iframe.onload);
+			if (!acceptsFrameEvents) return;
 			try {
 				var iframeDocument = iframe.contentWindow.document;
 				try {
@@ -187,9 +192,9 @@ class WebClip extends NativeWidgetClip {
 						connectPage(url);
 					} else if (iframe.onload != null) {
 						// Temporary removal inside ondone: resume only the bridge, not the load notification or input setup.
-						pendingLoad = function() {
+						load.set(win, function() {
 							try { connectPage(url); } catch (e : Dynamic) { Errors.report(e); }
-						};
+						});
 					}
 				} catch(e : Dynamic) { Errors.report(e); if (acceptsFrameEvents) ondone(e); }
 			} catch(e : Dynamic) {
