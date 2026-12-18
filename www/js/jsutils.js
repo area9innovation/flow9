@@ -8,6 +8,27 @@ function mergePredefinedParams(result, predefined) {
 }
 
 function getUrlParameter(name, url, fallbackUrl) {
+	return readUrlParameter(name, url, function() { return fallbackUrl; });
+}
+
+// Startup only asks for these ASCII names. Match each letter literally or as
+// its percent escape, so even an earlier encoded spelling wins. Keep the
+// patterns, not the URL, host object, query fields or bundle defaults.
+var startupParameterPatterns = (function() {
+	var patterns = Object.create(null);
+	["name", "slave", "scormAPI", "splashscreen"].forEach(function(name) {
+		var pattern = name.replace(/[a-zA-Z]/g, function(letter) {
+			var hex = letter.charCodeAt(0).toString(16).replace(/[a-f]/g, function(digit) {
+				return "[" + digit + digit.toUpperCase() + "]";
+			});
+			return "(?:" + letter + "|%" + hex + ")";
+		});
+		patterns[name] = new RegExp("(?:^|&)" + pattern + "(?:=([^&]*))?(?=&|$)");
+	});
+	return patterns;
+})();
+
+function readUrlParameter(name, url, getFallback) {
 	function queryOf(source, allowFieldList) {
 		// URL and Location objects expose the unambiguous query even for opaque URLs.
 		if (typeof source.href === "string" && typeof source.search === "string") {
@@ -16,7 +37,9 @@ function getUrlParameter(name, url, fallbackUrl) {
 		if (typeof source === "object" && Object.prototype.toString.call(source) === "[object URLSearchParams]") {
 			return String(source);
 		}
-		var text = String(source).split("#", 1)[0];
+		var text = String(source);
+		var hash = text.indexOf("#");
+		if (hash >= 0) text = text.substring(0, hash);
 		// For a host string, '=' or '&' before
 		// any path/query marker also starts a field list: "ui:theme=dark&name=a?b".
 		// Page and script URL inputs never contribute fields from their paths.
@@ -29,6 +52,7 @@ function getUrlParameter(name, url, fallbackUrl) {
 	}
 
 	function decodeName(key) {
+		if (!/[%+]/.test(key)) return key;
 		try {
 			return decodeURIComponent(key.replace(/\+/g, " "));
 		} catch (e) {
@@ -38,12 +62,17 @@ function getUrlParameter(name, url, fallbackUrl) {
 	}
 
 	// Compare decoded names, but keep the first explicit value raw, even if it is empty.
-	var sources = [url || window.location.href, fallbackUrl];
-	for (var i = 0; i < sources.length; i++) {
-		var source = sources[i];
+	var pattern = typeof name === "string" && startupParameterPatterns[name];
+	for (var i = 0; i < 2; i++) {
+		var source = i === 0 ? url || window.location.href : getFallback();
 		if (!source) continue;
 		var query = queryOf(source, i === 1);
 		if (!query) continue;
+		if (pattern) {
+			var match = pattern.exec(query);
+			if (match) return match[1] || "";
+			continue;
+		}
 		var fields = query.split("&");
 		for (var j = 0; j < fields.length; j++) {
 			var field = fields[j];

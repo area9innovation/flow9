@@ -9,13 +9,14 @@ const startup = ['jsutils.js', 'jscommon.js'].map(file =>
 	fs.readFileSync(path.resolve(__dirname, '../../../www/js', file), 'utf8')
 ).join('\n');
 
-function load(query, hostQuery) {
+function load(query, hostQuery, getHost) {
 	const context = {
 		window: { location: { href: 'https://example.invalid/book.html' + query }, urlParameters: hostQuery },
 		htmlBundle: true,
 		predefinedBundleParams: [['name', 'bundle'], ['splashscreen', 'show'], ['splashscreen', 'none']],
 		UAParser: class { getBrowser() { return {}; } getOS() { return {}; } getDevice() { return {}; } },
 	};
+	if (getHost) Object.defineProperty(context.window, 'urlParameters', {get: getHost});
 	vm.runInNewContext(startup, context);
 	return context;
 }
@@ -27,6 +28,37 @@ test('startup selects the page name, then host name, then bundle default', () =>
 	assert.equal(load('?name=', '?other=1').scriptName, '');
 	assert.equal(load('', '?name=').scriptName, '');
 	assert.equal(load('', '?other=1').scriptName, 'bundle');
+});
+
+test('startup only asks the host for a missing name', () => {
+	let reads = 0;
+	const start = query => load(query, null, () => { reads++; return '?name=embedded'; }).scriptName;
+	assert.equal(start('?name=page'), 'page');
+	assert.equal(start('?na%6de&name=other'), '');
+	assert.equal(start('?name='), '');
+	assert.equal(reads, 0);
+	assert.equal(start('?other=1'), 'embedded');
+	assert.equal(reads, 1);
+});
+
+test('startup keys match exact decoded names and keep the first raw value on live inputs', () => {
+	const app = load('');
+	const host = new URLSearchParams('name=one');
+	for (const key of ['name', 'slave', 'scormAPI', 'splashscreen']) {
+		const encoded = [...key].map(c => '%' + c.charCodeAt(0).toString(16)).join('');
+		app.window.location.href = `?${key}x=wrong&${encoded.toUpperCase()}=a+b%20=c&${key}=last`;
+		assert.equal(app.getUrlParameter(key), 'a+b%20=c');
+		assert.equal(app.getUrlParameter(key, `?${key}%2G=other&${encoded}&${key}=last`), '');
+	}
+	app.window.location.href = '?Name=other#?name=fragment';
+	const read = () => app.getUrlParameter('name', null, host);
+	assert.equal(read(), 'one');
+	host.set('name', 'two');
+	assert.equal(read(), 'two');
+	host.delete('name');
+	assert.equal(read(), 'bundle');
+	app.predefinedBundleParams[0][1] = 'changed';
+	assert.equal(read(), 'changed');
 });
 
 test('bare and empty fields override defaults; bootstrap returns the first raw value', () => {
