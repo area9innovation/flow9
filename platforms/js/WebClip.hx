@@ -98,7 +98,7 @@ class WebClip extends NativeWidgetClip {
 		}
 
 		var loadedWindow : js.html.Window = null;
-		var pendingLoad = false;
+		var pendingLoad : Void -> Void = null;
 		on("removed", function() {
 			acceptsFrameEvents = false;
 			removeCrossDomainListener();
@@ -107,16 +107,19 @@ class WebClip extends NativeWidgetClip {
 			acceptsFrameEvents = true;
 			// Reparenting before the next draw can retain the document. A new browsing context gets its own load.
 			if (loadedWindow != null && loadedWindow == iframe.contentWindow) {
-				if (pendingLoad) iframe.onload();
-				else if (onCrossDomainMessage != null) Browser.window.addEventListener('message', onCrossDomainMessage);
+				if (pendingLoad != null) {
+					var resume = pendingLoad;
+					pendingLoad = null;
+					resume();
+				} else if (onCrossDomainMessage != null) Browser.window.addEventListener('message', onCrossDomainMessage);
 			}
 		});
 		iframe.onload = function() {
 			removeCrossDomainListener();
 			onCrossDomainMessage = null;
 			loadedWindow = iframe.contentWindow;
-			pendingLoad = !acceptsFrameEvents;
-			if (pendingLoad || loadedWindow == null) return;
+			pendingLoad = acceptsFrameEvents ? null : iframe.onload;
+			if (pendingLoad != null || loadedWindow == null) return;
 			try {
 				var iframeDocument = iframe.contentWindow.document;
 				try {
@@ -180,18 +183,13 @@ class WebClip extends NativeWidgetClip {
 					}
 
 					ondone("OK");
-					if (!acceptsFrameEvents) return; // The load callback can close the form.
-
-					if (Platform.isIOS && (url.indexOf("flowjs") >= 0 || url.indexOf("lslti_provider") >= 0)) {
-						iframe.scrolling = "no";
-					}
-					iframe.contentWindow.callflow = iframe.callflow;
-					iframe.contentWindow.is_callflow_defined = true;
-					if (iframe.contentWindow.pushCallflowBuffer) {
-						iframe.contentWindow.pushCallflowBuffer();
-					}
-					if (Platform.isIOS && iframe.contentWindow.setSplashScreen != null) {
-						iframe.scrolling = "no"; // Obviousely it is flow page.
+					if (acceptsFrameEvents) {
+						connectPage(url);
+					} else if (iframe.onload != null) {
+						// Temporary removal inside ondone: resume only the bridge, not the load notification or input setup.
+						pendingLoad = function() {
+							try { connectPage(url); } catch (e : Dynamic) { Errors.report(e); }
+						};
 					}
 				} catch(e : Dynamic) { Errors.report(e); if (acceptsFrameEvents) ondone(e); }
 			} catch(e : Dynamic) {
@@ -229,6 +227,20 @@ class WebClip extends NativeWidgetClip {
 				ondone("OK");
 			}
 		};
+	}
+
+	private function connectPage(url : String) : Void {
+		if (Platform.isIOS && (url.indexOf("flowjs") >= 0 || url.indexOf("lslti_provider") >= 0)) {
+			iframe.scrolling = "no";
+		}
+		iframe.contentWindow.callflow = iframe.callflow;
+		iframe.contentWindow.is_callflow_defined = true;
+		if (iframe.contentWindow.pushCallflowBuffer) {
+			iframe.contentWindow.pushCallflowBuffer();
+		}
+		if (Platform.isIOS && iframe.contentWindow.setSplashScreen != null) {
+			iframe.scrolling = "no";
+		}
 	}
 
 	private function removeCrossDomainListener() : Void {

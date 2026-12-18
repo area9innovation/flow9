@@ -1,0 +1,34 @@
+import rendersupport;
+
+// Run with renderer=html. Reattach after the load callback returns but before
+// the next draw replaces the frame, then call back from the retained page.
+main() {
+	root = mainRenderClip();
+	loads = ref 0;
+	calls = ref 0;
+	onLoad = ref nop;
+	page = "<script>function reportProgress() { return window.callflow(['progress']); }</script>";
+	clip = makeWebClip(page, "", true, false, \args -> {
+		calls := ^calls + 1;
+		args[0]
+	}, \status -> {
+		assert(status == "OK", "Could not load progress page");
+		loads := ^loads + 1;
+		if (^loads == 1) ^onLoad();
+	}, false);
+	onLoad := \ -> {
+		removeChild(root, clip);
+		hostCall("queueMicrotask", [\ -> {
+			addChild(root, clip);
+			result = webClipHostCall(clip, "reportProgress", []);
+			removeChild(root, clip);
+			deleteNative(clip);
+			assert(^loads == 1, "Reattachment repeated the load callback");
+			assert(^calls == 1 && result == "progress", "Missing callback after reattachment");
+			println("Progress reattachment passed");
+		}]) |> ignore;
+	};
+	setClipWidth(clip, 100.0);
+	setClipHeight(clip, 40.0);
+	addChild(root, clip);
+}
