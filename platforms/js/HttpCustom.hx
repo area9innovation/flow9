@@ -3,9 +3,6 @@ import js.html.Uint8Array;
 class HttpCustom extends haxe.Http {
 	#if (js && !nwjs)
 	var method : String;
-	var availableMethods = ['GET', 'POST', 'DELETE', 'PATCH', 'PUT'];
-	var arrayBufferEncodings = ['wtf8', 'byte'];
-	var defaultEncodings = ['auto', 'utf8'];
 	var loadedLength = 0;
 	var trackId : Int = 0;
 
@@ -96,54 +93,44 @@ class HttpCustom extends haxe.Http {
 
 	public override function new( url : String, method : String ) {
 		super(url);
-		if(this.availableMethods.lastIndexOf(method) != -1) {
-			this.method = method;
-		} else {
-			this.method = 'GET';
-		}
+		this.method = switch (method) {
+			case 'POST', 'DELETE', 'PATCH', 'PUT': method;
+			default: 'GET';
+		};
 	}
 
 	public override function request(?post : Bool) {
 		return this.requestExt(post, 'auto');
 	}
 
-	public function requestExt(post : Bool, responseEncoding : String) {
+	public function requestExt(post : Bool, responseEncoding : String, ?fields : Array<Array<String>>) {
 		var me = this;
 		#if (haxe_ver >= "4.0.0")
 			me.responseAsString = null;
 		#else
 			me.responseData = null;
 		#end
-		var r = me.req = js.Browser.createXMLHttpRequest();
-		me.trackStart(url);
+		var r : js.html.XMLHttpRequest = null;
 
 		var wtf8Flag = Util.getParameter("use_wtf8");
 		// Url parameter takes precedence.
 		if (wtf8Flag != null && wtf8Flag != "0") {
 			responseEncoding = "wtf8";
-		} else if (responseEncoding == "utf8") {
-			responseEncoding = "auto";
-		} else if (this.arrayBufferEncodings.indexOf(responseEncoding) == -1 && this.defaultEncodings.indexOf(responseEncoding) == -1) {
+		} else if (responseEncoding != "wtf8" && responseEncoding != "byte") {
 			responseEncoding = "auto";
 		}
-
-		if (!Platform.isIE) {
-			if (this.arrayBufferEncodings.indexOf(responseEncoding) != -1) {
-				r.responseType = ARRAYBUFFER;
-			} else {
-				r.responseType = NONE;
-			}
-		}
+		var binary = responseEncoding == "wtf8" || responseEncoding == "byte";
 
 		var encodedResponse = "";
 
 		var onprogress = function(event) {
+			if (me.req != r) return;
 			me.loadedLength = event.loaded;
 			me.trackProgress();
 		}
 
 		var onreadystatechange = function(v) {
-			if( r.readyState != 4 )
+			if (me.req != r || r.readyState != 4)
 				return;
 			var s = try r.status catch( e : Dynamic ) null;
 			if ( s != null && untyped __js__('"undefined" !== typeof window') ) {
@@ -158,11 +145,9 @@ class HttpCustom extends haxe.Http {
 			}
 			if( s == untyped __js__("undefined") )
 				s = null;
-			if( s != null )
-				me.onStatus(s);
-
 			me.trackEnd(false);
 			me.req = null;
+			if (s != null) me.onStatus(s);
 
 			if (responseEncoding == "wtf8") {
 				try {
@@ -209,14 +194,11 @@ class HttpCustom extends haxe.Http {
 
 			me.onResponse(s, me.responseData, me.responseHeaders2);
 		};
-		if( async ) {
-			r.onreadystatechange = onreadystatechange;
-			r.onprogress = onprogress;
-		}
 		var uri = postData;
 		if( uri != null && method == 'GET' )
 			method = 'POST';
-		else for( p in params ) {
+		if (uri == null && fields != null && fields.length != 0) uri = HttpParameters.encode(fields);
+		if (uri == null) for( p in params ) {
 			if( uri == null )
 				uri = "";
 			else
@@ -228,76 +210,59 @@ class HttpCustom extends haxe.Http {
 			#end
 		}
 		try {
+			r = me.req = js.Browser.createXMLHttpRequest();
+			me.trackStart(url);
+			if (async) {
+				r.onreadystatechange = onreadystatechange;
+				r.onprogress = onprogress;
+			}
+			if (!Platform.isIE) r.responseType = binary ? ARRAYBUFFER : NONE;
 			if( method != 'GET')
 				r.open(method, url, async);
 			else if( uri != null ) {
-				var question = url.split("?").length <= 1;
-				r.open("GET",url+(if( question ) "?" else "&")+uri,async);
+				r.open("GET", HttpSupport.appendQuery(url, uri), async);
 				uri = null;
 			} else
 				r.open("GET",url,async);
-		} catch( e : Dynamic ) {
-			me.trackEnd(true);
-			me.req = null;
-			me.onError(e.toString());
+			if (Platform.isIE) {
+				try {
+					r.responseType = binary ? ARRAYBUFFER : NONE;
+				} catch (e : Dynamic) {
+					untyped console.log(e);
+				}
+			}
+
+			#if (haxe_ver >= "4.0.0")
+			if( method != 'GET' && !Lambda.exists(headers, function(h) return h.name.length == "content-type".length && h.name.toLowerCase() == "content-type"))
+				r.setRequestHeader("Content-Type","application/x-www-form-urlencoded");
+			for (h in headers) r.setRequestHeader(h.name, h.value);
+			#else
+			if( !Lambda.exists(headers, function(h) return h.header.toLowerCase() == "content-type") && method != 'GET')
+				r.setRequestHeader("Content-Type","application/x-www-form-urlencoded");
+			for (h in headers) r.setRequestHeader(h.header, h.value);
+			#end
+			r.send(uri);
+		} catch (e : Dynamic) {
+			// A synchronous completion releases req before calling the consumer.
+			// Never turn an exception from that callback into a second response.
+			if (r != null) {
+				if (me.req != r) throw e;
+				me.trackEnd(true);
+				me.req = null;
+			}
+			me.onResponse(0, Std.string(e), []);
 			return;
 		}
-
-		if (Platform.isIE) {
-			try {
-				if (this.arrayBufferEncodings.indexOf(responseEncoding) != -1) {
-					r.responseType = ARRAYBUFFER;
-				} else {
-					r.responseType = NONE;
-				}
-			} catch (e : Dynamic) {
-				untyped console.log(e);
-			}
-		}
-
-		// r.withCredentials = withCredentials;
-		// Handled by HttpSupport.hx
-
-		#if (haxe_ver >= "4.0.0")
-			if( !Lambda.exists(headers, function(h) return h.name == "Content-Type") && method != 'GET')
-				r.setRequestHeader("Content-Type","application/x-www-form-urlencoded");
-
-			for( h in headers ) {
-				try {
-					r.setRequestHeader(h.name,h.value);
-				} catch (e : Dynamic) {
-					me.trackEnd(true);
-					me.req = null;
-					me.onResponse(0, e.toString(), []);
-					return;
-				}
-			}
-		#else
-			if( !Lambda.exists(headers, function(h) return h.header == "Content-Type") && method != 'GET')
-				r.setRequestHeader("Content-Type","application/x-www-form-urlencoded");
-
-			for( h in headers ) {
-				try {
-					r.setRequestHeader(h.header,h.value);
-				} catch (e : Dynamic) {
-					me.trackEnd(true);
-					me.req = null;
-					me.onResponse(0, e.toString(), []);
-					return;
-				}
-			}
-		#end
-
-		r.send(uri);
 		if( !async )
 			onreadystatechange(null);
 	}
 
 	public override function cancel() {
 		if (this.req != null) {
+			var r = this.req;
 			this.trackEnd(true);
-			this.req.abort();
 			this.req = null;
+			r.abort();
 		}
 	}
 
