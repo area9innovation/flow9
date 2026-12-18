@@ -67,6 +67,72 @@ async function openPage(t) {
   return page;
 }
 
+test('a warm constructor and synchronous initial emission render only the latest formula once', async t => {
+  const page = await openPage(t);
+  await page.goto(origin);
+  await page.addScriptTag({url: origin + '/host-math.js'});
+  await page.evaluate(() => { window.first = makeMath('x'); });
+  await page.waitForFunction(() => first.resizes === 1);
+  await page.evaluate(() => {
+    window.clips = [makeMath('a'), makeMath('a'), makeMath('a')];
+    updateMath(clips[1], 'a');
+    updateMath(clips[2], 'b');
+  });
+  await page.waitForFunction(() => clips.every(c => c.resizes > 0));
+  assert.deepEqual(await page.evaluate(() => clips.map(c => [
+    c.resizes, c.nativeWidget.querySelectorAll('mjx-container').length,
+    c.nativeWidget.querySelectorAll('.mjx-c1D44E').length, c.nativeWidget.querySelectorAll('.mjx-c1D44F').length
+  ])), [[1, 1, 1, 0], [1, 1, 1, 0], [1, 1, 0, 1]]);
+});
+
+for (const wait of ['host script', 'startup promise']) {
+  test(`disposed clips are collectible while waiting for the ${wait}`, async t => {
+    const page = await openPage(t);
+    await page.goto(origin);
+    if (wait === 'host script') {
+      await page.evaluate(() => {
+        const tag = document.createElement('script');
+        tag.id = 'MathJax-script'; document.head.appendChild(tag);
+      });
+    } else {
+      await page.addScriptTag({url: origin + '/host-math.js'});
+      await page.evaluate(async () => {
+        await MathJax.startup.promise;
+        const engine = MathJax;
+        window.MathJax = {startup: {promise: new Promise(resolve => {
+          window.resume = () => { window.MathJax = engine; resolve(); };
+        })}};
+      });
+    }
+    await page.evaluate(() => { window.live = makeMath('a'); window.disposed = []; });
+    const cdp = await page.context().newCDPSession(page);
+    for (let batch = 0; batch < 4; batch++) {
+      await page.evaluate(() => {
+        for (let i = 0; i < 128; i++) {
+          const clip = makeMath('x');
+          disposed.push(new WeakRef(clip));
+          if (i % 2) clip.destroy();
+          else {
+            // A native form can remove its child and unsubscribe without destroying it.
+            clip.nativeWidget.dispatchEvent(new Event('removed'));
+            clip.nativeWidget.remove();
+          }
+        }
+      });
+      await cdp.send('HeapProfiler.collectGarbage');
+      assert.equal(await page.evaluate(() => disposed.filter(ref => ref.deref()).length), 0);
+    }
+    await page.evaluate(() => {
+      live.nativeWidget.dispatchEvent(new Event('removed'));
+      updateMath(live, 'b');
+      live.nativeWidget.dispatchEvent(new Event('added'));
+      if (window.resume) resume(); else document.getElementById('MathJax-script').src = '/host-math.js';
+    });
+    await page.waitForFunction(() => live.resizes === 1 && live.nativeWidget.querySelector('.mjx-c1D44F'));
+    assert.equal(await page.locator('mjx-container').count(), 1);
+  });
+}
+
 test('a host MathJax tag inserted after page load owns the pending clips', async t => {
   const page = await openPage(t);
   await page.goto(origin);

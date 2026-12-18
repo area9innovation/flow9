@@ -1,5 +1,8 @@
 import js.Browser;
 import js.lib.Promise;
+import js.lib.Set;
+import haxe.extern.EitherType;
+import pixi.core.display.DisplayObject.DestroyOptions;
 
 class MathJaxClip extends NativeWidgetClip {
 
@@ -10,6 +13,7 @@ class MathJaxClip extends NativeWidgetClip {
 	private static var hostFailure : {script : js.html.ScriptElement, terminal : Bool};
 	private static var hostScriptAtStartup : js.html.Element;
 	private static inline var hostWaitMs = 30000;
+	private static var pending : Set<MathJaxClip>;
 	private var pendingLaTeX : Null<String>;
 
 	public static function __init__() {
@@ -31,8 +35,52 @@ class MathJaxClip extends NativeWidgetClip {
 			isNativeWidget = true;
 			createNativeWidget();
 		}
-		updateMathJaxClip(this, laTeX);
-	} 
+		// Even when warm, let a synchronous initial subscription supply the latest text.
+		queueRender(laTeX);
+	}
+
+	private function queueRender(laTeX : String) : Void {
+		pendingLaTeX = laTeX;
+		if (pending == null) {
+			// A host load may never settle. Only the shared queue waits on its promise.
+			pending = new Set();
+			loadMathJax().then(flushPending);
+		}
+		pending.add(this);
+		once('removed', suspendRender);
+	}
+
+	private static function flushPending(ready : Bool) : Void {
+		var batch = pending;
+		pending = null;
+		batch.forEach(function(clip, _, _) {
+			clip.off('removed', clip.suspendRender);
+			var latest = clip.pendingLaTeX;
+			clip.pendingLaTeX = null;
+			if (ready && latest != null) {
+				// A synchronous engine error must not strand the rest of the batch.
+				try updateMathJaxClip(clip, latest) catch (error : Dynamic) {
+					trace('MathJax rendering failed: ' + error);
+				}
+			}
+		});
+	}
+
+	// Native forms can detach a clip without destroying it. Keep its text on the
+	// clip alone, so a later reparent can resume without rooting discarded forms.
+	private function suspendRender() : Void {
+		if (pending != null && pending.delete(this)) once('added', resumeRender);
+	}
+
+	private function resumeRender() : Void {
+		if (pendingLaTeX != null) queueRender(pendingLaTeX);
+	}
+
+	public override function destroy(?options : EitherType<Bool, DestroyOptions>) : Void {
+		if (pending != null) pending.delete(this);
+		pendingLaTeX = null;
+		super.destroy(options);
+	}
 
 	private static function waitForHostScript(original : js.html.ScriptElement) : Promise<Dynamic> {
 		return new Promise(function(resolve, reject) {
@@ -153,12 +201,7 @@ class MathJaxClip extends NativeWidgetClip {
 			return;
 		}
 		if (!loaded) {
-			mathClip.pendingLaTeX = latex;
-			loadMathJax().then(function(ready) {
-				var latest = mathClip.pendingLaTeX;
-				mathClip.pendingLaTeX = null;
-				if (ready) updateMathJaxClip(clip, latest);
-			});
+			mathClip.queueRender(latex);
 			return;
 		}
 		if (untyped __js__("typeof window['MathJax'] != 'undefined'") && clip.nativeWidget != null) {
