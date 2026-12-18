@@ -1183,7 +1183,6 @@ class HttpSupport {
 
 		var form_data: Dynamic = untyped __js__ ("new FormData()");
 		
-		var payloadName = "Filedata";
 		for (p in params) {
 			form_data.append(p[0], p[1]);
 		};
@@ -1219,9 +1218,15 @@ class HttpSupport {
 
 	public static function sendHttpRequestWithAttachments(url : String, headers : Array<Array<String>>, params : Array<Array<String>>,
 			attachments : Array<Array<String>>, onDataFn : String -> Void, onErrorFn : String -> Void) : Void {
-		#if js
+		#if (js && !flow_nodejs)
+		#if !nwjs
+		if (attachments.length > 0) {
+			onErrorFn("A browser cannot upload files by local path; use uploadClientFile or uploadClientFiles with selected files");
+			return;
+		}
+		#end
 
-		var xhr: Dynamic = untyped __js__("new XMLHttpRequest()");
+		var xhr = new js.html.XMLHttpRequest();
 
 		xhr.open("POST", url, true);
 
@@ -1237,17 +1242,11 @@ class HttpSupport {
 			onErrorFn("" + xhr.status);
 		};
 
-		var form_data: Dynamic = untyped __js__("new FormData()");
+		var form = new js.html.FormData();
 
 		// Adding parameters to the form_data
 		for (param in params) {
-			form_data.append(param[0], param[1]);
-		}
-
-		// Adding files to the form_data
-		for (attachment in attachments) {
-			var file = untyped __js__("new File([{}], '{}')", attachment[1], attachment[1]);
-			form_data.append(attachment[0], file);
+			form.append(param[0], param[1]);
 		}
 
 		// Set headers
@@ -1255,14 +1254,45 @@ class HttpSupport {
 			xhr.setRequestHeader(header[0], header[1]);
 		}
 
-		xhr.send(form_data);
-
+		#if nwjs
+		if (attachments.length > 0) {
+			appendAttachment(xhr, form, attachments, 0, onErrorFn);
+			return;
+		}
+		#end
+		xhr.send(form);
 		#else
-
-		trace("sendHttpRequestWithAttachments not implemented for JavaScript.");
-
+		onErrorFn("Multipart path uploads are not supported on this target");
 		#end
 	}
+
+	#if (js && nwjs && !flow_nodejs)
+	private static function appendAttachment(xhr : js.html.XMLHttpRequest, form : js.html.FormData,
+			attachments : Array<Array<String>>, index : Int, onErrorFn : String -> Void) : Void {
+		var attachment = attachments[index];
+		var path = attachment[1];
+		try Fs.readFile(path, function(err, bytes) {
+			if (err != null) {
+				onErrorFn("Could not read attachment");
+				return;
+			}
+			// Snapshot directly into the named File that FormData needs.
+			try {
+				form.append(attachment[0], new js.html.File([bytes], js.node.Path.basename(path)));
+			} catch (e : Dynamic) {
+				onErrorFn("Could not read attachment");
+				return;
+			}
+			if (index + 1 == attachments.length) {
+				xhr.send(form);
+			} else {
+				appendAttachment(xhr, form, attachments, index + 1, onErrorFn);
+			}
+		}) catch (e : Dynamic) {
+			onErrorFn("Could not read attachment");
+		}
+	}
+	#end
 
 	public static function setDefaultResponseEncoding (responseEncoding : String) : Void {
 		defaultResponseEncoding = responseEncoding;
@@ -1283,4 +1313,3 @@ class HttpSupport {
 		Native.println("Default response encoding switched to '" + encodingName + "'");
 	}
 }
-
