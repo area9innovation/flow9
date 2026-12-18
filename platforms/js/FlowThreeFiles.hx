@@ -215,19 +215,24 @@ class FlowThreeFiles {
 		}
 		listeners = [listener];
 		if (texture == null) pending.set(key, listeners);
+		var xhr : js.html.XMLHttpRequest = null;
 		function finish(data : Dynamic, error : Dynamic) {
 			if (listeners == null) return;
 			if (texture == null) {
 				if (pending.get(key) != listeners) return;
 				pending.remove(key);
-			} else texture.abort = null;
+			} else {
+				texture.abort = null;
+				// A logged failure event can keep the XHR alive after dispatch.
+				if (error != null && xhr != null) xhr.onload = xhr.onerror = xhr.onabort = xhr.ontimeout = null;
+			}
 			var waiters = listeners;
 			listeners = null;
 			if (error == null) cache.add(key, data);
 			notify(waiters, data, error);
 		}
 		try {
-			var xhr = new js.html.XMLHttpRequest();
+			xhr = new js.html.XMLHttpRequest();
 			xhr.open("GET", resolved, true);
 			FlowXhr.applyCredentials(xhr);
 			xhr.responseType = binary ? ARRAYBUFFER : TEXT;
@@ -340,6 +345,7 @@ class FlowThreeFiles {
 		var binding : TextureBinding = { id: id, texture: texture, loaded: loaded, cancel: null, dispose: null };
 		binding.cancel = function() {
 			if (binding.texture == null) return;
+			binding.texture.pendingSlots = null;
 			detach(binding);
 			if (pending.get(id) != load) return;
 			load.subscribers.remove(binding);
@@ -378,7 +384,12 @@ class FlowThreeFiles {
 				if (target == null) continue;
 				var callback = s.loaded;
 				detach(s);
-				if (value == null) continue;
+				if (value == null) {
+					// The dispatch ended, but the same placeholder can be retried.
+					Object3DHelper.failedMap(target);
+					continue;
+				}
+				target.pendingSlots = null;
 				target.load = null;
 				// As with one shared texture, the first disposal evicts this load.
 				// Other bindings retain their mips, not a claim on a later load.
@@ -406,7 +417,6 @@ class FlowThreeFiles {
 
 	static inline function detach(binding : TextureBinding) {
 		binding.texture.pendingLoad = null;
-		binding.texture.pendingSlots = null;
 		binding.texture.removeEventListener("dispose", binding.dispose);
 		binding.texture = null;
 		binding.loaded = null;

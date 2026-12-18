@@ -539,6 +539,7 @@ class RenderSupport3D {
 
 			var onLoad = function() {
 				if (compressed) {
+					Object3DHelper.retryMap(texture);
 					var request = FlowThreeFiles.textureRequest(loadingCache, entry);
 					var binding : Dynamic = untyped texture.pendingLoad;
 					if (binding != null) {

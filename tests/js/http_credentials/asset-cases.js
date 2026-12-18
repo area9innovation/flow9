@@ -184,6 +184,42 @@ function checkPendingSlots(f) {
         Object3DHelper.disposeMaterial(live);
         if (separate) Object3DHelper.disposeMaterial(out);
       }
+      // A failed dispatch is gone, but its placeholder is still in both slots.
+      for (const action of ['retry','between','dropBoth','noRetry','stop']) {
+        const a = new THREE.MeshStandardMaterial(), b = separate ? new THREE.MeshStandardMaterial() : a;
+        const url = `retry/${separate}-${reverse}-${action}.${kind}`, before = calls.length;
+        let ready = 0;
+        const tex = f.makeTexture(null,url,() => ready++,[]);
+        if (reverse) f.maps.alphaMap(b,tex);
+        f.bindMap(a,tex);
+        if (!reverse) f.maps.alphaMap(b,tex);
+        const fail = () => {
+          const stale = f.loadTexture(tex), xhr = calls.at(-1);
+          xhr.status = 404; deliver(xhr,null); check(ready,0);
+          return stale;
+        };
+        const stale = fail();
+        if (action === 'between' || action === 'noRetry') f.bindMap(a,new THREE.DataTexture());
+        if (action === 'noRetry') {
+          Object3DHelper.disposeMaterial(b); stale();
+          check(tex.pendingSlots,null); check(calls.length,before+1);
+          continue;
+        }
+        const again = action === 'between' ? fail() : noop;
+        const stop = f.loadTexture(tex);
+        stale(); again(); // failed attempts must not stop the current request
+        if (action === 'stop') stop();
+        else if (action !== 'between') f.bindMap(a,new THREE.DataTexture());
+        if (action === 'dropBoth') f.maps.alphaMap(b,new THREE.DataTexture());
+        check(calls.length,before+(action === 'between' ? 3 : 2));
+        deliver(calls.at(-1),compressedBytes(kind,31));
+        const survives = action === 'retry' || action === 'between';
+        if (ready !== +survives) throw Error(`${kind} ${action}: wrong shared retry delivery`);
+        if (survives) { check(b.alphaMap,tex); check(tex.mipmaps[0].data[0],31); }
+        else check(tex.mipmaps?.length ?? 0,0);
+        Object3DHelper.disposeMaterial(a);
+        if (separate) Object3DHelper.disposeMaterial(b);
+      }
     }
     // A different passive placeholder shares the request, not the surviving slots.
     const url = 'slots/passive.' + kind, events = [], before = calls.length;
