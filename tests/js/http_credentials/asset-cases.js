@@ -152,6 +152,48 @@ async function checkFlowAssets(f) {
   } finally { URL.revokeObjectURL(url); }
   await checkParsedModels(f);
   checkTexturePreloads(f);
+  checkMaterialRelease(f);
+}
+
+function checkMaterialRelease(f) {
+  THREE.Cache.enabled = false;
+  for (const kind of ['dds', 'pvr']) {
+    const url = 'release/map.' + kind;
+    let ready = 0;
+    function bind() {
+      const material = new THREE.MeshBasicMaterial();
+      const map = f.makeTexture(null, url, () => ready++, []);
+      f.bindMap(material, map);
+      f.loadTexture(map);
+      return material;
+    }
+    const before = calls.length;
+    // F3DLoadingManager discards the preload handle. The only material is
+    // enabled and joins before completion. Don't touch the cache again yet.
+    f.loadTexture(f.makeTexture(null, url, () => ready++, []));
+    const only = bind();
+    check(calls.length,before+1);
+    deliver(calls.at(-1),compressedBytes(kind,17));
+    check(ready,2); check(only.map.mipmaps[0].data[0],17);
+    Object3DHelper.disposeMaterial(only);
+
+    const first = bind();
+    if (calls.length !== before+2) throw Error(`${kind}: disposed active material left its preload cached`);
+    const second = bind();
+    deliver(calls.at(-1),compressedBytes(kind,31));
+    check(ready,4); check(first.map.mipmaps[0].data[0],31);
+    Object3DHelper.disposeMaterial(first);
+    check(second.map.mipmaps[0].data[0],31);
+    f.makeTexture(null,url,() => ready++,[]);
+    check(ready,5); check(calls.length,before+2);
+    Object3DHelper.disposeMaterial(second);
+    const fresh = bind();
+    check(calls.length,before+3);
+    deliver(calls.at(-1),compressedBytes(kind,42));
+    check(fresh.map.mipmaps[0].data[0],42);
+    Object3DHelper.disposeMaterial(fresh);
+  }
+  THREE.Cache.enabled = true;
 }
 
 function checkTexturePreloads(f) {

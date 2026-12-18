@@ -410,7 +410,7 @@ class RenderSupport3D {
 			var cancelled = false;
 			var loader : Dynamic = js.Syntax.code("new THREE.GLTFLoader({0})", manager);
 			FlowThreeFiles.loadGltf(loader,
-				url,
+				entry,
 				function (gltf : Dynamic) {
 					if (!cancelled) {
 						if (gltf.scene.children != null && gltf.scene.children.length == 1) {
@@ -498,17 +498,8 @@ class RenderSupport3D {
 			return texture;
 		} else {
 			var compressed = entry.token.id != url;
-			var loader : Dynamic =
-				if (StringTools.endsWith(url, ".dds")) {
-					texture = new CompressedTexture();
-					js.Syntax.code("new THREE.DDSLoader({0})", manager);
-				} else if (StringTools.endsWith(url, ".pvr")) {
-					texture = new CompressedTexture();
-					js.Syntax.code("new THREE.PVRLoader({0})", manager);
-				} else {
-					texture = new Texture();
-					new TextureLoader(manager);
-				};
+			texture = compressed ? new CompressedTexture() : new Texture();
+			var loader : Dynamic = compressed ? null : new TextureLoader(manager);
 
 			untyped texture.loaded = false;
 
@@ -548,7 +539,7 @@ class RenderSupport3D {
 
 			var onLoad = function() {
 				if (compressed) {
-					var request = FlowThreeFiles.lookup(loadingCache, url, "texture");
+					var request = FlowThreeFiles.textureRequest(loadingCache, entry);
 					var binding : Dynamic = untyped texture.pendingLoad;
 					if (binding != null) {
 						if (binding.id == request.token.id) {
@@ -559,15 +550,16 @@ class RenderSupport3D {
 					}
 					if (request.value != null) {
 						untyped texture.load = null;
-						untyped texture.cacheId = request.token;
+						if (request.boundMaps == 0) untyped texture.cacheId = request.token;
+						else if (untyped texture.parent != null) FlowThreeFiles.bindMap(request, texture);
 						onLoadFn(request.value);
-					} else FlowThreeFiles.loadCompressed(loader, request, texture, onLoadFn, true);
+					} else FlowThreeFiles.loadCompressed(manager, request, texture, onLoadFn, true);
 				} else loader.load(url, onLoadFn);
 			};
 
 			untyped texture.load = onLoad;
-			if (compressed && LOADING_CACHE_ENABLED) {
-				FlowThreeFiles.loadCompressed(loader, entry, texture, onLoadFn, false);
+			if (compressed && LOADING_CACHE_ENABLED && loadingCache.loadingTextures.get(entry.token.id) != null) {
+				FlowThreeFiles.loadCompressed(manager, entry, texture, onLoadFn, false);
 			}
 
 			return texture;

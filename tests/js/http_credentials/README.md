@@ -12,6 +12,8 @@ The parsed cache test keeps 144 textures live and checks that repeated hits need
 
 The DDS/PVR preload cases bind a passive texture during an existing load and another after completion. They check single delivery without a second download, mode and spelling isolation, cancellation with surviving consumers, disposal and retry after failure.
 
+The material release cases discard the preload handle and dispose the sole active joining material. Reopening must fetch fresh bytes. With two bound materials, disposing the first must leave the second usable until its own disposal.
+
 The picture cases compare Flow-created and page-created Pixi textures in Chrome. They cover credential changes while an image is loading, simultaneous cached textures, views and inline images.
 
 `tests/js/svg_picture.test.js` checks the compiled Flow picture app. Chrome HTML uses the original case-sensitive `.svg` check. Canvas also has Pixi's separate image sizing XHR. A query hint alone does not turn a native image into an XHR.

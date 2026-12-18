@@ -8,6 +8,7 @@ class CredentialExports {
 			RenderSupport3D.load3DObject, RenderSupport3D.make3DTextureLoader, RenderSupport3D.load3DTexture,
 			RenderSupport3D.load3DCubeTexture, function(classic : Bool) { Platform.isMobile = classic; });
 		js.Syntax.code("window.credentialFixture.picture = {0}", RenderSupport.makePicture);
+		js.Syntax.code("window.credentialFixture.bindMap = {0}", RenderSupport3D.set3DMaterialMap);
 		js.Syntax.code("window.credentialFixture.pictureRenderer = {0}", function(name : String) { RenderSupport.RendererType = name; });
 		if (RenderSupport.PixiStage == null) RenderSupport.PixiStage = cast new pixi.core.display.Container();
 	}
