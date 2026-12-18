@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Flow browser stream cancellation</title>
+<pre id="result">Running…</pre>
+<script src="requests.js"></script>
+<script>
+async function run() {
+  const url = URL.createObjectURL(new Blob(['hello'], {type: 'text/plain'}));
+  const events = [];
+  function equal(actual, expected) {
+    if (JSON.stringify(actual) !== JSON.stringify(expected)) throw Error(`Expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+  }
+  const complete = (status, text) => events.push([status, text, streamFixture.pendingCount()]);
+  const error = message => events.push(['error', message]);
+  try {
+    equal(streamFixture.pendingCount(), 0);
+    const cancel = streamFixture.startStream(url, false, complete, error);
+    equal(streamFixture.pendingCount(), 1);
+    cancel(); cancel();
+    equal(streamFixture.pendingCount(), 0);
+    equal(events, [[0, '', 0]]);
+
+    let cancelControl;
+    await new Promise((resolve, reject) => {
+      cancelControl = streamFixture.startStream(url, false, (status, text) => {
+        complete(status, text); resolve();
+      }, reject);
+      equal(streamFixture.pendingCount(), 1);
+    });
+    cancelControl();
+    equal(streamFixture.pendingCount(), 0);
+    equal(events, [[0, '', 0], [200, 'hello', 0]]);
+  } finally { URL.revokeObjectURL(url); }
+}
+run().then(() => result.textContent = 'PASS', e => result.textContent = 'FAIL: '+e);
+</script>
