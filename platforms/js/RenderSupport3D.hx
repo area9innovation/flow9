@@ -643,12 +643,18 @@ class RenderSupport3D {
 	}
 
 
+	// Install the replacement first. A dispose listener may itself update the
+	// material, and a placeholder still in another slot is still attached.
+	static function detachMap(material : Dynamic, old : Dynamic, dispose : Bool) {
+		if (old == null || old == material.map || old == material.alphaMap ||
+			old == material.bumpMap || old == material.displacementMap) return;
+		Object3DHelper.releaseMap(material, old, false);
+		if (dispose) old.dispose();
+	}
+
 	public static function set3DMaterialMap(material : Material, map : Texture) : Void {
 		if (untyped material.map != map) {
-			if (untyped material.map != null) {
-				untyped material.map.dispose();
-			}
-
+			var old = untyped material.map;
 			untyped map.parent = material;
 			untyped material.map = map;
 			untyped material.transparent = true;
@@ -669,16 +675,14 @@ class RenderSupport3D {
 				}
 			}
 
+			detachMap(material, old, true);
 			material.invalidateMaterialStage();
 		}
 	}
 
 	public static function set3DMaterialAlphaMap(material : Material, alphaMap : Texture) : Void {
 		if (untyped material.alphaMap != alphaMap) {
-			if (untyped material.alphaMap != null) {
-				untyped material.alphaMap.dispose();
-			}
-
+			var old = untyped material.alphaMap;
 			untyped alphaMap.parent = material;
 			untyped material.alphaMap = alphaMap;
 			untyped material.transparent = true;
@@ -699,35 +703,32 @@ class RenderSupport3D {
 				}
 			}
 
+			detachMap(material, old, true);
 			material.invalidateMaterialStage();
 		}
 	}
 
 	public static function set3DMaterialDisplacementMap(material : Material, displacementMap : Texture, displacementScale : Float, displacementBias : Float) : Void {
 		if (untyped material.displacementMap != displacementMap) {
-			if (untyped material.displacementMap != null) {
-				untyped material.displacementMap.dispose();
-			}
-
+			var old = untyped material.displacementMap;
 			untyped displacementMap.parent = material;
 			untyped material.displacementMap = displacementMap;
 			untyped material.displacementScale = displacementScale;
 			untyped material.displacementBias = displacementBias;
 
+			detachMap(material, old, true);
 			material.invalidateMaterialStage();
 		}
 	}
 
 	public static function set3DMaterialBumpMap(material : Material, bumpMap : Texture, bumpScale : Float) : Void {
 		if (untyped material.bumpMap != bumpMap) {
-			if (untyped material.bumpMap != null) {
-				untyped material.bumpMap.dispose();
-			}
-
+			var old = untyped material.bumpMap;
 			untyped bumpMap.parent = material;
 			untyped material.bumpMap = bumpMap;
 			untyped material.bumpScale = bumpScale;
 
+			detachMap(material, old, true);
 			material.invalidateMaterialStage();
 		}
 	}
@@ -2196,6 +2197,7 @@ class RenderSupport3D {
 
 		for (par in parameters) {
 			untyped mesh[par[0]] = untyped __js__("eval(par[1])");
+			if (par[0] == "material") detachMaterials(mesh, materials);
 		}
 
 		return mesh;
@@ -2233,6 +2235,7 @@ class RenderSupport3D {
 
 		for (par in parameters) {
 			untyped mesh[par[0]] = untyped __js__("eval(par[1])");
+			if (par[0] == "material") detachMaterials(mesh, materials);
 		}
 
 		return mesh;
@@ -2256,6 +2259,7 @@ class RenderSupport3D {
 
 		for (par in parameters) {
 			untyped mesh[par[0]] = untyped __js__("eval(par[1])");
+			if (par[0] == "material") detachMaterials(mesh, materials);
 		}
 
 		return mesh;
@@ -2279,6 +2283,7 @@ class RenderSupport3D {
 
 		for (par in parameters) {
 			untyped mesh[par[0]] = untyped __js__("eval(par[1])");
+			if (par[0] == "material") detachMaterials(mesh, materials);
 		}
 
 		return mesh;
@@ -2302,6 +2307,7 @@ class RenderSupport3D {
 
 		for (par in parameters) {
 			untyped mesh[par[0]] = untyped __js__("eval(par[1])");
+			if (par[0] == "material") detachMaterials(mesh, materials);
 		}
 
 		return mesh;
@@ -2400,7 +2406,9 @@ class RenderSupport3D {
 
 	public static function set3DObjectParameters(object : Object3D, parameters : Array<Array<String>>) : Object3D {
 		for (par in parameters) {
+			var previous = par[0] == "material" ? object.getMaterials() : null;
 			untyped object[par[0]] = untyped __js__("eval(par[1])");
+			if (previous != null) detachMaterials(object, previous);
 		}
 
 		if (object.children != null && object.children.length > 0) {
@@ -2418,7 +2426,12 @@ class RenderSupport3D {
 		if (untyped object.material != null) {
 			for (material in object.getMaterials()) {
 				for (par in parameters) {
+					var old = switch (par[0]) {
+						case "map", "alphaMap", "bumpMap", "displacementMap": untyped material[par[0]];
+						default: null;
+					};
 					untyped material[par[0]] = untyped __js__("eval(par[1])");
+					if (old != null) detachMap(material, old, false);
 				}
 			}
 
@@ -2458,7 +2471,19 @@ class RenderSupport3D {
 		return untyped object.geometry != null ? [object.geometry] : [];
 	}
 
+	// An object can also lose a whole material, including through a parameter
+	// override. Drop only its Flow bindings, not the material or GPU resources.
+	static function detachMaterials(object : Object3D, previous : Array<Material>) {
+		var current = object.getMaterials();
+		for (material in previous) {
+			if (untyped material != null && material.parent == object && current.indexOf(material) < 0) {
+				Object3DHelper.releaseMaterialMaps(material, false);
+			}
+		}
+	}
+
 	public static function set3DObjectMaterials(object : Object3D, materials : Array<Material>) : Void {
+		var previous = object.getMaterials();
 		for (material in materials) {
 			untyped material.parent = object;
 		}
@@ -2469,6 +2494,7 @@ class RenderSupport3D {
 			untyped object.material = materials;
 		}
 
+		detachMaterials(object, previous);
 		object.invalidateStage();
 	}
 }

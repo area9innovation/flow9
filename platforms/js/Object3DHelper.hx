@@ -159,28 +159,28 @@ class Object3DHelper {
 		onMaterial(parent, event, disp);
 	}
 
+	// Release the captured map before dispose listeners can reenter a setter.
+	// A texture's own dispose event also fires on successful upload, so it
+	// isn't a signal that a material has stopped using the texture.
+	public static function releaseMap(material : Material, map : Dynamic, disposing : Bool) : Void {
+		if (map == null) return;
+		if (!disposing && (!map.isCompressedTexture || map.parent != material)) return;
+		if (map.isCompressedTexture && map.parent == material) map.parent = null;
+		FlowThreeFiles.evict(map, !disposing);
+		if (map.isCompressedTexture && map.pendingLoad != null) map.pendingLoad.cancel();
+		if (disposing) map.dispose();
+	}
+
+	public static function releaseMaterialMaps(material : Dynamic, disposing : Bool) : Void {
+		releaseMap(material, material.map, disposing);
+		releaseMap(material, material.alphaMap, disposing);
+		releaseMap(material, material.bumpMap, disposing);
+		releaseMap(material, material.displacementMap, disposing);
+	}
+
 	public static function disposeMaterial(material : Material) : Void {
 		emitMaterial(material, "removed");
-
-		if (untyped material.map != null) {
-			untyped material.map.dispose();
-			FlowThreeFiles.evict(untyped material.map);
-		}
-
-		if (untyped material.alphaMap != null) {
-			untyped material.alphaMap.dispose();
-			FlowThreeFiles.evict(untyped material.alphaMap);
-		}
-
-		if (untyped material.bumpMap != null) {
-			untyped material.bumpMap.dispose();
-			FlowThreeFiles.evict(untyped material.bumpMap);
-		}
-
-		if (untyped material.displacementMap != null) {
-			untyped material.displacementMap.dispose();
-			FlowThreeFiles.evict(untyped material.displacementMap);
-		}
+		releaseMaterialMaps(material, true);
 
 		material.dispose();
 		FlowThreeFiles.evict(material);

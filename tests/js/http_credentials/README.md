@@ -14,6 +14,8 @@ The DDS/PVR preload cases bind a passive texture during an existing load and ano
 
 The material release cases discard the preload handle and dispose the sole active joining material. Reopening must fetch fresh bytes. With two bound materials, disposing the first must leave the second usable until its own disposal.
 
+The replacement cases switch one of two bindings before, during or after delivery for the color, alpha, displacement and bump maps. The remaining binding must still hit, and reopening after its disposal must fetch fresh bytes. Parameter overrides and material list changes are covered as well.
+
 The picture cases compare Flow-created and page-created Pixi textures in Chrome. They cover credential changes while an image is loading, simultaneous cached textures, views and inline images.
 
 `tests/js/svg_picture.test.js` checks the compiled Flow picture app. Chrome HTML uses the original case-sensitive `.svg` check. Canvas also has Pixi's separate image sizing XHR. A query hint alone does not turn a native image into an XHR.

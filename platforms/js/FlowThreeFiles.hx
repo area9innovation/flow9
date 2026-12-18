@@ -155,13 +155,16 @@ class FlowThreeFiles {
 		entry.boundMaps++;
 	}
 
-	public static function evict(object : Dynamic) {
+	public static function evict(object : Dynamic, boundOnly : Bool = false) {
 		var token : { id : String } = object.cacheId;
 		if (token == null) return;
 		var manager = ThreeJSStage.loadingManager;
 		var cache : ParsedCache = untyped manager == null ? null : manager.cache;
 		// A replaced manager or a later load can own the same resolved URL.
 		var current = cache == null ? null : cache.get(token.id);
+		// Replacing a map only relinquishes a counted binding. Keep the
+		// existing cache lifetime for uncounted hits and ordinary images.
+		if (boundOnly && (current == null || current.boundMaps == 0)) return;
 		// A later hit on the cached texture isn't one of the distinct maps
 		// counted at delivery, so it cannot release a sibling's claim.
 		if (current != null && current.value == object && current.boundMaps > 0) return;

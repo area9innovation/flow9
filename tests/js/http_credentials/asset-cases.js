@@ -153,6 +153,61 @@ async function checkFlowAssets(f) {
   await checkParsedModels(f);
   checkTexturePreloads(f);
   checkMaterialRelease(f);
+  checkMapReplacement(f);
+}
+
+function checkMapReplacement(f) {
+  THREE.Cache.enabled = false;
+  const dispose = Object3DHelper.disposeMaterial;
+  for (const kind of ['dds','pvr']) for (const [slot,set] of Object.entries(f.maps)) {
+    for (const when of ['loaded','last','pending','callback','parameter','materials','object']) {
+      const url = `switch/${slot}-${when}.${kind}`, events = [], before = calls.length;
+      const one = new THREE.MeshStandardMaterial(), two = new THREE.MeshStandardMaterial();
+      const mesh = new THREE.Mesh();
+      f.materials(mesh,[one,two]);
+      const make = id => f.makeTexture(null,url,() => {
+        events.push(id);
+        if (id === 2 && when === 'callback') set(one,new THREE.Texture(),1,0);
+      },[]);
+      const active = make(1);
+      set(one,active,1,0); f.loadTexture(active);
+      const passive = make(2);
+      set(two,passive,1,0); set(two,passive,1,0); // same slot, still subscribed
+      if (when === 'pending') set(two,new THREE.Texture(),1,0);
+      check(calls.length,before+1);
+      deliver(calls.at(-1),compressedBytes(kind,17));
+      check(events.join(','),when === 'pending' ? '1' : when === 'callback' ? '2' : '2,1');
+      if (when === 'loaded') {
+        set(two,passive,1,0);
+        set(two,new THREE.DataTexture(new Uint8Array(3),1,1),1,0);
+      } else if (when === 'last') {
+        set(two,passive,1,0);
+        dispose(one);
+      } else if (when === 'parameter') f.materialParams({material:two},[[slot,'null']]);
+      else if (when === 'materials') f.materials(mesh,[one]);
+      else if (when === 'object') f.objectParams(mesh,[['material','object.material[0]']]);
+      const survivor = when === 'callback' || when === 'last' ? two : one;
+      check(survivor[slot].mipmaps[0].data[0],17);
+      if (when === 'loaded') dispose(two);
+      let hit = 0;
+      f.makeTexture(null,url,() => hit++,[]); check(hit,1);
+      if (when === 'last') {
+        // The old map's dispose listener may immediately install another map.
+        const final = new THREE.Texture();
+        passive.addEventListener('dispose',() => set(two,final,1,0));
+        set(two,new THREE.Texture(),1,0);
+        check(two[slot],final);
+      } else dispose(survivor);
+      if (when === 'pending') dispose(two);
+      const next = make(3); f.loadTexture(next);
+      if (calls.length !== before+2) throw Error(`${kind} ${slot} ${when}: replacement left a stale claim`);
+      deliver(calls.at(-1),compressedBytes(kind,31));
+      dispose(two); dispose(one); // stale releases cannot evict the replacement
+      check(f.makeTexture(null,url,noop,[]).mipmaps[0].data[0],31);
+      Object3DHelper.dispose(next);
+    }
+  }
+  THREE.Cache.enabled = true;
 }
 
 function checkMaterialRelease(f) {
