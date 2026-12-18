@@ -5,6 +5,7 @@ import js.html.Uint8Array;
 import js.html.ArrayBuffer;
 import haxe.io.Bytes;
 import haxe.crypto.Base64;
+import haxe.crypto.BaseCode;
 import haxe.Json;
 import PublicKeyCredentialOptions;
 
@@ -233,8 +234,11 @@ class CredentialManagement {
         return Base64.urlEncode(bytes);
     }
 
+    // Reuse BaseCode's alphabet lookup table across challenges and descriptors.
+    private static final urlDecoder = new BaseCode(Base64.URL_BYTES);
+
     private static function base64UrlDecode(s : String) : Bytes {
-        var bytes = Base64.urlDecode(s);
+        var bytes = urlDecoder.decodeBytes(Bytes.ofString(s));
         if (Base64.urlEncode(bytes) != s) throw "Invalid unpadded base64url";
         return bytes;
     }
