@@ -28,26 +28,41 @@ test('Node validates the limit before dispatch and reports body failures once', 
 	});
 	const url = 'http://example.test/form';
 	const noop = () => {};
+	function reply(statusCode, headers) {
+		const response = Object.assign(new EventEmitter(), { statusCode, headers, destroy() { this.destroyed = true; } });
+		requests.at(-1)(response);
+		return response;
+	}
 	const clients = [
 		(done, error) => runtime.plain(url, true, [], [['a', 'b']], done, error, noop),
 		(done, error) => runtime.custom(url, 'POST', [], [], 'a=b', 'auto', (s, b) => s ? done(b) : error(b), true),
-		(done, error) => runtime.stream(url, 'POST', [], [], 'a=b', 'auto', noop, (s, b) => done(b), error, true, 0),
+		(done, error, chunk) => runtime.stream(url, 'POST', [], [], 'a=b', 'auto', chunk, (s, b) => done(b), error, true, 0),
 	];
 	for (const start of clients) {
-		function request(limit) {
+		function request(limit, chunk = noop) {
 			const result = { done: [], errors: [] };
 			process.env[setting] = limit;
-			start(text => result.done.push(text), message => result.errors.push(message));
+			start(text => result.done.push(text), message => result.errors.push(message), chunk);
 			return result;
 		}
 		const before = requests.length;
 		assert.deepEqual(request('invalid'), { done: [], errors: ['Invalid ' + setting] });
 		assert.equal(requests.length, before);
+
+		const oversized = request('2', () => assert.fail('unexpected partial chunk'));
+		const rejected = reply(200, { 'content-length': '3' });
+		assert.equal(rejected.destroyed, true);
+		assert.deepEqual(oversized.errors, ['HTTP response exceeds the configured byte limit']);
+		rejected.emit('data', Buffer.from('a'));
+		rejected.emit('end');
+		rejected.emit('error', Error('closed'));
+		assert.equal(oversized.errors.length, 1);
+		assert.deepEqual(oversized.done, []);
+
 		for (const scenario of ['exact', 'over', 'write', 'end']) {
 			const result = request(scenario === 'over' ? '2' : '3');
 			process.env[setting] = '0'; // A later change does not affect this request.
-			const response = Object.assign(new EventEmitter(), { statusCode: 200, headers: {}, destroy() {} });
-			requests.at(-1)(response);
+			const response = reply(200, scenario === 'exact' ? { 'content-length': '3' } : {});
 			const decoderMock = ['write', 'end'].includes(scenario)
 				? t.mock.method(StringDecoder.prototype, scenario, () => { throw Error('conversion failed'); }) : null;
 			try {
@@ -59,5 +74,14 @@ test('Node validates the limit before dispatch and reports body failures once', 
 			if (scenario === 'exact') assert.deepEqual(result, { done: ['€'], errors: [] });
 			else { assert.equal(result.errors.length, 1); assert.deepEqual(result.done, []); }
 		}
+	}
+
+	process.env[setting] = '2';
+	for (const [method, status] of [['HEAD', 200], ['GET', 204], ['GET', 205], ['GET', 304]]) {
+		const events = [];
+		runtime.stream(url, method, [], [], '', 'auto', chunk => events.push(chunk),
+			(s, text) => events.push([s, text]), error => events.push(error), true, 0);
+		reply(status, { 'content-length': '3' }).emit('end');
+		assert.deepEqual(events, [[status, '']]);
 	}
 });

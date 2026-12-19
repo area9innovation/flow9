@@ -246,7 +246,7 @@ class HttpSupport {
 		var responseHandler = function(response : IncomingMessage, limit : Float) {
 			onStatusFn(response.statusCode);
 
-			readNodeText(response, limit, null, function(rawData) {
+			readNodeText(response, options.method, limit, null, function(rawData) {
 				if (response.statusCode >= 200 && response.statusCode < 400)
 					onDataFn(rawData);
 				else
@@ -423,7 +423,7 @@ class HttpSupport {
 				responseHeaders.push([key, response.headers[key]]);
 			}
 
-			readNodeText(response, limit, null,
+			readNodeText(response, method, limit, null,
 				function(text) onResponseFn(response.statusCode, text, responseHeaders),
 				function(error) onResponseFn(0, error, responseHeaders));
 		};
@@ -864,7 +864,7 @@ class HttpSupport {
 			}
 
 			// Process data chunks as they arrive
-			readNodeText(response, limit, function(chunk, loaded) {
+			readNodeText(response, method, limit, function(chunk, loaded) {
 				if (!isCompleted) {
 					// Reset the timeout timer since we received data
 					resetTimeout();
@@ -935,12 +935,12 @@ class HttpSupport {
 	}
 
 	#if (js && (flow_nodejs || nwjs))
-	private static function readNodeText(response : IncomingMessage, limit : Float, onChunk : String -> Int -> Void,
-		onComplete : String -> Void, onError : String -> Void) : Void {
+	private static function readNodeText(response : IncomingMessage, method : String, limit : Float,
+		onChunk : String -> Int -> Void, onComplete : String -> Void, onError : String -> Void) : Void {
+		final tooLarge = "HTTP response exceeds the configured byte limit";
 		var finished = false;
 		var text = "";
 		var received = 0.0;
-		var decoder = new StringDecoder("utf8");
 		function fail(message : String) {
 			if (finished) return;
 			finished = true;
@@ -950,6 +950,21 @@ class HttpSupport {
 		}
 		response.on('error', function(error) fail(Std.string(error)));
 
+		// On HEAD and 304, Content-Length can describe a representation we won't receive.
+		if (limit > 0) {
+			var length : String = response.headers["content-length"];
+			var status = response.statusCode;
+			var verb = method.toUpperCase();
+			var allowsBody = verb != "HEAD" && status >= 200 && status != 204 && status != 205 &&
+				status != 304 && !(verb == "CONNECT" && status < 300);
+			if (allowsBody && length != null && response.headers["transfer-encoding"] == null &&
+				~/^[0-9]+$/.match(length) && Std.parseFloat(length) > limit) {
+				fail(tooLarge);
+				return;
+			}
+		}
+
+		var decoder = new StringDecoder("utf8");
 		function decode(bytes : Null<Buffer>) {
 			var chunk : String;
 			try {
@@ -965,7 +980,7 @@ class HttpSupport {
 		response.on('data', function(bytes : Buffer) {
 			if (finished) return;
 			received += bytes.length;
-			if (limit > 0 && received > limit) fail("HTTP response exceeds the configured byte limit");
+			if (limit > 0 && received > limit) fail(tooLarge);
 			else decode(bytes);
 		}).on('end', function(_) {
 			if (finished) return;
