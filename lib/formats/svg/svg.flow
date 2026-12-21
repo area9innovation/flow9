@@ -136,22 +136,33 @@ svgNode2Form(node : XmlNode, style : [SvgStyle]) -> Form {
 	doSvgNode2Form(node, style, ss);
 }
 
-svgGlobalCache : ref Tree<Pair<string, [SvgStyle]>, Form> = ref makeTree();
+// Keep the last 128 distinct insertions. Hits leave the FIFO order unchanged.
+svgCacheCapacity = 128;
+SvgCache(
+	forms : Tree<Pair<string, [SvgStyle]>, Form>,
+	keys : [Pair<string, [SvgStyle]>],
+	nextSlot : int
+);
+svgGlobalCache : ref SvgCache = ref SvgCache(makeTree(), [], 0);
 
 svgString2Form(s : string, style : [SvgStyle]) -> Form {
-	//t0 = timestamp();
-
-	key = Pair(s, style);
-	cached = lookupTree(^svgGlobalCache, key);
-	switch (cached) {
-		None(): {
-			r = svgNode2Form(parseXml2(s), style);
-			svgGlobalCache := setTree(^svgGlobalCache, key, r);
-			//println( toString(timestamp() - t0) +  " ms" );
-
-			r
+	// Cache icon-sized inputs only. Bound both parts of the key.
+	if (strlen(s) > 8192 || length(style) > 8) {
+		svgNode2Form(parseXml2(s), style)
+	} else {
+		key = Pair(s, style);
+		cache = ^svgGlobalCache;
+		switch (lookupTree(cache.forms, key)) {
+			Some(f): f;
+			None(): {
+				form = svgNode2Form(parseXml2(s), style);
+				slot = cache.nextSlot;
+				forms = if (length(cache.keys) == svgCacheCapacity) removeFromTree(cache.forms, cache.keys[slot]) else cache.forms;
+				// replace appends until the slot wraps around to the oldest key.
+				svgGlobalCache := SvgCache(setTree(forms, key, form), replace(cache.keys, slot, key), (slot + 1) % svgCacheCapacity);
+				form
+			}
 		}
-		Some(f): f;
 	}
 }
 

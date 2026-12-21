@@ -1,0 +1,45 @@
+import formats/svg/svg;
+
+main() {
+	failures = ref 0;
+	check = \label, ok -> {
+		if (!ok) {
+			println("FAIL: " + label);
+			failures := ^failures + 1;
+		}
+	};
+
+	icon = "<svg><circle cx=\"8\" cy=\"8\" r=\"6\"/></svg>";
+	tinted = \color -> svgString2Form(icon, [SvgTint(color)]);
+	// Object identity distinguishes a hit from rebuilding an equivalent form.
+	palette = generate(0, 128, tinted);
+	check("different tints", palette[0] != palette[1]);
+	check("oldest still cached at capacity", isSameObj(palette[0], tinted(0)));
+	check("newest cached", isSameObj(palette[127], tinted(127)));
+
+	withBackground = svgString2Form(icon, [SvgTint(0), SvgBgColor(0xffffff)]);
+	check("background belongs to the key", !isSameObj(palette[0], withBackground));
+	check("next entry survives eviction", isSameObj(palette[1], tinted(1)));
+	iteri(palette, \i, original -> {
+		// Reinserting each evicted tint displaces the next one in turn.
+		rebuilt = tinted(i);
+		check("FIFO eviction " + i2s(i), !isSameObj(original, rebuilt) && original == rebuilt);
+		check("reuse after eviction " + i2s(i), isSameObj(rebuilt, tinted(i)));
+	});
+
+	checkAdmission = \label, source, style, cacheable -> {
+		first = svgString2Form(source, style);
+		second = svgString2Form(source, style);
+		check(label + " rendering", first == svgNode2Form(parseXml2(source), style) && first == second);
+		check(label + " caching", isSameObj(first, second) == cacheable);
+	};
+	padded = icon + strRepeat(" ", 8192 - strlen(icon));
+	checkAdmission("source at limit", padded, [SvgTint(1)], true);
+	checkAdmission("source over limit", padded + " ", [SvgTint(1)], false);
+	styles = generate(0, 8, \i -> SvgTint(i));
+	checkAdmission("styles at limit", icon, styles, true);
+	checkAdmission("styles over limit", icon, arrayPush(styles, SvgTint(8)), false);
+
+	if (^failures == 0) println("SVG cache: all checks passed");
+	quit(if (^failures == 0) 0 else 1);
+}
