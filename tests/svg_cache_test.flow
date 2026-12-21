@@ -10,6 +10,31 @@ main() {
 	};
 
 	icon = "<svg><circle cx=\"8\" cy=\"8\" r=\"6\"/></svg>";
+	padded = \units -> icon + strRepeat(" ", units - strlen(icon));
+	// Fill the source budget exactly, including the oldest, small icon.
+	// Each style variant of the same document takes a share of the budget.
+	small = svgString2Form(icon, []);
+	medium = padded(32768);
+	variant = \i -> svgString2Form(medium, [SvgTint(i)]);
+	variants = generate(0, 31, variant);
+	remainder = padded(32768 - strlen(icon));
+	last = svgString2Form(remainder, []);
+	check("exact budget", isSameObj(variants[0], variant(0)) && isSameObj(small, svgString2Form(icon, [])));
+
+	// Removing one variant would leave the cache one unit over budget.
+	// The two oldest equal-sized variants must make room for the larger document.
+	large = padded(32769);
+	largest = svgString2Form(large, []);
+	check("keep small icon", isSameObj(small, svgString2Form(icon, [])));
+	check("keep remaining variants", isSameObj(variants[2], variant(2)) && isSameObj(last, svgString2Form(remainder, [])));
+	// Restoring both variants should evict just the large document and fill the budget again.
+	firstBack = variant(0);
+	secondBack = variant(1);
+	check("evict two variants", !isSameObj(variants[0], firstBack) && !isSameObj(variants[1], secondBack));
+	check("rebuild equivalent forms", variants[0] == firstBack && variants[1] == secondBack);
+	check("reuse released space", isSameObj(variants[2], variant(2)) && isSameObj(firstBack, variant(0)));
+	check("evict largest first", !isSameObj(largest, svgString2Form(large, [])));
+
 	tinted = \color -> svgString2Form(icon, [SvgTint(color)]);
 	// Object identity distinguishes a hit from rebuilding an equivalent form.
 	palette = generate(0, 128, tinted);
@@ -33,9 +58,12 @@ main() {
 		check(label + " rendering", first == svgNode2Form(parseXml2(source), style) && first == second);
 		check(label + " caching", isSameObj(first, second) == cacheable);
 	};
-	padded = icon + strRepeat(" ", 8192 - strlen(icon));
-	checkAdmission("source at limit", padded, [SvgTint(1)], true);
-	checkAdmission("source over limit", padded + " ", [SvgTint(1)], false);
+	chart = "<svg><style>.point{fill:#00aabb}</style>" + concatStrings(generate(0, 200, \i ->
+		"<circle cx=\"" + i2s(i) + "\" cy=\"" + i2s(i % 100) + "\" r=\"2\" class=\"point\"/>")) + "</svg>";
+	check("chart exceeds old cutoff", strlen(chart) > 8192);
+	checkAdmission("200-point chart", chart, [], true);
+	checkAdmission("source at limit", padded(65536), [SvgTint(1)], true);
+	checkAdmission("source over limit", padded(65537), [SvgTint(1)], false);
 	styles = generate(0, 8, \i -> SvgTint(i));
 	checkAdmission("styles at limit", icon, styles, true);
 	checkAdmission("styles over limit", icon, arrayPush(styles, SvgTint(8)), false);
