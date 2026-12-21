@@ -14,7 +14,9 @@ import "flow_lib/httpServer_type"
 
 # Runtime for NIM backend
 
-#[ Flow string: either a UTF-16 string of UTF-8 ]#
+# strlen, character access, slicing and nonempty search use storage offsets:
+# UTF-16 code units by default, bytes with nim-utf8=1. Empty range searches
+# check UTF-16 positions in either mode via rt_has_utf16_units.
 
 const use16BitString* = when defined UTF8: false else: true
 
@@ -68,10 +70,13 @@ template rt_concat_strings*(s1: RtString, s2: RtString): RtString =
   else:
     s1 & s2
 
-template rt_string_len*(s: RtString): int32 =
-  when use16BitString: int32(s.len) else: int32(s.len)
+template rt_string_len*(s: RtString): int32 = int32(s.len)
 
 when not use16BitString:
+  # Unicode UTF-8 needs at most four bytes per rune, but fastRuneAt also
+  # accepts legacy widths. Each decoded rune contributes at least one unit.
+  const maxBytesPerRune = 6
+
   func rt_utf16_suffix_units(s: string, pos: int): int {.noinline.} =
     var i = pos
     while i < s.len:
@@ -92,15 +97,14 @@ when not use16BitString:
         needed -= (if int32(c) > 0xffff: 2 else: 1)
 
       let available = s.len - pos
-      # pos is a rune boundary. Even a legacy six-byte rune adds at least one unit.
-      let deficit = needed - available div 6
+      let deficit = needed - available div maxBytesPerRune
       if deficit <= 0: return true
       if needed > available: return false
 
       # Size the next batch by how many units the last one proved beyond the
       # byte bound. This is only a work estimate; cap it for uneven text.
       let bytes = pos - start
-      let gain = max(1, before - needed - bytes div 6)
+      let gain = max(1, before - needed - bytes div maxBytesPerRune)
       let estimate = float(deficit) * min(3.0, float(bytes) / float(gain))
       # A prefix scan must save some work per outstanding unit to pay for its
       # checkpoints. Otherwise finish from this boundary in the tight count loop.
@@ -111,9 +115,7 @@ when not use16BitString:
 func rt_has_utf16_units*(s: RtString, units: int32): bool =
   when use16BitString: return units <= s.len
   else:
-    # In Flow UTF-8 text (including separately encoded surrogates), four bytes
-    # per unit is conservative. Preserve this existing constant-time shortcut.
-    if units <= s.len div 4: return true
+    if units <= s.len div maxBytesPerRune: return true
     if units > s.len: return false
     return rt_prefix_has_utf16_units(s, int(units))
 
