@@ -100,58 +100,38 @@ export {
 HTMLRightNumberingText : [CharacterStyle] = [FontFamily("Roboto"), FontSize(16.0), Fill(0x797979)];
 
 html2formGetWordCount(s : string) -> int {
-	fold(parseHtml2FormNodes(s, []), 0, \i, elem -> {
-		i + html2formParseXmlNode(elem);
-	});
+	html2formCountWords(parseHtml2FormNodes(s, []), 0, makeList(), 0)
 }
 
-html2formParseXmlNode(xml : XmlNode) -> int {
-	curWordCount = ref 0;
+HtmlWordFrame(siblings : [XmlNode], index : int);
 
-	switch(xml : XmlNode) {
-		XmlElement(tagcs, attrs, children): {
-			tag = toLowerCase(tagcs);
-			if (tag == "html" || tag == "body" || tag == "td"
-				|| tag == "p" || tag == "h1" || tag == "h2" || tag == "h3"
-				|| tag == "div" || tag == "pre" || tag == "blockquote"
-				|| tag == "ol" || tag == "ul" || tag == "li"
-				|| tag == "a" || tag == "em" || tag == "i"
-				|| tag == "b" || tag == "strong" || tag == "code"
-				|| tag == "table" || tag == "caption" || tag == "thead" || tag == "tbody" || tag == "tfoot"
-				|| tag == "tr" || tag == "th"
-				|| tag == "span" || tag == "u" || tag == "sup" || tag == "sub"
-				|| tag == "br" || tag == "hr" || tag == "img" ) {
-				curWordCount := ^curWordCount + html2formParseXmlChildren(children);
-				{}
-			} else {
-			}
+htmlWordTags = ["html", "body", "td", "p", "h1", "h2", "h3", "div", "pre", "blockquote",
+	"ol", "ul", "li", "a", "em", "i", "b", "strong", "code", "table", "caption", "thead", "tbody",
+	"tfoot", "tr", "th", "span", "u", "sup", "sub", "br", "hr", "img"];
+
+// Save only the siblings that still need visiting when descending into a child.
+html2formCountWords(nodes : [XmlNode], index : int, pending : List<HtmlWordFrame>, count : int) -> int {
+	if (index >= length(nodes)) {
+		switch (pending) {
+			EmptyList(): count;
+			Cons(frame, rest): html2formCountWords(frame.siblings, frame.index, rest, count);
+		}
+	} else switch (nodes[index]) {
+		XmlElement(tag, __, children): {
+			if (length(children) > 0 && contains(htmlWordTags, toLowerCase(tag))) {
+				rest = if (index + 1 < length(nodes)) Cons(HtmlWordFrame(nodes, index + 1), pending) else pending;
+				html2formCountWords(children, 0, rest, count)
+			} else html2formCountWords(nodes, index + 1, pending, count)
 		}
 		XmlText(t): {
-			s = ref strReplace(t, "\n\t", "");
-			s := strReplace(^s, "\n", "");
-			s := unescapeHtmlEntities(^s);
-			if (^s != "") {
-				fragments = TextFragment(^s, []);
-
-				c = list2array(fragments.parts);
-
-				map(c, \k -> {
-					switch(k : WrapElement) {
-						Text(z, __) : curWordCount := ^curWordCount + 1;
-						default: {}
-					}
-				});
-				{}
-			}
+			s = unescapeHtmlEntities(strReplace(strReplace(t, "\n\t", ""), "\n", ""));
+			total = if (s == "") count else foldList(TextFragment(s, []).parts, count, \n, part -> switch (part) {
+				Text(__, __): n + 1;
+				default: n;
+			});
+			html2formCountWords(nodes, index + 1, pending, total)
 		}
 	}
-	^curWordCount;
-}
-
-html2formParseXmlChildren(children : [XmlNode]) -> int {
-	curWordCount = ref 0;
-	map(children, \x -> curWordCount := ^curWordCount + html2formParseXmlNode(x));
-	^curWordCount;
 }
 
 html2form(s : string, stylesheet : Tree<string, HTMLStyle>, special : [HTMLSpecial]) -> Form {
@@ -833,6 +813,29 @@ getDefaultFontStyle(special : [HTMLSpecial]) {
 	});
 }
 
+// Carry the width of active row spans forward, expiring each span just once.
+// Once a row exceeds the grid allowance, the table will use the stacked layout.
+htmlTableColumns(rows : [HTMLRow], maxColumns : int) -> int {
+	ending = generate(0, length(rows), \__ -> ref 0);
+	active = ref 0;
+	foldi(rows, 0, \i, columns, row -> {
+		if (columns > maxColumns) columns else {
+			active := ^active - ^(ending[i]);
+			if (row.colspansSum > maxColumns - ^active) maxColumns + 1 else {
+				width = ^active + row.colspansSum;
+				if (row.spanExists) iter(row.cells, \cell -> {
+					if (cell.rowspan > 1) {
+						active := ^active + cell.colspan;
+						end = i + cell.rowspan;
+						if (end < length(rows)) ending[end] := ^(ending[end]) + cell.colspan
+					}
+				});
+				max(columns, width)
+			}
+		}
+	})
+}
+
 htmlTableBorderGrid(cellSizes : [Behaviour<WidthHeight>], rows : int, cols : int, draw : ([double], [double]) -> Form) -> Form {
 	columnWidth = \col -> either(maxA(generate(0, rows, \row -> getValue(cellSizes[row * cols + col]).width)), 0.0);
 	rowHeight = \row -> either(maxA(generate(0, cols, \col -> getValue(cellSizes[row * cols + col]).height)), 0.0);
@@ -1149,29 +1152,21 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 				maxSlots = fold(sourceRows, 65536, \n, row -> n + min(intMax - 1 - n, length(row.cells)));
 				maxColumns = maxSlots / max(1, rowsCount);
 				addColumns = \a, b -> if (a > maxColumns - b) maxColumns + 1 else a + b;
-				additionalCells = generate(0, rowsCount, \__ -> ref 0);
-				rows : [HTMLRow] = mapi(sourceRows, \i, row -> {
-					fold(row.cells, HTMLRow(false, 0, []), \ac : HTMLRow, td -> {
+				rows = map(sourceRows, \row -> {
+					cells = map(row.cells, \td -> {
 						xAlign = getXmlAttribute(td.attributes, "align", "") |> align2double;
 						yAlign = getXmlAttribute(td.attributes, "valign", "") |> align2double;
 						rowspan = min(getXmlAttribute(td.attributes, "rowspan", "1") |> s2i, row.rowsLeftInGroup);
 						// HTML limits a single cell to 1000 columns; clamp before narrowing to int.
 						span = s2d(getXmlAttribute(td.attributes, "colspan", "1"));
 						colspan = if (span >= 1000.0) 1000 else if (span >= 1.0) floor(span) else 1;
-						if (rowspan > 1) {
-							fori(i + 1, i + rowspan - 1, \curRow -> additionalCells[curRow] := addColumns(^(additionalCells[curRow]), colspan));
-						}
 						tdf = \aw -> renderHtmlXml(td, aw, stylesheet, [TightWidth()], special);
-						res = HTMLCell(xAlign, yAlign, colspan, rowspan, tdf);
-						HTMLRow(
-							ac.spanExists || rowspan > 1 || colspan > 1,
-							addColumns(ac.colspansSum, colspan),
-							arrayPush(ac.cells, res)
-						)
-					})
+						HTMLCell(xAlign, yAlign, colspan, rowspan, tdf)
+					});
+					HTMLRow(exists(cells, \c -> c.rowspan > 1 || c.colspan > 1),
+						fold(cells, 0, \sum, c -> addColumns(sum, c.colspan)), cells)
 				});
-				// Distribute the available width to the columns evenly
-				columns = foldi(rows, 0, \i, macc, r : HTMLRow -> max(macc, addColumns(r.colspansSum, ^(additionalCells[i]))));
+				columns = htmlTableColumns(rows, maxColumns);
 				fitsGrid = columns <= maxColumns;
 				colsCount = if (fitsGrid) columns else 0;
 				newAWSrc = getXmlAttribute(attrs, "width", "");
@@ -1190,45 +1185,29 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 				colWidth2 = make(0.0);
 
 				freeCells = generate(0, rowsCount, \__ -> generate(0, colsCount, \__ -> ref 0));
-				findNextFreeCellRec = ref \i1, i2 -> Pair(0, 0);
-				findNextFreeCell = \startRow, startCol -> {
-					if (startRow < rowsCount) {
-						thisRowFreeCol = countUntil(startCol, colsCount, \col -> ^(freeCells[startRow][col]) == 0);
-						if (thisRowFreeCol < colsCount) {
-							Pair(startRow, thisRowFreeCol)
-						} else {
-							^findNextFreeCellRec(startRow + 1, 0)
-						}
-					} else {
-						Pair(-1, -1)
-					}
-				}
-
-				findNextFreeCellRec := findNextFreeCell;
-
-				markCellAsUsed = \row, col, id -> freeCells[row][col] := id;
-
 				cellId = ref 1;
 
 				cellsSrc = generate(0, rowsCount, \__ -> generate(0, colsCount, \__ -> ref Empty()));
 
 				allOK = ref true;
 
-				if (fitsGrid) iteri(rows, \baseRow, r : HTMLRow -> {
-					iteri(r.cells, \baseCol, c : HTMLCell -> {
-						freeCell = findNextFreeCell(baseRow, baseCol);
-						row = freeCell.first;
-						col = freeCell.second;
-						allOK := ^allOK && 0 <= row && row < rowsCount && 0 <= col && col < colsCount
-							&& c.colspan <= colsCount - col && c.rowspan <= rowsCount - row;
+				if (fitsGrid) iteri(rows, \row, r : HTMLRow -> {
+					// The width includes incoming row spans. Search each row only once,
+					// resuming after the previous cell's occupied columns.
+					nextCol = ref 0;
+					iteri(r.cells, \baseCol, c : HTMLCell -> if (^allOK) {
+						col = countUntil(max(baseCol, ^nextCol), colsCount, \j -> ^(freeCells[row][j]) == 0);
+						allOK := c.colspan <= colsCount - col && c.rowspan <= rowsCount - row;
 						if (^allOK) {
 							colspan = c.colspan;
 							rowspan = c.rowspan;
+							// Nonpositive row spans leave the slot unmarked.
+							nextCol := if (rowspan > 0) col + colspan else col;
 							if (colspan == 1 && rowspan == 1) {
 								cellsSrc[row][col] := Align2(
 									c.xAlign, c.yAlign, Border(2.0, 2.0, 5.0, 2.0, c.makeContent(colWidth2))
 								);
-								markCellAsUsed(row, col, ^cellId)
+								freeCells[row][col] := ^cellId
 							} else {
 								awh = makeWH();
 								spannedWidth = make(0.0);
@@ -1248,10 +1227,10 @@ renderHtmlAcc(node : XmlNode, availableWidth : Behaviour<double>, stylesheet : T
 											})
 										}
 									);
-
-								fori(row, row + rowspan - 1, \curRow -> {
+								// The width calculation accounts for every slot marked here.
+								if (rowspan > 0) fori(row, row + rowspan - 1, \curRow -> {
 									fori(col, col + colspan - 1, \curCol -> {
-										markCellAsUsed(curRow, curCol, ^cellId)
+										freeCells[curRow][curCol] := ^cellId
 									})
 								})
 							}
