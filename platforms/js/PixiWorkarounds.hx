@@ -617,6 +617,14 @@ class PixiWorkarounds {
 			{
 				canvas = typeof canvas !== 'undefined' ? canvas : PIXI.TextMetrics._canvas;
 
+				// The detached measurement canvas does not inherit the language of HTML text widgets.
+				if (RenderSupport.RendererType === 'html' && canvas === PIXI.TextMetrics._canvas) {
+					const language = document.documentElement.lang;
+					if (canvas.lang !== language) {
+						canvas.lang = language;
+					}
+				}
+
 				wordWrap = (wordWrap === undefined || wordWrap === null) ? style.wordWrap : wordWrap;
 				const font = style.toFontString();
 				const fontProperties = PIXI.TextMetrics.measureFont(font);
