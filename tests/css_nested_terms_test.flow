@@ -78,6 +78,29 @@ testNested() -> void {
 	);
 }
 
+// Recovery checks the following declaration before committing to a separator.
+// Count its semantic action so this check is independent of machine speed.
+testRecovery() -> void {
+	verify = \name, value -> {
+		css = "p{" + name + ":" + value + "; color:teal}q{width:2px}";
+		colors = ref 0;
+		actions = pegActions([Pair("CssDeclaration", \args : [flow] -> {
+			property = flow2s(args[0]);
+			if (property == "color") colors := ^colors + 1;
+			flow(CssDeclaration(property, args[1]));
+		})]);
+		discarded = CssDeclaration(name, CssList([]));
+		expected = CssStylesheet([
+			CssRulesetSimple([CssSelectorSequence([CssRuleName("p")])], [discarded, CssDeclaration("color", CssName("teal"))]),
+			CssRulesetSimple([CssSelectorSequence([CssRuleName("q")])], [CssDeclaration("width", CssPx(CssInt(2)))])
+		]);
+		check("recover after incomplete " + name, toString(parsic2(pegOps4Css, css, actions)), toString(expected));
+		check("reuse color after " + name, i2s(^colors), "1");
+	};
+	verify("fill", "rgb(12, 20, 30");
+	verify("border", "1px linear-gradient(45deg, red, rgb(10, 20, 30");
+}
+
 testUnchanged() -> void {
 	check("color",
 		parseTerms("a{color:red}"),
@@ -108,6 +131,7 @@ testUnchanged() -> void {
 main() {
 	testUnchanged();
 	testNested();
+	testRecovery();
 
 	if (^failures == 0) {
 		println("css nested terms tests: all passed in " + getTargetName());

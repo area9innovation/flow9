@@ -53,7 +53,8 @@ declaration = parsedDeclaration
 	| paintProperty:p discardedDeclaration:t { CssDeclaration(:p, :t) };
 // Commit only when the whole specialized value parses. Do not reinterpret a
 // bad RGB as a generic function, or use discarded text as evidence of a quote boundary.
-parsedDeclaration = borderProperty ws borderTerm:t importantConst* ws borderEnd { CssDeclaration("border", :t) }
+// Share the result of nextDeclaration's lookahead with the actual declaration.
+parsedDeclaration! = borderProperty ws borderTerm:t importantConst* ws borderEnd { CssDeclaration("border", :t) }
 	| paintProperty:p paintTerm:t importantConst* ws borderEnd { CssDeclaration(:p, :t) }
 	| !paintProperty otherDeclaration;
 // A media feature ends at ')' rather than at a declaration delimiter.
@@ -176,11 +177,15 @@ comma = ws ',' ws;
 // whole discarded declarations. Strings/comments shield their punctuation;
 // a balanced group is consumed before the enclosing delimiter is considered.
 borderComponent! = whitespace | borderRecoveryString | borderBadString
-	| '(' borderParenBody | '[' (!']' borderGroupItem)* ']'
-	| '{' (!'}' borderGroupItem)* '}' !(ws nextRuleset);
+	| '(' borderParenBody | '[' borderBracketBody
+	| '{' borderBraceBody !(ws nextRuleset);
 // Only the group's own closer ends it. A stray ] in (...) is bad data,
 // not permission to treat the next semicolon as a declaration separator.
-borderParenBody = (!')' borderGroupItem)* ')';
+// Cache the remaining body at each item, including failures. An enclosing
+// group can then reuse a scan even when the inner group did not close.
+borderParenBody! = ')' | borderGroupItem borderParenBody;
+borderBracketBody! = ']' | borderGroupItem borderBracketBody;
+borderBraceBody! = '}' | borderGroupItem borderBraceBody;
 borderGroupItem = borderComponent | !rulesetBoundary onechar;
 borderRecoveryString = '"' (!laterDoubleQuote !'"' cssStringChar)* '"'
 	| "'" (!laterSingleQuote !"'" cssStringChar)* "'";
@@ -192,21 +197,29 @@ cssLineBreak = '\u000d\n' | '\u000d' | '\n' | '\u000c';
 cssStringChar = '\\' cssLineBreak | !cssLineBreak onechar;
 // Delimiters can themselves be string data. A quote belongs to a later token
 // only if that continuation parses AND the quote occurs in that stretch of text.
-laterDoubleQuote = borderBoundary (!doubleInToken borderValueToken)* doubleInToken;
-laterSingleQuote = borderBoundary (!singleInToken borderValueToken)* singleInToken;
+laterDoubleQuote = borderBoundary doubleQuoteAhead;
+laterSingleQuote = borderBoundary singleQuoteAhead;
+doubleQuoteAhead! = doubleInToken | borderValueToken doubleQuoteAhead;
+singleQuoteAhead! = singleInToken | borderValueToken singleQuoteAhead;
 // Double negation checks the following syntax without consuming it.
 borderBoundary = borderGroupEnd | ',' !(!(ws borderValue borderTail)) | !(!((comment | linecomment) borderTail))
 	| declarationBoundary;
 declarationBoundary = (';' | '{') nextDeclaration | rulesetBoundary;
-nextDeclaration = !(!(ws (parsedDeclaration (';' | '}') | '}')));
+nextDeclaration! = !(!(ws (parsedDeclaration (';' | '}') | '}')));
 // Don't borrow the rule's closing brace for an unterminated value. Only its
 // neighbor's header is relevant; its declarations need not parse for this one to end.
-rulesetBoundary = '}' !(!(ws ('}' ws)* nextRuleset));
+rulesetBoundary = '}' !(!afterRuleset);
+afterRuleset! = ws ('}' afterRuleset | nextRuleset);
 nextRuleset = mediaHeader '{' | selectors '{' | !char;
 // The same continuation applies to an RGB argument, an array, or an outer
 // gradient with an unsupported direction: its enclosing groups may still close.
 borderGroupEnd = (')' | ']') !(!borderTail);
-borderTail = ws (',' ws borderValue)* ((')' | ']') borderTail | borderAtom* importantConst* ws borderEnd declarationBoundary);
+// Share suffixes between candidate boundaries. Keep whitespace after a
+// closer separate from the continuation immediately following a value.
+borderTail! = whitespace borderTail | !whitespace borderContinuation;
+borderContinuation! = ',' ws borderValue borderContinuation
+	| (')' | ']') borderTail | borderAtomTail;
+borderAtomTail! = borderAtom borderAtomTail | importantConst* ws borderEnd declarationBoundary;
 borderValueToken = whitespace | string | string2 | !(';' | '{' | '}' | quote) onechar;
 // The potential closing quote may even be inside a neighbor's comment or string.
 doubleInToken = ("'" (!quote onechar)*
@@ -222,7 +235,8 @@ invalidBorderGradientBody = degOrString:d ws "," borderParenBody ws { CssLinearG
 discardedBorderToken = borderComponent | !('}' | ';' nextDeclaration) onechar | strayBorderBrace;
 // An unmatched } may be data in an unclosed group. Discard it only if the
 // next usable terminator is reachable without entering another rule block.
-strayBorderBrace = !rulesetBoundary '}' (!('{' | borderSync) (borderComponent | onechar))* !(!borderSync);
+strayBorderBrace = !rulesetBoundary '}' borderToSync;
+borderToSync! = !(!borderSync) | !'{' (borderComponent | onechar) borderToSync;
 borderSync = ';' nextDeclaration | rulesetBoundary;
 
 unary_term = percentage | length | pixels | degOrString | ems | number:n ws { :n };
