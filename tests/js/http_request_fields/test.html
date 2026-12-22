@@ -72,6 +72,22 @@ function checkTimeouts() {
     window.clearInterval = id => alarms.delete(id);
     checkFailures();
     if (alarms.size) throw Error('timer left after failure');
+    const reports = [];
+    const remove = fieldFixture.watchCrashes(message => reports.push(message));
+    let transports = 0;
+    window.XMLHttpRequest = class extends RecordingXHR {
+      constructor() { super(); transports++; }
+      send() { throw Error('send failed'); }
+    };
+    try {
+      for (const [name, value, expectedStarts] of [['\ud83d', 'x', 0], ['a', '\udc00', 0], ['a', 'x', 1]]) {
+        const before = nextId, opened = transports;
+        let calls = 0;
+        fieldFixture.sendPairsFixture('/form', true, [[name, value]], () => { calls++; throw Error('consumer'); });
+        if (calls !== 1 || reports.length !== 1 || !reports.pop().includes('[HTTP onError]') || alarms.size ||
+            transports - opened !== expectedStarts || nextId - before !== expectedStarts) throw Error('simple error callback');
+      }
+    } finally { remove(); }
     window.XMLHttpRequest = RecordingXHR;
     for (const streaming of [false, true]) for (const method of ['GET', 'POST', 'DELETE']) for (const timeout of [0, 5000]) {
       const urls = !streaming && method === 'GET' ? ['/list', '/file.binflow'] : ['/form'];

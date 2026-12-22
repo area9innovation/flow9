@@ -168,9 +168,25 @@ class HttpSupport {
 	public static function httpRequest(url : String, post : Bool, headers : Array<Array<String>>,
 		params : Array<Array<String>>, onDataFn : String -> Void, onErrorFn : String -> Void,
 		onStatusFn : Int -> Void, ?request : Dynamic = null) : Void {
+		#if !flow_nodejs
+		function notifyError(err : String) {
+			try {
+				onErrorFn(err);
+			} catch (e : Dynamic) {
+				Native.println("FATAL ERROR: http.onError reported: " + e);
+				HttpSupport.printHttpRequestDetails(url, params);
+				Assert.printExnStack("Trace: :");
+				Native.callFlowCrashHandlers("[HTTP onError]: " + e);
+			}
+		}
+		#end
 		#if js
 		var query = try encodeParameters(params) catch (e : js.lib.Error.URIError) {
+			#if (flow_nodejs || nwjs)
 			onErrorFn(Std.string(e));
+			#else
+			notifyError(Std.string(e));
+			#end
 			return;
 		};
 		#end
@@ -289,14 +305,7 @@ class HttpSupport {
 			if (!handled) {
 				handled = true;
 				stopTimer();
-				try {
-					onErrorFn(err);
-				} catch (e : Dynamic) {
-					Native.println("FATAL ERROR: http.onError reported: " + e);
-					HttpSupport.printHttpRequestDetails(url, params);
-					Assert.printExnStack("Trace: :");
-					Native.callFlowCrashHandlers("[HTTP onError]: " + e);
-				}
+				notifyError(err);
 			} else {
 				// Ignore error as the request most probably timed out and onError was called already
 			}
