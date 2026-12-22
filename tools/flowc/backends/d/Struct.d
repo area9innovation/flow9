@@ -222,6 +222,58 @@ class FlowString : FlowObject {
   FlowInteger length() {
     return new FlowInteger(cast(int)value.length);
   }
+
+  // Empty-needle range searches use UTF-16 positions, even on byte strings.
+  // Match decodeUtf8 in platforms/common/cpp/core/Utf8.cpp: count one unit
+  // per separately encoded surrogate, modified NUL or malformed subpart.
+  // Only a complete four-byte sequence contributes two units.
+  bool hasUtf16Units(int remaining) const @safe nothrow @nogc {
+    size_t i = 0;
+    while (remaining > 0) {
+      if (remaining > value.length - i) return false;
+      const lead = value[i++];
+      --remaining;
+      if (lead < 0xc0 || lead == 0xc1 || lead > 0xf4) continue;
+
+      const width = lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+      int low = 0x80, high = 0xbf;
+      if (lead == 0xc0) high = 0x80; // Modified UTF-8 NUL only.
+      if (lead == 0xe0) low = 0xa0;
+      if (lead == 0xf0) low = 0x90;
+      if (lead == 0xf4) high = 0x8f;
+
+      int used = 1;
+      while (used < width && i < value.length && value[i] >= low && value[i] <= high) {
+        ++i;
+        ++used;
+        low = 0x80;
+        high = 0xbf;
+      }
+      if (used == 4) --remaining;
+    }
+    return true;
+  }
+
+  unittest {
+    static void check(string text, int units) {
+      auto s = new FlowString(text);
+      foreach (position; -1 .. units + 1) assert(s.hasUtf16Units(position));
+      assert(!s.hasUtf16Units(units + 1));
+    }
+    check("", 0);
+    check("abc", 3);
+    check("é€😀x", 5);
+    check("\xed\xa0\xbd\xed\xb8\x80", 2); // Separately encoded surrogate pair.
+    check("a\xed\xa0\x80b", 3);
+    check("a\xc0\x80b", 3);
+    check("\xe2\x82x", 2); // Incomplete character followed by ASCII.
+    check("\xf0\x9f\x98", 1);
+    check("\x80😀", 3);
+    check("\xe0\x80\xaf", 3); // Overlong encodings do not form a single unit.
+    check("\xf0\x8f\x80\x80", 4);
+    check("\xf4\x8f\xbf\xbf", 2); // U+10FFFF.
+    check("\xf4\x90\x80\x80", 4);
+  }
   
   FlowString opBinary(string op)(FlowString a) {
     static if (op == "+" || op == "~") {

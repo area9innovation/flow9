@@ -444,14 +444,7 @@ FlowInteger strlenNative(FlowString str) {
 }
 
 FlowBool strRangeHasUtf16UnitsNative(FlowString str, FlowInteger units) {
-  int remaining = units.value;
-  if (remaining <= 0) return new FlowBool(true);
-  if (remaining > str.value.length) return new FlowBool(false);
-  foreach (dchar c; str.value) {
-    remaining -= c > 0xffff ? 2 : 1;
-    if (remaining <= 0) return new FlowBool(true);
-  }
-  return new FlowBool(false);
+  return new FlowBool(str.hasUtf16Units(units.value));
 }
 
 FlowString substringNative(FlowString s, FlowInteger start, FlowInteger len) {
