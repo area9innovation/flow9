@@ -206,7 +206,7 @@ class HttpCustom extends haxe.Http {
 		} catch( e : Dynamic ) {
 			me.trackEnd(true);
 			me.req = null;
-			me.onError(e.toString());
+			me.onResponse(0, Std.string(e), []);
 			return;
 		}
 

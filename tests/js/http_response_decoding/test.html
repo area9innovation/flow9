@@ -36,6 +36,42 @@ async function run() {
   httpFixture.setTextFixtureDefault('wtf8');
   equal(await read(bytes, 'auto'), declared);
 
+  // Keep the real XHR. Capture the watchdog so a late timeout cannot hide a missed callback.
+  const binary = URL.createObjectURL(new Blob([Uint8Array.of(0xc3, 0xa9)], {type: 'text/plain;charset=utf-8'}));
+  const set = window.setInterval, clear = window.clearInterval;
+  window.__flowPendingRequests = {};
+  window.__flowPendingRequestId = 0;
+  try {
+    for (const timeout of [1000, 0]) {
+      let alarm, cleared = false;
+      window.setInterval = fn => { alarm = fn; return 1; };
+      window.clearInterval = id => { if (id === 1) cleared = true; };
+      const calls = [];
+      const active = httpFixture.syncByteFixture(binary, timeout, (...args) => calls.push(args));
+      equal(calls.length, 1);
+      const [status, text, headers] = calls[0];
+      if (status === 200) equal(text, '\xc3\xa9');
+      else {
+        equal(status, 0);
+        equal(headers, 0);
+        equal(text.length > 0, true);
+      }
+      equal(active, 0);
+      equal(Object.keys(window.__flowPendingRequests).length, 0);
+      if (alarm) {
+        equal(cleared, true);
+        alarm(); // Even a queued timeout must not report a second result.
+      }
+      equal(calls.length, 1);
+    }
+  } finally {
+    window.setInterval = set;
+    window.clearInterval = clear;
+    delete window.__flowPendingRequests;
+    delete window.__flowPendingRequestId;
+    URL.revokeObjectURL(binary);
+  }
+
   // Observe the label while pending, but send only local Blob requests.
   const local = URL.createObjectURL(new Blob(['ok'], {type}));
   const XHR = window.XMLHttpRequest;
