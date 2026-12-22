@@ -8,5 +8,3 @@ const firebaseConfig = {
     appId: ""
   };
 const vapidKey = "";
-// Enable only after replacing older notification pages (see README.md).
-const useWorkerOwnedPushBadges = false;

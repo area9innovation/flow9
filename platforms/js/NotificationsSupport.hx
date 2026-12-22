@@ -67,8 +67,9 @@ class NotificationsSupport {
     private static var messaging : Dynamic;
     private static var globalFBRegistration : Dynamic = null;
     #if (js && !flow_nodejs)
-    private static var backgroundSubscription : FirebaseBackgroundSubscription;
-    private static var registeredFirebaseScript : String;
+    private static var backgroundSubscribers = 0;
+    private static var backgroundDelay : Int;
+    private static var backgroundTimers : Array<Int> = [];
     #end
 
     private static var onNotificationFBListeners : Array<Dynamic> = [];
@@ -180,30 +181,14 @@ class NotificationsSupport {
     }
 
     #if (js && !flow_nodejs)
-    private static function firebaseWorkerScript() : String {
-        return untyped __js__("typeof useWorkerOwnedPushBadges !== 'undefined' && useWorkerOwnedPushBadges === true")
-            ? 'js/firebase/firebase-messaging-badge-sw.js' : 'js/firebase/firebase-messaging-sw.js';
-    }
-
     private static function firebaseWorkerContainer() : js.html.ServiceWorkerContainer {
         try {
             // Access itself can throw in a sandboxed frame. Local notifications
             // do not require this capability and must not read it at startup.
-            var workers = Browser.navigator.serviceWorker;
-            if (workers != null) workers.addEventListener('message', onFirebaseWorkerMessage);
-            return workers;
+            return Browser.navigator.serviceWorker;
         } catch (e:Dynamic) {
             return null;
         }
-    }
-
-    private static function registerFirebaseWorker(workers : js.html.ServiceWorkerContainer) : Promise<js.html.ServiceWorkerRegistration> {
-        var script = firebaseWorkerScript();
-        var expected = new js.html.URL(script, Browser.document.baseURI).href;
-        return workers.register(script).then(function(registration) {
-            registeredFirebaseScript = expected;
-            return registration;
-        });
     }
 
     private static var dbHelperReady : Promise<Dynamic>;
@@ -285,29 +270,17 @@ class NotificationsSupport {
     }
 
     #if (js && !flow_nodejs)
-    private static function onFirebaseWorkerMessage(event : Dynamic) : Void {
+    private static function onBackgroundMessage(event : Dynamic) : Void {
         var msg = event.data;
-        if (msg != null && msg.action == 'flow_background_notification' && backgroundSubscription != null) {
-            backgroundSubscription.receiveMessage(event);
-            return;
-        }
-        if (messaging == null || msg == null || msg.isFirebaseMessaging != true || msg.messageType != 'push-received' || msg.data == null || msg.data.badge == null) return;
-        // Use the worker that delivered this message, even if a different one is now active.
-        var script : String = event.source != null ? event.source.scriptURL : null;
-        var badgeEntry = '/firebase-messaging-badge-sw.js';
-        if (script != null && script.indexOf(badgeEntry) >= 0 &&
-            StringTools.endsWith(new js.html.URL(script).pathname, badgeEntry)) return;
+        if (msg == null || msg.action != 'flow_background_notification' || msg.payload == null ||
+            event.source == null || event.source != globalFBRegistration.active) return;
 
-        // These two badge operations are also available in earlier db-helper.js versions.
-        var badge = Std.string(msg.data.badge);
-        if (badge == 'inc') {
-            incrementBadgeCount();
-        } else {
-            badge = StringTools.trim(badge);
-            if (!~/^[+-]?\d+$/.match(badge)) return;
-            var count = Std.parseFloat(badge);
-            if (count >= -2147483648.0 && count <= 2147483647.0) setBadgeCount(Std.int(count));
-        }
+        var timer : Int = 0;
+        timer = Browser.window.setTimeout(function() {
+            backgroundTimers.remove(timer);
+            callbackNotification(msg.payload);
+        }, backgroundDelay);
+        backgroundTimers.push(timer);
     }
     #end
 
@@ -352,7 +325,7 @@ class NotificationsSupport {
             Promise.all([appPromise, configPromise]).then(function(res) {
                 untyped __js__("firebase.initializeApp(firebaseConfig)");
                 Util.loadJS("https://www.gstatic.com/firebasejs/11.9.1/firebase-messaging-compat.js").then(function(res) {
-                    registerFirebaseWorker(workers).then(function(registration) {
+                    workers.register('js/firebase/firebase-messaging-sw.js').then(function(registration) {
                         globalFBRegistration = registration;
                         messaging = untyped firebase.messaging();
                         messaging.onMessage(callbackNotification);
@@ -443,24 +416,35 @@ class NotificationsSupport {
         onError : String -> Void
     ) : (Void -> Void) {
         #if (js && !flow_nodejs)
-        var registration : js.html.ServiceWorkerRegistration = globalFBRegistration;
-        if (registration == null) {
+        if (globalFBRegistration == null) {
             onError("ServiceWorker is not initialized");
             return function() {};
         }
-        var worker = registration.active;
-        if (backgroundSubscription != null && backgroundSubscription.worker != worker) backgroundSubscription.replaced();
-        if (worker == null || worker.state != ACTIVATED || worker.scriptURL != registeredFirebaseScript) {
-            onError("Wait for the configured Firebase worker to activate, then subscribe again");
+        if (new js.html.URL('js/firebase/', Browser.location.href).href != globalFBRegistration.scope) {
+            onError("Background messages require a page in the Firebase app directory");
             return function() {};
         }
-        if (backgroundSubscription == null) {
-            backgroundSubscription = new FirebaseBackgroundSubscription(registration, delay, callbackNotification, function() { backgroundSubscription = null; });
-        } else if (backgroundSubscription.delay != delay) {
+        if (delay < 10) delay = 10;
+        if (backgroundSubscribers == 0) {
+            backgroundDelay = delay;
+            Browser.navigator.serviceWorker.addEventListener('message', onBackgroundMessage);
+        } else if (backgroundDelay != delay) {
             onError("A background subscription with a different delay is already active");
             return function() {};
         }
-        return backgroundSubscription.listen(onOK, onError);
+        backgroundSubscribers++;
+        var disposed = false;
+        // Return the disposer before calling user code, even for a local subscription.
+        Promise.resolve(null).then(function(_) { if (!disposed) onOK(); });
+        return function() {
+            if (disposed) return;
+            disposed = true;
+            if (--backgroundSubscribers == 0) {
+                Browser.navigator.serviceWorker.removeEventListener('message', onBackgroundMessage);
+                for (timer in backgroundTimers) Browser.window.clearTimeout(timer);
+                backgroundTimers = [];
+            }
+        };
         #else
         onError("Background messaging requires a browser service worker");
         return function() {};
