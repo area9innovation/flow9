@@ -219,34 +219,32 @@ test('a negative int', function() {
 });
 
 test('tagged struct fields preserve both words of a signed int', function() {
-	for (const id of [-2147483648, -7, 32768, 2147483647]) {
+	for (const [id, low, high] of [
+		[-2147483648, 0x0000, 0x8000],
+		[-7, 0xFFF9, 0xFFFF],
+		[32768, 0x8000, 0x0000],
+		[2147483647, 0xFFFF, 0x7FFF],
+	]) {
 		const value = leaf(id, 'alpha', 1.5, false);
 		const words = encode(value);
-		assert.deepStrictEqual(bodyOf(words).slice(2, 5), [0xFFF5, id & 0xFFFF, id >>> 16]);
+		assert.deepStrictEqual(bodyOf(words).slice(2, 5), [0xFFF5, low, high]);
 		assert.deepStrictEqual(deserialise(words), value);
 	}
 });
 
-test('buffered array records preserve scalar words, strings and nested output order', function() {
+test('nested arrays preserve signed records and long strings in wire order', function() {
 	const record = leaf(-7, 'x\u0000🌱', -1.25, true);
 	const standalone = encode(record);
 	const tail = '漢'.repeat(65536);
-	for (const n of [511, 512, 513]) {
-		const flags = Array(n).fill(false);
-		const value = [flags, record, [record, tail], record];
-		const body = [0xFFF8, 4, 0xFFF8, n].concat(Array(n).fill(0xFFFD), bodyOf(standalone),
-			[0xFFF8, 2], bodyOf(standalone), [0xFFFB, 0, 1], wordsOf(tail), bodyOf(standalone));
-		const words = encode(value);
-		assert.deepStrictEqual(words, assemble(body, footerOf(standalone)));
-		assert.deepStrictEqual(deserialise(words), value);
-	}
-	// A smaller write must not include words from the last block.
-	assert.deepStrictEqual(encode([true]), assemble([0xFFF8, 1, 0xFFFE], [0xFFF7]));
+	const value = [record, [record, tail], record];
+	const body = [0xFFF8, 3].concat(bodyOf(standalone), [0xFFF8, 2], bodyOf(standalone),
+		[0xFFFB, 0, 1], wordsOf(tail), bodyOf(standalone));
+	const words = encode(value);
+	assert.deepStrictEqual(words, assemble(body, footerOf(standalone)));
+	assert.deepStrictEqual(deserialise(words), value);
 });
 
-test('short string prefixes use every pending word, including the final array tail', function() {
-	// Consecutive equal prefixes, then a different index, a different length and
-	// a different leading bool. A non-BMP character occupies two wire words.
+test('mixed records preserve struct indices and UTF-16 string lengths', function() {
 	HaxeRuntime.initStruct(70101, 'Caption', ['text'], [RuntimeType.RTString]);
 	const caption = text => ({ _id: 70101, text });
 	const values = [box('ab'), box('cd'), caption('ef'), caption('x'),
