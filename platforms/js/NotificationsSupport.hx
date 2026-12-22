@@ -421,8 +421,14 @@ class NotificationsSupport {
             return function() {};
         }
         // WindowClient.url follows the document navigation, not pushState/replaceState.
-        var navigation = Browser.window.performance.getEntriesByType('navigation')[0];
-        if (navigation == null || new js.html.URL('js/firebase/', navigation.name).href != globalFBRegistration.scope) {
+        var matchesScope = try {
+            var navigation = Browser.window.performance.getEntriesByType('navigation')[0];
+            navigation != null && new js.html.URL('js/firebase/', navigation.name).href == globalFBRegistration.scope;
+        } catch (e:Dynamic) {
+            // Navigation timing may be unavailable, or the URL may be about:srcdoc.
+            false;
+        };
+        if (!matchesScope) {
             onError("Background messages require a document loaded from the Firebase app directory");
             return function() {};
         }

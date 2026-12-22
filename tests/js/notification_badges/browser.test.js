@@ -227,6 +227,50 @@ test('same-directory routing and later History changes preserve delivery', async
   }), [1, [], ['first', 'second']]);
 });
 
+test('same-origin srcdoc can initialize messaging but cannot subscribe to background delivery', async t => {
+  const {first, worker} = await site(t);
+  const loaded = first.waitForEvent('framenavigated', frame => frame.url() === 'about:srcdoc');
+  await first.evaluate(() => {
+    const frame = document.createElement('iframe');
+    frame.srcdoc = '<!doctype html><body></body>';
+    document.body.append(frame);
+  });
+  const frame = await loaded;
+  await frame.addScriptTag({content: client});
+  await frame.evaluate(() => {
+    window.events = [];
+    listen(id => events.push(id));
+    startMessaging(() => {
+      const dispose = subscribeBackground(10, () => events.push('ok'), () => events.push('error'));
+      dispose(); dispose();
+      events.push('continued');
+    });
+  });
+  await frame.waitForFunction(() => events.includes('continued'));
+  await worker.evaluate(() => push({messageId: 'foreground'}, true));
+  await frame.waitForFunction(() => events.includes('foreground'));
+  assert.deepEqual(await frame.evaluate(() => events), ['error', 'continued', 'foreground']);
+});
+
+test('unavailable navigation timing rejects only the new subscription', async t => {
+  const {first, worker} = await site(t);
+  await first.evaluate(() => {
+    window.dispose = subscribe();
+    for (const lookup of [undefined, () => [], () => { throw Error('unavailable'); }]) {
+      performance.getEntriesByType = lookup;
+      const cancel = subscribe();
+      cancel(); cancel();
+    }
+    delete performance.getEntriesByType;
+  });
+  await worker.evaluate(() => push({messageId: 'original'}));
+  await first.waitForFunction(() => messages.length === 1);
+  assert.deepEqual(await first.evaluate(() => {
+    dispose();
+    return [ready, errors.length, messages[0].id];
+  }), [1, 3, 'original']);
+});
+
 test('handles share delayed delivery; final disposal cancels pending callbacks before resubscription', async t => {
   const {first, worker} = await site(t);
   await first.evaluate(() => {
