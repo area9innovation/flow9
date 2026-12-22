@@ -420,8 +420,10 @@ class NotificationsSupport {
             onError("ServiceWorker is not initialized");
             return function() {};
         }
-        if (new js.html.URL('js/firebase/', Browser.location.href).href != globalFBRegistration.scope) {
-            onError("Background messages require a page in the Firebase app directory");
+        // WindowClient.url follows the document navigation, not pushState/replaceState.
+        var navigation = Browser.window.performance.getEntriesByType('navigation')[0];
+        if (navigation == null || new js.html.URL('js/firebase/', navigation.name).href != globalFBRegistration.scope) {
+            onError("Background messages require a document loaded from the Firebase app directory");
             return function() {};
         }
         if (delay < 10) delay = 10;

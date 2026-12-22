@@ -78,7 +78,7 @@ const workerSdk = `
     return Promise.all(waits);
   };`;
 
-async function site(t) {
+async function site(t, initialUrl = '/', route) {
   const assets = {
     'js/firebase/firebase-messaging-sw.js': workerSdk + messagingWorker,
     'js/firebase/firebase-config.js': 'const firebaseConfig = {}; const vapidKey = "";',
@@ -98,9 +98,10 @@ async function site(t) {
     body: `window.firebase = {apps: [], initializeApp() {}, messaging: () => ({onMessage(fn) {
       navigator.serviceWorker.addEventListener('message', e => { if (e.data.fixtureForeground) fn(e.data.fixtureForeground); });
     }})};` }));
-  async function open(url = '/') {
+  async function open(url = '/', replacement) {
     const page = await context.newPage();
     await page.goto(origin + url);
+    if (replacement) await page.evaluate(path => history.replaceState({}, '', path), replacement);
     await page.addScriptTag({content: client});
     await page.evaluate(() => {
       window.messages = []; window.raw = []; window.errors = []; window.ready = 0;
@@ -116,7 +117,7 @@ async function site(t) {
     await page.waitForFunction(() => registration.active?.state === 'activated');
     return page;
   }
-  const first = await open();
+  const first = await open(initialUrl, route);
   const worker = context.serviceWorkers()[0];
   await first.addScriptTag({url: origin + '/js/db-helper.js'});
   await first.evaluate(() => setBadgeCount(10));
@@ -192,6 +193,38 @@ test('background posts stay in the app directory; only subscribed pages call lis
   for (const [page, id] of [[first, 'root'], [passive, 'root'], [other, 'other']]) {
     assert.deepEqual(await page.evaluate(() => [raw, messages.map(m => m.id)]), [[id], page === passive ? [] : [id]]);
   }
+});
+
+for (const [from, to] of [['/deep/link', '/index.html'], ['/index.html', '/deep/link']]) {
+  test(`routing ${from} to ${to} before initialization rejects an unreachable subscription`, async t => {
+    const {first, worker} = await site(t, from, to);
+    await first.evaluate(() => { subscribe(); });
+    await worker.evaluate(async () => {
+      await push({messageId: 'background', data: {badge: 'inc'}});
+      await push({messageId: 'foreground', data: {badge: 'inc'}}, true);
+    });
+    await first.waitForFunction(() => messages.length === 1);
+    assert.match(await first.evaluate(() => errors[0]), /app directory/);
+    assert.deepEqual(await first.evaluate(async () => [ready, raw, messages[0].id, await getBadgeCount()]),
+      [0, [], 'foreground', 12]);
+  });
+}
+
+test('same-directory routing and later History changes preserve delivery', async t => {
+  const {first, worker} = await site(t, '/index.html?old#one', '/home?new#two');
+  await first.evaluate(() => {
+    history.pushState({}, '', '/deep/link');
+    window.dispose = subscribe();
+  });
+  await worker.evaluate(() => push({messageId: 'first'}));
+  await first.waitForFunction(() => messages.length === 1);
+  await first.evaluate(() => history.replaceState({}, '', '/another/route'));
+  await worker.evaluate(() => push({messageId: 'second'}));
+  await first.waitForFunction(() => messages.length === 2);
+  assert.deepEqual(await first.evaluate(() => {
+    dispose();
+    return [ready, errors, messages.map(m => m.id)];
+  }), [1, [], ['first', 'second']]);
 });
 
 test('handles share delayed delivery; final disposal cancels pending callbacks before resubscription', async t => {
