@@ -107,7 +107,7 @@ class HttpCustom extends haxe.Http {
 		return this.requestExt(post, 'auto');
 	}
 
-	public function requestExt(post : Bool, responseEncoding : String) {
+	public function requestExt(post : Bool, responseEncoding : String, encodedParameters : String = "") {
 		var me = this;
 		#if (haxe_ver >= "4.0.0")
 			me.responseAsString = null;
@@ -215,6 +215,7 @@ class HttpCustom extends haxe.Http {
 		var uri = postData;
 		if( uri != null && method == 'GET' )
 			method = 'POST';
+		if (uri == null && encodedParameters != "") uri = encodedParameters;
 		if (uri == null) for( p in params ) {
 			if( uri == null )
 				uri = "";

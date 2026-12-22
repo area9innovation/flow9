@@ -14,7 +14,7 @@ test('Node receives ordered GET and form fields and custom and streaming DELETE 
 	const root = path.resolve(__dirname, '../../..');
 	fs.copyFileSync(path.join(__dirname, 'client.flow'), path.join(dir, 'client.flow'));
 	execFileSync(path.join(root, 'bin/flowc1'), ['server=0', 'client.flow', 'es6=client.js', 'nodejs=1',
-		'jslibrary=sendDeleteFixture,sendPairsFixture', `bin-dir=${path.join(root, 'bin')}`, `I=${path.join(root, 'lib')}`], {cwd: dir, stdio: 'inherit'});
+		'jslibrary=sendDeleteFixture,sendPairsFixture,sendKeyFixture,fieldFixtureRunning', `bin-dir=${path.join(root, 'bin')}`, `I=${path.join(root, 'lib')}`], {cwd: dir, stdio: 'inherit'});
 	const client = require(path.join(dir, 'client.js'));
 	const received = [];
 	const server = http.createServer((req, res) => {
@@ -60,9 +60,32 @@ test('Node receives ordered GET and form fields and custom and streaming DELETE 
 		}
 		await check(pairs);
 		for (const invalid of [['\ud800x', ''], ['', 'x\udc00y']]) {
-			assert.throws(() => send([...pairs.slice(0, 10), invalid], () => {}), URIError);
+			const errors = [];
+			send([...pairs.slice(0, 10), invalid], e => errors.push(e));
+			assert.equal(errors.length, 1);
+			assert.match(errors[0], /URIError/);
 		}
 		await check(pairs);
+	});
+	await t.test('public requests reject malformed names before opening a transport or starting a timer', async t => {
+		const timers = t.mock.method(global, 'setInterval');
+		for (const streaming of [false, true]) for (const method of ['GET', 'POST', 'DELETE']) for (const timeout of [0, 5000]) {
+			const send = (key, done) => client.sendKeyFixture('https://fixture.invalid/form', method, streaming, timeout, key, done);
+			for (const key of ['ok', '\ud83d', 'ok']) {
+				const calls = [], armed = timers.mock.callCount(), opened = https.request.mock.callCount();
+				if (key === 'ok') {
+					await new Promise(resolve => send(key, s => { calls.push(s); resolve(); }));
+					assert.deepEqual(calls, [200]);
+					assert.ok(received.shift());
+				} else {
+					send(key, s => calls.push(s));
+					assert.deepEqual(calls, [0]);
+					assert.equal(timers.mock.callCount(), armed);
+					assert.equal(https.request.mock.callCount(), opened);
+				}
+				assert.equal(client.fieldFixtureRunning(), 0);
+			}
+		}
 	});
 	for (const streaming of [false, true]) for (const raw of [false, true]) {
 		const bytes = Buffer.from(raw ? 'note=é😀' : 'leaf=a%20b&leaf=%25%2B');
@@ -81,4 +104,32 @@ test('Node receives ordered GET and form fields and custom and streaming DELETE 
 			}
 		}
 	}
+	await t.test('NW.js keeps Unicode URLs, escapes and dot segments, and cleans up setup failures', async () => {
+		execFileSync(path.join(root, 'bin/flowc1'), ['server=0', 'client.flow', 'es6=nw.js', 'nwjs=1',
+			'jslibrary=sendPairsFixture', 'jslibraryobject=nwFixture', `bin-dir=${path.join(root, 'bin')}`, `I=${path.join(root, 'lib')}`], {cwd: dir, stdio: 'inherit'});
+		// Stub the desktop host while exercising the generated NW.js transport and Node parser.
+		const location = new URL('https://fixture.invalid/'), pending = new Set();
+		const host = {
+			location, document: {location}, XMLHttpRequest: class {}, localStorage: {getItem: () => null},
+			console, process, Buffer, URL, nwFixture: {},
+			require: name => name === 'nw.gui' ? {App: {argv: []}} : require(name),
+			setInterval(fn) { pending.add(fn); return fn; }, clearInterval(fn) { pending.delete(fn); }
+		};
+		host.window = host.global = host;
+		for (const n of ['getUserAgent', 'getBrowser', 'getVersion', 'getResolution', 'getDeviceType']) host[n] = () => 'desktop';
+		require('node:vm').runInNewContext(fs.readFileSync(path.join(dir, 'nw.js'), 'utf8'), host);
+		const send = (url, post, done) => host.nwFixture.sendPairsFixture(url, post, [['tag', 'x']], done);
+		for (const post of [false, true]) {
+			const url = 'https://fixture.invalid/a/../東京/%2F/café?old=茶&v=%20#part';
+			assert.equal(await new Promise(done => send(url, post, done)), 'ok');
+			const req = received.shift();
+			assert.equal(req.url, '/a/../%E6%9D%B1%E4%BA%AC/%2F/caf%C3%A9?old=%E8%8C%B6&v=%20' + (post ? '' : '&tag=x'));
+			assert.equal(req.body.toString(), post ? 'tag=x' : '');
+		}
+		const results = [];
+		send('https://[bad/', false, e => results.push(e));
+		assert.equal(results.length, 1);
+		assert.match(results[0], /Invalid URL/i);
+		assert.equal(pending.size, 0);
+	});
 });
