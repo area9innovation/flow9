@@ -44,17 +44,6 @@ class HttpSupport {
 		return  binflow_pos > 0 && (q_pos > 0 ? binflow_pos < q_pos : true);
 	}
 
-	public static function parseResponseHeaders(raw : String) : Array<Array<String>> {
-		var result = [];
-		if (raw != null) for (line in raw.split("\r\n")) {
-			var colon = line.indexOf(":");
-			if (colon <= 0) continue;
-			var name = StringTools.trim(line.substr(0, colon));
-			if (name != "") result.push([name, StringTools.trim(line.substr(colon + 1))]);
-		}
-		return result;
-	}
-
 	private static function doBinflowHttpRequest(url : String, onDataFn : String -> Void, onErrorFn : String -> Void, onProgressFn : Float -> Float -> Void, onStatusFn : Int -> Void) : Void {
 		var xhr = untyped __js__ ('new XMLHttpRequest();');
 		xhr.open("GET", url, true);
@@ -87,6 +76,17 @@ class HttpSupport {
 		xhr.addEventListener("error", function(e : Dynamic) { onErrorFn("IO error"); }, false);
 		if (onProgressFn != null) xhr.addEventListener("progress", function(e : Dynamic) { if (e.lengthComputable) onProgressFn(e.loaded, e.total); }, false);
 		xhr.send(null);
+	}
+
+	public static function parseResponseHeaders(raw : String) : Array<Array<String>> {
+		var result = [];
+		if (raw != null) for (line in raw.split("\r\n")) {
+			var colon = line.indexOf(":");
+			if (colon <= 0) continue;
+			var name = StringTools.trim(line.substr(0, colon));
+			if (name != "") result.push([name, StringTools.trim(line.substr(colon + 1))]);
+		}
+		return result;
 	}
 
 	public static function enableCORSCredentials(enabled : Bool) : Void {
