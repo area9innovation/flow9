@@ -212,35 +212,34 @@ class FlowFileSystem {
 		return d;
 	}
 
-	private static function normalizeFileType(fileType : String) : String {
-		var type = StringTools.trim(fileType).toLowerCase();
-		return switch (type) {
-			case "*", "*.*", ".*", "*.": "*";
-			case "", ".": "";
-			default:
-				if (type.charAt(0) == "*" && type.charAt(1) == ".") type.substring(1)
-				else if (type.charAt(0) == "." || type.indexOf("/") >= 0) type
-				else "." + type;
-		};
-	}
-
-	private static function matchesExtension(fileName : String, extensions : Array<String>, compound : Array<String>) : Bool {
-		var name = fileName.toLowerCase();
-		var dot = name.lastIndexOf(".");
-		if (dot >= 0 && extensions.indexOf(name.substring(dot)) >= 0) return true;
-		for (suffix in compound) {
-			if (StringTools.endsWith(name, suffix)) return true;
+	// An empty result means unrestricted, including when every entry was blank or a lone dot.
+	private static function normalizeFileTypes(fileTypes : Array<String>) : Array<String> {
+		var types = [];
+		for (fileType in fileTypes) {
+			var type = StringTools.trim(fileType).toLowerCase();
+			switch (type) {
+				case "*", "*.*", ".*", "*.": return [];
+				case "", ".": continue;
+				default:
+					if (StringTools.startsWith(type, "*.")) type = type.substring(1);
+					else if (!StringTools.startsWith(type, ".") && type.indexOf("/") < 0) type = "." + type;
+					types.push(type);
+			}
 		}
-		return false;
+		return types;
 	}
 
-	private static function matchesMimeType(mime : String, types : Array<String>, prefixes : Array<String>) : Bool {
-		if (mime == "") return false;
-		var params = mime.indexOf(";");
-		mime = StringTools.trim(params < 0 ? mime : mime.substring(0, params)).toLowerCase();
-		if (types.indexOf(mime) >= 0) return true;
-		for (prefix in prefixes) {
-			if (StringTools.startsWith(mime, prefix)) return true;
+	private static function matchesFileType(file : js.html.File, types : Array<String>) : Bool {
+		var name = file.name.toLowerCase();
+		var mime = StringTools.trim(file.type.split(";")[0]).toLowerCase();
+		for (type in types) {
+			if (StringTools.startsWith(type, ".")) {
+				if (StringTools.endsWith(name, type)) return true;
+			} else if (StringTools.endsWith(type, "/*")) {
+				if (StringTools.startsWith(mime, type.substring(0, type.length - 1))) return true;
+			} else if (type == mime) {
+				return true;
+			}
 		}
 		return false;
 	}
@@ -252,42 +251,16 @@ class FlowFileSystem {
 				checkFilesReady(jsFileInput, maxFiles, fileTypes, callback, nAttempt + 1);
 			}, 100);
 		} else {
-			var allFilesAllowed = fileTypes.length == 0;
-			var extensions = [], compound = [];
-			var mimeTypes = [], mimePrefixes = [];
-			// Only compound suffixes like .tar.gz need full-name comparisons.
-			for (fileType in fileTypes) {
-				var type = normalizeFileType(fileType);
-				if (type == "*") {
-					allFilesAllowed = true;
-					break;
-				}
-				if (type == "") continue;
-				if (type.charAt(0) == ".") {
-					if (type.indexOf(".", 1) >= 0) compound.push(type);
-					else extensions.push(type);
-				} else if (StringTools.endsWith(type, "/*")) {
-					mimePrefixes.push(type.substring(0, type.length - 1));
-				} else {
-					mimeTypes.push(type);
-				}
-			}
-			var checkExtension = extensions.length > 0 || compound.length > 0;
-			var checkMime = mimeTypes.length > 0 || mimePrefixes.length > 0;
+			var types = normalizeFileTypes(fileTypes);
 			var fls : Array<js.html.File> = [];
 
 			for (idx in 0...Math.floor(Math.min(files.length, maxFiles))) {
 				var file = files[idx];
-				if (!allFilesAllowed) {
-					var name = file.name;
-					var matches = (checkExtension && matchesExtension(name, extensions, compound))
-						|| (checkMime && matchesMimeType(file.type, mimeTypes, mimePrefixes));
-					if (!matches) {
-						trace('Invalid file selected: "' + name + '"');
-						continue;
-					}
+				if (types.length == 0 || matchesFileType(file, types)) {
+					fls.push(file);
+				} else {
+					trace('Invalid file selected: "' + file.name + '"');
 				}
-				fls.push(file);
 			}
 			callback(fls);
 			js.Browser.document.body.removeChild(jsFileInput);
@@ -323,8 +296,7 @@ class FlowFileSystem {
 			jsFileInput.multiple = true;
 		}
 
-		var types = fileTypes.map(normalizeFileType).filter(function(type) { return type != ""; });
-		jsFileInput.accept = types.indexOf("*") != -1 ? "" : types.join(",");
+		jsFileInput.accept = normalizeFileTypes(fileTypes).join(",");
 		jsFileInput.value = ""; // force onchange event for the same path
 
 		jsFileInput.onchange = function(e : Dynamic) {

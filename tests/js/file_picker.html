@@ -1,0 +1,63 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Browser file picker types</title>
+<!-- From the repository root, run the following command, then open this page:
+haxe FlowFileSystem -cp platforms/js -cp platforms/common/haxe -D jsruntime -D js-classic -D no-deprecation-warnings -js tests/js/file_picker-local.js
+-->
+<pre id="results">Running…</pre>
+<script src="file_picker-local.js"></script>
+<script>
+const results = document.getElementById('results');
+const selection = new DataTransfer();
+function add(name, type = '') {
+	const file = new File(['sample'], name, { type });
+	selection.items.add(file);
+	return file;
+}
+const compact = add('compact.txt', 'text/plain;charset=utf-8');
+const spaced = add('spaced.txt', 'text/plain ; charset=utf-8');
+const photo = add('photo.JPG', 'image/jpeg');
+const archive = add('notes.TAR.GZ');
+const dotfile = add('.JPG');
+const image = add('noext', 'image/png');
+add('other.gz');
+add('notar.gz');
+add('jpg');
+add('unknown');
+const all = Array.from(selection.files);
+const cases = [
+	...[[], [''], ['', '.'], ['.'], [' \t '], [' ', ' . ', ''], ['*'], ['*.*'], ['.*'], ['*.'], ['*.txt', '*.*']]
+		.map(types => [types, '', all]),
+	...['jpg', '.JPG', '*.Jpg'].map(type => [[type], '.jpg', [photo, dotfile]]),
+	[['', '*.jpg'], '.jpg', [photo, dotfile]],
+	[['', '.', '  ', '*.jpg'], '.jpg', [photo, dotfile]],
+	[['text/plain'], 'text/plain', [compact, spaced]],
+	[['image/*'], 'image/*', [photo, image]],
+	[[' ', ' IMAGE/* ', '.'], 'image/*', [photo, image]],
+	[[' *.Tar.GZ ', 'jpg', 'image/*'], '.tar.gz,.jpg,image/*', [photo, archive, dotfile, image]],
+	[['jpg', 'text/*'], '.jpg,text/*', [compact, spaced], 2],
+	[['jpg'], '.jpg', [], 2]
+];
+
+// Keep the real input and change handler, but suppress the system dialog.
+document.addEventListener('click', event => {
+	if (event.target.type === 'file') event.preventDefault();
+});
+const failures = [];
+for (const [types, accept, expected, limit = all.length] of cases) {
+	const calls = [];
+	FlowFileSystem.openFileDialog(limit, types, files => calls.push(files));
+	const input = document.querySelector('input[type=file]');
+	input.files = selection.files;
+	window.dispatchEvent(new Event('focus'));
+	input.dispatchEvent(new Event('change'));
+	const actual = calls[0] || [];
+	if (input.accept !== accept || calls.length !== 1 || input.isConnected || input.onchange !== null ||
+		actual.length !== expected.length || expected.some((file, i) => actual[i] !== file)) {
+		failures.push(`${JSON.stringify(types)} limit ${limit}: accept="${input.accept}", ` +
+			`${calls.length} callbacks, files: ${actual.map(file => file.name).join(', ')}`);
+	}
+}
+results.textContent = failures.length ? failures.join('\n') : `PASS: ${cases.length} cases`;
+if (failures.length) throw new Error(results.textContent);
+</script>
