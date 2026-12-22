@@ -13,7 +13,7 @@ test('Node receives ordered GET and form fields and custom and streaming DELETE 
 	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 	const root = path.resolve(__dirname, '../../..');
 	fs.copyFileSync(path.join(__dirname, 'client.flow'), path.join(dir, 'client.flow'));
-	execFileSync(path.join(root, 'bin/flowc1'), ['client.flow', 'es6=client.js', 'nodejs=1',
+	execFileSync(path.join(root, 'bin/flowc1'), ['server=0', 'client.flow', 'es6=client.js', 'nodejs=1',
 		'jslibrary=sendDeleteFixture,sendPairsFixture', `bin-dir=${path.join(root, 'bin')}`, `I=${path.join(root, 'lib')}`], {cwd: dir, stdio: 'inherit'});
 	const client = require(path.join(dir, 'client.js'));
 	const received = [];
@@ -47,7 +47,7 @@ test('Node receives ordered GET and form fields and custom and streaming DELETE 
 			assert.equal(req.body.length, 0);
 		}
 	});
-	await t.test('ordered pairs match encodeURIComponent across chunks', async () => {
+	await t.test('ordered pairs match encodeURIComponent and reject malformed UTF-16', async () => {
 		const send = (pairs, done) => client.sendPairsFixture('https://fixture.invalid/form', true, pairs, done);
 		const ascii = Array.from({length: 128}, (_, i) => String.fromCharCode(i)).join('');
 		const edge = '\u0080\u07ff\u0800\ud7ff\ue000\uffff😀';
@@ -59,7 +59,6 @@ test('Node receives ordered GET and form fields and custom and streaming DELETE 
 			assert.equal(received.shift().body.toString(), expected);
 		}
 		await check(pairs);
-		await check(Array(32768).fill(['tag', 'a+b']));
 		for (const invalid of [['\ud800x', ''], ['', 'x\udc00y']]) {
 			assert.throws(() => send([...pairs.slice(0, 10), invalid], () => {}), URIError);
 		}

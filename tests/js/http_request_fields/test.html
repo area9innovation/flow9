@@ -9,29 +9,29 @@ class RecordingXHR {
   open(method, url) { this.method = method; this.url = url; }
   setRequestHeader(key, value) { this.headers.push([key, value]); }
   addEventListener() {}
+  abort() { this.aborted = true; }
   send(body) {
     this.body = body ?? null; window.sent = this;
     this.response = new ArrayBuffer(0); this.responseText = ''; this.status = 200; this.readyState = 4;
     this.onreadystatechange?.();
-	this.onload?.();
+    this.onload?.();
   }
   getAllResponseHeaders() { return ''; }
 }
 const RealXHR = window.XMLHttpRequest;
 function checkFailures() {
-  const set = window.setTimeout, pending = window.__flowPendingRequests, id = window.__flowPendingRequestId;
+  const pending = window.__flowPendingRequests, id = window.__flowPendingRequestId;
   const good = URL.createObjectURL(new Blob(['café'], {type: 'text/plain'}));
   const expired = URL.createObjectURL(new Blob(['expired']));
   URL.revokeObjectURL(expired);
-  const results = [], timers = [];
+  const results = [];
   function check(expected) {
     if (results.join() !== expected || fieldFixture.fieldFixtureRunning() ||
-        Object.keys(window.__flowPendingRequests).length || timers.length) throw Error('completion: '+results);
+        Object.keys(window.__flowPendingRequests).length) throw Error('completion: '+results);
   }
   try {
     window.__flowPendingRequests = {};
     window.__flowPendingRequestId = 0;
-    window.setTimeout = fn => timers.push(fn);
     const done = s => results.push(s);
     fieldFixture.syncRead(good, done);
     check('200');
@@ -53,28 +53,27 @@ function checkFailures() {
     check('200,0,200,0,Error: send failed');
   } finally {
     URL.revokeObjectURL(good);
-    window.setTimeout = set; window.XMLHttpRequest = RealXHR;
+    window.XMLHttpRequest = RealXHR;
     window.__flowPendingRequests = pending; window.__flowPendingRequestId = id;
   }
 }
 function checkTimeouts() {
-  const set = window.setTimeout, clear = window.clearTimeout;
+  // haxe.Timer.delay uses an interval and stops it on the first tick.
+  const set = window.setInterval, clear = window.clearInterval;
   let now = 0, nextId = 0;
   const alarms = new Map(), requests = [], results = [];
   function wake() {
-    if (alarms.size !== 1) throw Error('expected a single pending alarm');
-    const [id, alarm] = alarms.entries().next().value;
-    alarms.delete(id);
+    const alarm = alarms.values().next().value;
     now = alarm.at;
     alarm.run();
   }
   try {
-    window.setTimeout = (run, delay) => { alarms.set(++nextId, {at: now + delay, run}); return nextId; };
-    window.clearTimeout = id => alarms.delete(id);
-    performance.now = () => now;
+    window.setInterval = (run, delay) => { alarms.set(++nextId, {at: now + delay, run}); return nextId; };
+    window.clearInterval = id => alarms.delete(id);
+    checkFailures();
+    if (alarms.size) throw Error('timer left after failure');
     window.XMLHttpRequest = class extends RecordingXHR {
       send() { requests.push(this); }
-      abort() { this.aborted = true; }
       complete() { super.send(''); }
     };
     const start = () => fieldFixture.sendDeleteFixture(false, false, [], s => results.push(s));
@@ -82,13 +81,14 @@ function checkTimeouts() {
     now += 100;
     start(); start();
     requests[2].complete();
+    if (alarms.size !== 2) throw Error('expected two pending requests');
     wake();
     if (results.join() !== '200,408' || !requests[0].aborted || requests[1].aborted) throw Error('first deadline');
     wake();
     if (results.join() !== '200,408,408' || !requests[1].aborted) throw Error('second deadline');
     start(); requests[3].complete();
     if (results.join() !== '200,408,408,200' || alarms.size || fieldFixture.fieldFixtureRunning()) throw Error('timeout cleanup');
-    // Include time spent in send(), even if the watchdog is armed on return.
+    // Include time spent in send().
     window.XMLHttpRequest = class extends RecordingXHR {
       send() { now += 250; }
       abort() {}
@@ -97,12 +97,10 @@ function checkTimeouts() {
     start(); wake();
     if (now !== started + 1200000 || results[4] !== 408 || alarms.size) throw Error('setup time');
     window.XMLHttpRequest = RecordingXHR;
-    const before = nextId;
     start(); fieldFixture.sendSimpleFixture('/form', true);
-    if (nextId !== before || results[5] !== 200 || fieldFixture.fieldFixtureRunning()) throw Error('synchronous completion');
+    if (alarms.size || results[5] !== 200 || fieldFixture.fieldFixtureRunning()) throw Error('synchronous completion');
   } finally {
-    delete performance.now;
-    window.setTimeout = set; window.clearTimeout = clear; window.XMLHttpRequest = RealXHR;
+    window.setInterval = set; window.clearInterval = clear; window.XMLHttpRequest = RealXHR;
   }
 }
 window.XMLHttpRequest = RecordingXHR;
@@ -139,12 +137,21 @@ try {
     const types = sent.headers.filter(([k]) => k.toLowerCase() === 'content-type').map(h => h[1]);
     if (JSON.stringify(types) !== JSON.stringify(expected ? [expected] : [])) throw Error('streaming content type: '+types);
   }
+  const reports = [];
+  const remove = fieldFixture.watchCrashes(message => reports.push(message));
+  try {
+    const fail = () => { throw Error('callback failure'); };
+    fieldFixture.sendPairsFixture('/form', true, [], fail);
+    fieldFixture.sendDeleteFixture(false, false, [], fail);
+    if (reports.length !== 2 || !reports[0].includes('[HTTP onData]') || !reports[1].includes('[HTTP onResponse]'))
+      throw Error('expected one crash report per callback');
+  } finally { remove(); }
   window.XMLHttpRequest = RealXHR;
   const before = fieldFixture.fieldFixtureRunning();
   const statuses = [];
   fieldFixture.binflowHeaderFixture(s => statuses.push(s));
   if (JSON.stringify(statuses) !== '[0]' || fieldFixture.fieldFixtureRunning() !== before) throw Error('binflow header failure');
-  checkFailures();
-  Promise.resolve().then(checkTimeouts).then(() => result.textContent = 'PASS', e => result.textContent = 'FAIL: '+e);
+  checkTimeouts();
+  result.textContent = 'PASS';
 } catch (e) { result.textContent = 'FAIL: '+e; }
 </script>

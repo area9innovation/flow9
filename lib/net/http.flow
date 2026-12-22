@@ -689,11 +689,14 @@ httpCustomRequestBase(
 	addNoCacheTimestamp : bool,
 	responseEncoding : ResponseEncoding
 ) -> void {
+	isPHPRequest = endsWith(url, ".php");
+	noCacheTimestamp = KeyValue("t", d2s(timestamp()));
 	params = switch(data : RequestData) {
-		RequestParameters(params):
-			if (addNoCacheTimestamp && endsWith(url, ".php")) arrayPush(params, KeyValue("t", d2s(timestamp()))) else params;
+		RequestParameters(params): ifArrayPush(params, isPHPRequest && addNoCacheTimestamp, noCacheTimestamp);
 		default: [];
 	}
+
+	headers2 = ifArrayPush(headers, isPHPRequest && addNoCacheTimestamp && !isSameStructType(data, RequestParameters([])), noCacheTimestamp);
 
 	payload = switch(data : RequestData) {
 		RequestPayload(body): body;
@@ -738,6 +741,9 @@ httpCustomRequestBase(
 	eitherFn(
 		(^httpRequestArgsUpdater)(args),
 		\argsUpdated -> {
+			// The JS native uses an empty string for both an empty payload and no payload.
+			// Keep a body chosen by the caller, including an empty one, separate from form fields.
+			parameters = if (js && argsUpdated.method != GET() && isSameStructType(data, RequestPayload(""))) [] else argsUpdated.params;
 			onResponse3 = \responseStatus, responseData, responseHeaders -> {
 				argsUpdated.onData(
 					responseStatus,
@@ -745,9 +751,6 @@ httpCustomRequestBase(
 					strings2KeyValues(responseHeaders)
 				);
 			}
-			// The JS native uses an empty string for both an empty payload and no payload.
-			// Keep a body chosen by the caller, including an empty one, separate from form fields.
-			parameters = if (js && argsUpdated.method != GET() && isSameStructType(data, RequestPayload(""))) [] else argsUpdated.params;
 			if (timeout == 0) {
 				httpCustomRequestNative(
 					argsUpdated.url,
