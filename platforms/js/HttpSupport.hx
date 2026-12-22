@@ -313,7 +313,8 @@ class HttpSupport {
 	public static function httpCustomRequestNative(url : String, method : String, headers : Array<Array<String>>,
 		params: Array<Array<String>>, data : String, responseEncoding : String, onResponseFn : Int -> String -> Array<Array<String>> -> Void, async : Bool, ?request : Dynamic = null) : Void {
 
-		if (defaultResponseEncoding != null && responseEncoding == "auto") {
+		// Legacy WTF-8 requests follow the same default as automatic decoding.
+		if (defaultResponseEncoding != null && (responseEncoding == "auto" || responseEncoding == "wtf8")) {
 			responseEncoding = defaultResponseEncoding;
 		}
 
@@ -1253,21 +1254,8 @@ class HttpSupport {
 	}
 
 	public static function setDefaultResponseEncoding (responseEncoding : String) : Void {
-		defaultResponseEncoding = responseEncoding;
-
-		var encodingName = "";
-		if (responseEncoding == "auto") {
-			encodingName = "auto";
-		} else if (responseEncoding == "wtf8") {
-			encodingName = "wtf8";
-		} else if (responseEncoding == "utf8") {
-			encodingName = "utf8";
-		} else if (responseEncoding == "byte") {
-			encodingName = "raw byte";
-		} else {
-			encodingName = "auto";
-		}
-
+		defaultResponseEncoding = responseEncoding == "utf8" || responseEncoding == "byte" ? responseEncoding : "auto";
+		var encodingName = defaultResponseEncoding == "byte" ? "raw byte" : defaultResponseEncoding;
 		Native.println("Default response encoding switched to '" + encodingName + "'");
 	}
 }

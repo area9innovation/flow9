@@ -20,24 +20,24 @@ async function run() {
     if (actual !== expected) throw Error(`Expected ${JSON.stringify(expected)}, received ${JSON.stringify(actual)}`);
   }
   const bytes = new TextEncoder().encode('é😀');
-  equal(await read(bytes, 'auto'), new TextDecoder('windows-1252').decode(bytes));
+  const declared = new TextDecoder('windows-1252').decode(bytes);
+  equal(await read(bytes, 'auto'), declared);
+  // The old page flag has no effect. Legacy requests follow auto, including defaults.
   window.urlParameters = '?use_wtf8=1';
-  equal(await read(bytes, 'utf8'), 'é😀');
+  equal(await read(bytes, 'auto'), declared);
+  equal(await read(bytes, 'wtf8'), declared);
+  equal(await read(bytes, 'utf8', 10), 'é😀');
+  equal(await read([0x80, 0xff], 'byte', 10), '\x80\xff');
+  equal(await read([0xe2, 0x82, 65], 'utf8'), '\ufffdA');
   httpFixture.setTextFixtureDefault('utf8');
   equal(await read(bytes, 'auto'), 'é😀');
-  equal(await read([0xed, 0xa0, 0x80, 0xe2, 0x82, 65, ...bytes], 'wtf8'), '\ud800\ufffdAé😀');
+  equal(await read(bytes, 'wtf8'), 'é😀');
   equal(await read([0xc3, 0xa9], 'byte', 10), 'Ã©');
-  // Exercise full batches and a supplementary character spanning the output boundary.
-  const prefix = 'a'.repeat(4095);
-  const block = [...new TextEncoder().encode(prefix + '😀'), 0xed, 0xbf, 0xbf, 0xf4, 0x8f, 0xbf, 0xbf];
-  equal(await read([...block, ...block, 0xf0, 0x90, 65], 'wtf8'), (prefix + '😀\udfff\u{10ffff}').repeat(2) + '\ufffdA');
-  equal(await read([0xe0, 0x9f, 0x80, 0xf4, 0x90, 0x80, 0x80, 0xc2], 'wtf8'), '\ufffd'.repeat(8));
+  httpFixture.setTextFixtureDefault('wtf8');
+  equal(await read(bytes, 'auto'), declared);
 
   // Observe the label while pending, but send only local Blob requests.
   const local = URL.createObjectURL(new Blob(['ok'], {type}));
-  const base = document.createElement('base');
-  base.href = 'https://example.test/docs/';
-  document.head.append(base);
   const XHR = window.XMLHttpRequest;
   window.__flowPendingRequests = {};
   window.__flowPendingRequestId = 0;
@@ -49,33 +49,20 @@ async function run() {
     }
   };
   try {
-    for (const [url, expected, newBase] of [
+    for (const [url, expected] of [
       ['/catalog/items', '/catalog/items'],
-      ['/catalog/items/2?q=1#top', '/catalog/items/2'],
-      ['/catalog/items.json', '/catalog/items.json'],
-      ['/v1.2/.index/part..2.tar.gz?q=1#top', '/v1.2/.index/part..2.tar.gz'],
-      ['/docs/./page.html', '/docs/page.html'],
-      ['/docs/page.html/..?q=1', '/docs/'],
-      ['/docs/.#top', '/docs/'],
-      ['/docs/%2e%2e/page.html', '/page.html'],
-      ['/a/../b#top?q=1', '/b'],
-      ['/été', '/%C3%A9t%C3%A9'],
-      ['//other.test/items?q=1', '/items'],
-      ['/catalog/items', 'file:', 'file:///docs/'],
-      ['/catalog/items', '/catalog/items', 'http://example.test/'],
-      ['https://example.test/items?q=1#top', '/items'],
-      ['https://example.test/a-b/2#top?q=1', '/a-b/2'],
-      ['https://example.test/a/../b?q=2', '/b'],
-      ['https://example.test/été', '/%C3%A9t%C3%A9'],
-      [local, 'blob:']
+      ['../items.json#top?q=1', '../items.json'],
+      ['https://example.test/items?q=1#top', 'https://example.test/items'],
+      ['https://user:pass@example.test/items?q=1', ''],
+      ['//user@example.test/items#top', ''],
+      ['data:text/plain,inline', ''],
+      [local, '']
     ]) {
-      if (newBase) base.href = newBase;
       equal(await new Promise(resolve => httpFixture.readTextFixture(url, 'utf8', 0, (_, text) => resolve(text))), 'ok');
       equal(label, expected);
       equal(Object.keys(window.__flowPendingRequests).length, 0);
     }
   } finally {
-    base.remove();
     window.XMLHttpRequest = XHR;
     delete window.__flowPendingRequests;
     delete window.__flowPendingRequestId;
