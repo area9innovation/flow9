@@ -216,7 +216,8 @@ class FlowFileSystem {
 	private static function normalizeFileTypes(fileTypes : Array<String>) : Array<String> {
 		var types = [];
 		for (fileType in fileTypes) {
-			var type = StringTools.trim(fileType).toLowerCase();
+			// Native JS trim also removes nonbreaking spaces from pasted filters.
+			var type : String = untyped fileType.trim().toLowerCase();
 			switch (type) {
 				case "*", "*.*", ".*", "*.": return [];
 				case "", ".": continue;
