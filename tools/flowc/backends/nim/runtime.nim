@@ -115,7 +115,9 @@ when not use16BitString:
 func rt_has_utf16_units*(s: RtString, units: int32): bool =
   when use16BitString: return units <= s.len
   else:
-    if units <= s.len div maxBytesPerRune: return true
+    # In Flow UTF-8 text (including separately encoded surrogates), four bytes
+    # per unit is conservative. Preserve this existing constant-time shortcut.
+    if units <= s.len div 4: return true
     if units > s.len: return false
     return rt_prefix_has_utf16_units(s, int(units))
 
