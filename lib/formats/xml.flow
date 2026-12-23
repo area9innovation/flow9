@@ -861,7 +861,7 @@ collectMarkupTokens(xml : string, strategy : [XmlParsingOption], htmlTags : bool
 					Some(children): children;
 					None(): collectXmlEvents(substring(xml, ^resume, b.end - ^resume), strategy);
 				};
-				node = buildXmlTree(body, 0, keepComments, XmlBuildFrame(tag, attrs, makeList()), true);
+				node = buildXmlTree(body, 0, keepComments, XmlBuildFrame(tag, attrs, makeList()), makeList(), true);
 				rlistPush(list, node.first);
 				close = findTagEnd(xml, b.end + 2, "", htmlTags);
 				resume := if (close == -1) strlen(xml) else close + 1
@@ -922,7 +922,7 @@ buildXmlRoot(tokens : [XmlTreeToken], index : int, keepComments : bool, text : L
 			XmlElement2(__, __, __): Pair(current, index + 1);
 			XmlEmptyElement(tag, attributes): Pair(XmlElement2(tag, attributes, []), index + 1);
 			XmlElementStart(tag, attributes): buildXmlTree(tokens, index + 1, keepComments,
-				XmlBuildFrame(tag, attributes, makeList()), false);
+				XmlBuildFrame(tag, attributes, makeList()), makeList(), false);
 			XmlTextEvent(t): buildXmlRoot(tokens, index + 1, keepComments, Cons(t, text));
 			XmlEndEvent(): Pair(XmlText(list2string(text)), index + 1);
 			XmlCommentEvent(c): if (keepComments) Pair(XmlComment(c), index + 1)
@@ -936,77 +936,56 @@ buildXmlRoot(tokens : [XmlTreeToken], index : int, keepComments : bool, text : L
 
 XmlBuildFrame(tag : string, attributes : [XmlAttribute], nodes : List<XmlNode2>);
 
-XmlTreeBuilder(tokens : [XmlTreeToken], keepComments : bool, boundedRoot : bool,
-	mutable closeIndex : int, mutable closeTags : Set<string>);
-
-buildXmlTree(tokens : [XmlTreeToken], index : int, keepComments : bool, root : XmlBuildFrame, boundedRoot : bool) -> Pair<XmlElement2, int> {
-	buildXmlTreeFrom(XmlTreeBuilder(tokens, keepComments, boundedRoot, -1, makeSet()), index, root, makeList());
-}
-
 // Preserve the legacy 200-event lookahead for a mismatched closing tag.
-xmlClosePosition(builder : XmlTreeBuilder, index : int, endtag : string) -> int {
-	tokens = builder.tokens;
+xmlClosePosition(tokens : [XmlTreeToken], index : int, endtag : string) -> int {
 	if (index >= length(tokens)) index
 	else switch (tokens[index] : XmlTreeToken) {
 		XmlEndEvent(): index + 1;
 		XmlElementEnd(tag): {
 			if (tag == endtag) index + 1
 			else {
-				// An implicit close retries this token against the parent. Keep the names
-				// seen on the first scan. A match consumes the token, so only a complete
-				// scan can be reused by another frame at this index.
-				if (builder.closeIndex == index) {
-					if (containsSet(builder.closeTags, endtag)) -1 else index;
-				} else {
-					builder.closeIndex ::= index;
-					builder.closeTags ::= makeSet();
-					end = min(index + 200, length(tokens));
-					pos = countUntil(index + 1, end, \i -> switch (tokens[i] : XmlTreeToken) {
-						XmlElementEnd(t): if (t == endtag) true else {
-							builder.closeTags ::= insertSet(builder.closeTags, t);
-							false;
-						}
-						default: false;
-					});
-					// No matching end shortly: close implicitly without consuming this token.
-					if (pos == end) index else -1;
-				}
+				e = min(index + 200, length(tokens));
+				c = countUntil(index + 1, e, \i -> switch (tokens[i] : XmlTreeToken) {
+					XmlElementEnd(t): t == endtag;
+					default: false;
+				});
+				// No matching end shortly: close implicitly without consuming this token.
+				if (c == e) index else -1;
 			}
 		}
 		default: -1;
 	}
 }
 
-buildXmlTreeFrom(builder : XmlTreeBuilder, index : int, frame : XmlBuildFrame, parents : List<XmlBuildFrame>) -> Pair<XmlElement2, int> {
-	tokens = builder.tokens;
+buildXmlTree(tokens : [XmlTreeToken], index : int, keepComments : bool, frame : XmlBuildFrame, parents : List<XmlBuildFrame>, boundedRoot : bool) -> Pair<XmlElement2, int> {
 	// For an isolated body, only its source boundary closes the root; even a stray
 	// end tag inside it must not discard the text that follows.
-	close = if (builder.boundedRoot && isEmptyList(parents) && index < length(tokens)) -1 else xmlClosePosition(builder, index, frame.tag);
+	close = if (boundedRoot && isEmptyList(parents) && index < length(tokens)) -1 else xmlClosePosition(tokens, index, frame.tag);
 	if (close >= 0) {
 		node = XmlElement2(frame.tag, frame.attributes, list2array(frame.nodes));
 		switch (parents) {
 			EmptyList(): Pair(node, close);
-			Cons(parent, rest): buildXmlTreeFrom(builder, close,
-				XmlBuildFrame(parent.tag, parent.attributes, Cons(node, parent.nodes)), rest);
+			Cons(parent, rest): buildXmlTree(tokens, close, keepComments,
+				XmlBuildFrame(parent.tag, parent.attributes, Cons(node, parent.nodes)), rest, boundedRoot);
 		}
 	} else {
 		current = tokens[index];
 		switch (current : XmlTreeToken) {
-			XmlElement2(__, __, __): buildXmlTreeFrom(builder, index + 1,
-				XmlBuildFrame(frame.tag, frame.attributes, Cons(current, frame.nodes)), parents);
-			XmlElementStart(tag, attributes): buildXmlTreeFrom(builder, index + 1,
-				XmlBuildFrame(tag, attributes, makeList()), Cons(frame, parents));
-			XmlEmptyElement(tag, attributes): buildXmlTreeFrom(builder, index + 1,
-				XmlBuildFrame(frame.tag, frame.attributes, Cons(XmlElement2(tag, attributes, []), frame.nodes)), parents);
-			XmlTextEvent(text): buildXmlTreeFrom(builder, index + 1,
-				XmlBuildFrame(frame.tag, frame.attributes, Cons(XmlText(text), frame.nodes)), parents);
-			XmlCommentEvent(c): buildXmlTreeFrom(builder, index + 1,
-				XmlBuildFrame(frame.tag, frame.attributes, if (builder.keepComments) Cons(XmlComment(c), frame.nodes) else frame.nodes), parents);
+			XmlElement2(__, __, __): buildXmlTree(tokens, index + 1, keepComments,
+				XmlBuildFrame(frame.tag, frame.attributes, Cons(current, frame.nodes)), parents, boundedRoot);
+			XmlElementStart(tag, attributes): buildXmlTree(tokens, index + 1, keepComments,
+				XmlBuildFrame(tag, attributes, makeList()), Cons(frame, parents), boundedRoot);
+			XmlEmptyElement(tag, attributes): buildXmlTree(tokens, index + 1, keepComments,
+				XmlBuildFrame(frame.tag, frame.attributes, Cons(XmlElement2(tag, attributes, []), frame.nodes)), parents, boundedRoot);
+			XmlTextEvent(text): buildXmlTree(tokens, index + 1, keepComments,
+				XmlBuildFrame(frame.tag, frame.attributes, Cons(XmlText(text), frame.nodes)), parents, boundedRoot);
+			XmlCommentEvent(c): buildXmlTree(tokens, index + 1, keepComments,
+				XmlBuildFrame(frame.tag, frame.attributes, if (keepComments) Cons(XmlComment(c), frame.nodes) else frame.nodes), parents, boundedRoot);
 			// xmlClosePosition left a stray end tag, whose own element closes shortly after
-			XmlElementEnd(__): buildXmlTreeFrom(builder, index + 1, frame, parents);
-			XmlProcessingEvent(__, __): buildXmlTreeFrom(builder, index + 1, frame, parents);
+			XmlElementEnd(__): buildXmlTree(tokens, index + 1, keepComments, frame, parents, boundedRoot);
+			XmlProcessingEvent(__, __): buildXmlTree(tokens, index + 1, keepComments, frame, parents, boundedRoot);
 			// Not reached: the parse functions drop end events before building the tree
-			XmlEndEvent(): buildXmlTreeFrom(builder, index + 1, frame, parents);
+			XmlEndEvent(): buildXmlTree(tokens, index + 1, keepComments, frame, parents, boundedRoot);
 		}
 	}
 }
