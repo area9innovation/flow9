@@ -137,44 +137,25 @@ svgNode2Form(node : XmlNode, style : [SvgStyle]) -> Form {
 }
 
 svgCacheCapacity = 128;
-svgCacheSourceBudget = 1048576;
-svgCacheMaxSource = 65536;
 SvgCache(
 	forms : Tree<Pair<string, [SvgStyle]>, Form>,
-	// In insertion order. Each style variant counts its full source length.
-	keys : [Pair<string, [SvgStyle]>],
-	sourceUnits : int
+	// Oldest first. Cache hits leave the insertion order unchanged.
+	keys : [Pair<string, [SvgStyle]>]
 );
-svgGlobalCache : ref SvgCache = ref SvgCache(makeTree(), [], 0);
-
-makeSvgCacheRoom(cache : SvgCache, units : int) -> SvgCache {
-	overBudget = cache.sourceUnits + units > svgCacheSourceBudget;
-	if (!overBudget && length(cache.keys) < svgCacheCapacity) cache
-	else {
-		// Evict the oldest entry for a slot. For source space, free the most
-		// units per eviction (oldest on ties) so one chart need not displace many icons.
-		index = if (overBudget) findiExtreme(cache.keys, \a, b -> i2d(strlen(a.first) - strlen(b.first))) else 0;
-		key = cache.keys[index];
-		smaller = SvgCache(removeFromTree(cache.forms, key), removeIndex(cache.keys, index), cache.sourceUnits - strlen(key.first));
-		makeSvgCacheRoom(smaller, units)
-	}
-}
+svgGlobalCache : ref SvgCache = ref SvgCache(makeTree(), []);
 
 svgString2Form(s : string, style : [SvgStyle]) -> Form {
-	units = strlen(s);
-	if (units > svgCacheMaxSource || length(style) > 8) {
-		svgNode2Form(parseXml2(s), style)
-	} else {
-		key = Pair(s, style);
-		cache = ^svgGlobalCache;
-		switch (lookupTree(cache.forms, key)) {
-			Some(f): f;
-			None(): {
-				form = svgNode2Form(parseXml2(s), style);
-				room = makeSvgCacheRoom(cache, units);
-				svgGlobalCache := SvgCache(setTree(room.forms, key, form), arrayPush(room.keys, key), room.sourceUnits + units);
-				form
-			}
+	key = Pair(s, style);
+	cache = ^svgGlobalCache;
+	switch (lookupTree(cache.forms, key)) {
+		Some(f): f;
+		None(): {
+			form = svgNode2Form(parseXml2(s), style);
+			full = length(cache.keys) == svgCacheCapacity;
+			forms = if (full) removeFromTree(cache.forms, cache.keys[0]) else cache.forms;
+			keys = if (full) tail(cache.keys) else cache.keys;
+			svgGlobalCache := SvgCache(setTree(forms, key, form), arrayPush(keys, key));
+			form
 		}
 	}
 }
