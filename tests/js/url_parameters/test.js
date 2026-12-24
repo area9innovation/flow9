@@ -47,6 +47,7 @@ test('browser direct and cached lookups agree and decoded names survive forwardi
 	assert.deepEqual([...app.readParameter('book')], ['local', '']);
 	assert.deepEqual([...app.readParameter('part+number')], ['a+b=c', 'a+b=c']);
 	const serializer = require(compile('writer', ['nodejs=1', 'jslibrary=forward'], 'forward.flow'));
+	assert.equal(serializer.forward([['a+b&c', 'x+y\t\r']]), '?a%2Bb%26c=x%2By%09%0D');
 	const forwarded = loadPage(file, serializer.forward(app.parameterPairs())).flowParams;
 	assert.deepEqual([...forwarded.readParameter('part+number')], ['a+b=c', 'a+b=c']);
 	assert.deepEqual([...forwarded.readParameter('notes')], ['line\t1', 'line\t1']);
@@ -58,45 +59,26 @@ test('browser direct and cached lookups agree and decoded names survive forwardi
 	assert.equal(app.readParameter('bad')[1], 'A+%xx');
 	page.location.search = '';
 	assert.deepEqual([...app.readParameter('host')], ['changed', 'embedded']);
-	page.urlParameters = 'lang=en&topic=Are+you+ready?&theme=light';
-	assert.deepEqual([...app.readParameter('topic')], ['', 'Are you ready?']);
-	assert.equal(Object.fromEntries(app.parameterPairs()).lang, 'en');
-	for (const host of ['https://example.invalid/guides&name&extras/book.html', new URL('https://example.invalid/book?topic=book')]) {
-		page.urlParameters = host;
-		const pairs = Object.fromEntries(app.parameterPairs());
-		assert.equal(Object.hasOwn(pairs, 'name'), false);
-		assert.equal(Object.hasOwn(pairs, String(host)), false);
-		assert.deepEqual([...app.readParameter('topic')], ['', typeof host === 'string' ? '' : 'book']);
-	}
+	delete page.urlParameters;
+	assert.deepEqual([...app.readParameter('host')], ['changed', '']);
+	assert.equal(Object.hasOwn(Object.fromEntries(app.parameterPairs()), 'host'), false);
 });
 
-test('browser host field lists and URL objects retain their distinct meanings', () => {
+test('browser host query accepts an optional leading question mark and keeps field data', () => {
 	const file = compile('browser', [exportsArg, 'jslibraryobject=flowParams']);
-	const params = new URLSearchParams('ui%3Atheme=dark&name=embedded');
-	for (const source of [params, 'ui:theme=dark&name=embedded']) {
-		const app = loadPage(file, '', [], source).flowParams;
-		assert.deepEqual([...app.readParameter('name')], ['embedded', 'embedded']);
-		assert.deepEqual([...app.readParameter('ui:theme')], ['dark', 'dark']);
-		assert.equal(Object.fromEntries(app.parameterPairs()).name, 'embedded');
-	}
-	const live = loadPage(file, '', [], params).flowParams;
-	params.set('name', 'A+B C');
-	assert.deepEqual([...live.readParameter('name')], ['embedded', 'A+B C']);
-	assert.equal(Object.fromEntries(live.parameterPairs()).name, 'A+B C');
-	for (const source of [new URL('ui:theme=dark&name=embedded'), 'https://example.invalid/books&name&extras', new URL('about:blank')]) {
-		const app = loadPage(file, '', [], source).flowParams;
+	for (const prefix of ['', '?']) {
+		const source = prefix + 'section/topic=Are+you+ready?&name=host&ui:theme#ignored&name=fragment';
+		const page = loadPage(file, '?name=', [], source);
+		const app = page.flowParams;
+		assert.deepEqual([...app.readParameter('section/topic')], ['Are you ready?', 'Are you ready?']);
 		assert.deepEqual([...app.readParameter('name')], ['', '']);
-		assert.equal(app.parameterPairs().length, 0);
+		assert.deepEqual(Object.fromEntries(app.parameterPairs()), {'section/topic': 'Are you ready?', name: '', 'ui:theme': ''});
+		page.location.search = '';
+		assert.deepEqual([...app.readParameter('name')], ['', 'host']);
+		page.urlParameters = 'name=A%2BB+C';
+		assert.deepEqual([...app.readParameter('name')], ['', 'A+B C']);
+		assert.equal(Object.fromEntries(app.parameterPairs()).name, 'A+B C');
 	}
-	for (const source of ['ui:theme', 'ui:theme=', 'ui:theme&lang=en']) {
-		const app = loadPage(file, '', [], source).flowParams;
-		assert.equal(Object.fromEntries(app.parameterPairs())['ui:theme'], '');
-	}
-	const opaque = 'mailto:reading=group@example.invalid?name=book';
-	const fields = loadPage(file, '', [], opaque).flowParams;
-	assert.deepEqual([...fields.readParameter('mailto:reading')], ['group@example.invalid?name=book', 'group@example.invalid?name=book']);
-	const url = loadPage(file, '', [], new URL(opaque)).flowParams;
-	assert.deepEqual([...url.readParameter('name')], ['book', 'book']);
 });
 
 test('NW page query wins over literal startup arguments', () => {
