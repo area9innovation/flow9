@@ -8,6 +8,7 @@ class MathJaxClip extends NativeWidgetClip {
 	private static var mathJaxReady : Promise<Bool>;
 	private static var loaded = false;
 	private static var pending : js.lib.Map<MathJaxClip, String>;
+	private var disposed = false;
 
 	public function new(laTeX : String) {
 		super();
@@ -40,6 +41,8 @@ class MathJaxClip extends NativeWidgetClip {
 	}
 
 	public override function destroy(?options : EitherType<Bool, DestroyOptions>) : Void {
+		// Pixi can destroy a child without Native.deleteNative setting its destroyed flag.
+		disposed = true;
 		if (pending != null) pending.delete(this);
 		super.destroy(options);
 	}
@@ -86,7 +89,7 @@ class MathJaxClip extends NativeWidgetClip {
 	}
 
 	public static function updateMathJaxClip(clip: Dynamic, latex: String) : Void {
-		if (clip.destroyed || clip.nativeWidget == null) return;
+		if (clip.disposed || clip.destroyed || clip.nativeWidget == null) return;
 		if (!loaded || (pending != null && pending.has(clip))) {
 			clip.queueRender(latex);
 			return;
@@ -97,12 +100,12 @@ class MathJaxClip extends NativeWidgetClip {
 			untyped __js__ ("window['MathJax'].texReset()");
 			var options = untyped __js__ ("window['MathJax'].getMetricsFor(output)");
 			untyped __js__ ("MathJax.tex2chtmlPromise(latex, options).then(function (node) {
-				if (clip.destroyed || clip.nativeWidget !== output) return;
+				if (clip.disposed || clip.destroyed || clip.nativeWidget !== output) return;
 				output.appendChild(node);
 				window['MathJax'].startup.document.clear();
 				window['MathJax'].startup.document.updateDocument();
 				setTimeout(function() {
-					if (!clip.destroyed && clip.nativeWidget === output) clip.updateMathJaxSize();
+					if (!clip.disposed && !clip.destroyed && clip.nativeWidget === output) clip.updateMathJaxSize();
 				}, 0);
 			})");
 			output.classList.add("mathJax-nativeWidget");

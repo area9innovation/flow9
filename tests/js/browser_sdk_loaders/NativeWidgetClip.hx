@@ -2,7 +2,6 @@
 class NativeWidgetClip {
     public var nativeWidget : js.html.Element;
     public var isNativeWidget : Bool;
-    public var destroyed = false;
     public var resizes = 0;
     public function new() {}
     public function createNativeWidget() {
@@ -12,8 +11,7 @@ class NativeWidgetClip {
     public function setWidth(width : Float) {}
     public function setHeight(height : Float) {}
     public function destroy(?options : haxe.extern.EitherType<Bool, pixi.core.display.DisplayObject.DestroyOptions>) {
-        destroyed = true;
+        // Pixi destroys children recursively without Native.deleteNative's flag or widget cleanup.
         nativeWidget.remove();
-        nativeWidget = null;
     }
 }

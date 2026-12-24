@@ -86,27 +86,36 @@ test('MathJax shares one pinned load, rejects mismatched bytes and retries with 
   ])), [[1, 1, 1, 0], [1, 1, 1, 0], [1, 1, 0, 1]]);
 });
 
-test('MathJax waits for startup and ignores clips destroyed before or during conversion', async t => {
+test('MathJax waits for startup and ignores recursively destroyed clips through deferred resize', async t => {
   const page = await openPage(t);
   await page.evaluate(() => {
-    window.converted = [];
+    window.converted = []; window.finish = {}; window.clears = 0;
     window.MathJax = {
-      startup: {promise: new Promise(resolve => window.start = resolve), document: {clear() {}, updateDocument() {}}},
+      startup: {promise: new Promise(resolve => window.start = resolve), document: {clear() { clears++; }, updateDocument() {}}},
       texReset() {}, getMetricsFor() {},
       tex2chtmlPromise(text) {
         converted.push(text);
-        return new Promise(resolve => window.finish = () => resolve(document.createElement('span')));
+        return new Promise(resolve => finish[text] = () => resolve(document.createElement('span')));
       }
     };
-    makeMath('removed').destroy();
+    const removed = makeMath('removed');
+    removed.destroy(); updateMath(removed, 'stale');
     window.clip = makeMath('a'); window.output = clip.nativeWidget;
     updateMath(clip, 'b');
+    window.sizing = makeMath('c'); window.sizedOutput = sizing.nativeWidget;
   });
   assert.deepEqual(await page.evaluate(() => converted), []);
   await page.evaluate(() => start());
-  await page.waitForFunction(() => window.finish);
-  await page.evaluate(() => { clip.destroy(); finish(); });
-  assert.deepEqual(await page.evaluate(() => [converted, output.childElementCount, clip.resizes]), [['b'], 0, 0]);
+  await page.waitForFunction(() => finish.b && finish.c);
+  const result = await page.evaluate(async () => {
+    clip.destroy(); finish.b();
+    finish.c();
+    await Promise.resolve(); // c was appended, but its resize timer hasn't fired yet.
+    sizing.destroy();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    return [converted, clears, output.childElementCount, clip.resizes, sizedOutput.childElementCount, sizing.resizes];
+  });
+  assert.deepEqual(result, [['b', 'c'], 1, 0, 0, 1, 0]);
 });
 
 test('both pinned Firebase scripts reject mismatched bytes without reporting readiness', async t => {
