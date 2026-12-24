@@ -3,6 +3,10 @@
 import js.node.Http;
 import js.node.Https;
 import js.node.http.IncomingMessage;
+import js.node.http.ClientRequest;
+import js.node.url.URL;
+import js.node.Buffer;
+import js.node.StringDecoder;
 
 import js.node.Url;
 
@@ -174,6 +178,106 @@ class HttpSupport {
 			auth: options.auth
 		};
 	}
+
+	private static function ignoreRedirectError(error : js.lib.Error) {}
+
+	// Follow the redirects supported by each native using a single cancellable request chain.
+	private static function sendNodeRequest(options : HttpsRequestOptions, body : String, follow302 : Bool,
+		onResponse : IncomingMessage -> Float -> Void, onError : String -> Void) : Void -> Void {
+		var limit = 0.0;
+		var setting = js.Node.process.env["FLOW_HTTP_MAX_RESPONSE_BYTES"];
+		if (setting != null && setting != "") {
+			limit = Std.parseFloat(setting);
+			if (~/[^0-9]/.match(setting) || !Math.isFinite(limit) || limit > 9007199254740991.0) {
+				onError("Invalid FLOW_HTTP_MAX_RESPONSE_BYTES");
+				return function() {};
+			}
+		}
+		var active : ClientRequest = null;
+		var hops = 0;
+		function send(current : HttpsRequestOptions) {
+			var req : ClientRequest = null;
+			var received = false;
+			function requestError(error : js.lib.Error) {
+				if (active == req && !received) {
+					active = null;
+					onError(error.message);
+				}
+			}
+			function receive(response : IncomingMessage) {
+				if (active != req) {
+					response.destroy();
+					return;
+				}
+				var location : String = untyped response.headers.location;
+				if (location == null || (response.statusCode != 301 && !(follow302 && response.statusCode == 302))) {
+					received = true;
+					onResponse(response, limit);
+					return;
+				}
+
+				active = null;
+				// A discarded hop can still emit errors. Don't let its listener retain
+				// the active request and its response body through the shared chain.
+				req.removeListener('error', requestError);
+				req.on('error', ignoreRedirectError);
+				// Let Node release an empty response back to its agent. Never wait for
+				// an intermediate body of unknown or nonzero length.
+				if (response.headers["content-length"] == "0" && response.headers["transfer-encoding"] == null)
+					response.resume();
+				else
+					response.destroy();
+				if (++hops > 10) {
+					onError("Too many HTTP redirects");
+					return;
+				}
+				var hostname = current.hostname == null ? "localhost" : current.hostname;
+				if (hostname.indexOf(":") >= 0) hostname = "[" + hostname + "]";
+				var protocol = current.protocol == null ? "http:" : current.protocol;
+				var path = current.path == null ? "" : current.path;
+				if (!StringTools.startsWith(path, "/")) path = "/" + path;
+				// The base contains no userinfo. Only a destination's own URL supplies auth.
+				var address = protocol + "//" + hostname + ":" + current.port + path;
+				var base = try new URL(address) catch (e : Dynamic) null;
+				var target = try base == null ? null : new URL(location, base) catch (e : Dynamic) null;
+				if (target == null || (target.protocol != "http:" && target.protocol != "https:") ||
+					(protocol == "https:" && target.protocol != "https:")) {
+					onError("Unsupported HTTP redirect destination");
+					return;
+				}
+				var next = try parseUrlToNodeOptions(target.href) catch (e : Dynamic) null;
+				if (next == null) {
+					onError("Invalid HTTP redirect destination");
+					return;
+				}
+				var sameOrigin = base.origin == target.origin;
+				if (!sameOrigin && ((current.method != "GET" && current.method != "HEAD") || body != "")) {
+					onError("Cannot redirect this request to a different origin");
+					return;
+				}
+				next.method = current.method;
+				next.headers = sameOrigin ? current.headers : {};
+				send(next);
+			}
+			try {
+				req = current.protocol == "https:" ? Https.request(current, receive) : Http.request(current, receive);
+				active = req;
+				req.on('error', requestError);
+				if (body != "") req.write(body);
+				req.end();
+			} catch (e : Dynamic) {
+				active = null;
+				if (req != null) req.abort();
+				onError("Could not send HTTP request");
+			}
+		}
+		send(options);
+		return function() {
+			var req = active;
+			active = null;
+			if (req != null) req.abort();
+		};
+	}
 	#end
 
 	public static function httpRequest(url : String, post : Bool, headers : Array<Array<String>>,
@@ -218,43 +322,20 @@ class HttpSupport {
 
 		if (!post) options.path = appendQuery(options.path, query);
 
-		var responseHandler = function(response : IncomingMessage) {
-			response.setEncoding('utf8');
-
-			if (response.statusCode == 301) {
-				// We have to redirect to the correct Location url
-				httpRequest(untyped response.headers.location, post, headers, params, onDataFn, onErrorFn, onStatusFn, request);
-
-				return;
-			}
-
+		var responseHandler = function(response : IncomingMessage, limit : Float) {
 			onStatusFn(response.statusCode);
 
-			var rawData = "";
-			response.on('error', function(error) {
-				onErrorFn(error);
-			}).on('data', function(data) {
-				rawData += data;
-			}).on('end', function(error) {
+			readNodeText(response, options.method, limit, null, function(rawData) {
 				if (response.statusCode >= 200 && response.statusCode < 400)
 					onDataFn(rawData);
 				else
 					onErrorFn(rawData);
-			});
+			}, onErrorFn);
 		};
-		if (options.protocol == "https:") {
-			request = Https.request(options, responseHandler);
-		} else {
-			request = Http.request(options, responseHandler);
-		}
-
-		request.on('error', function(error) {
+		sendNodeRequest(options, post ? query : "", false, responseHandler, function(error) {
 			onStatusFn(0);
-			onErrorFn(error.message);
+			onErrorFn(error);
 		});
-
-		if (post) request.write(query);
-		request.end();
 		#else
 		#if js
 		if (!XMLHttpRequestOverriden) overrideXMLHttpRequest();
@@ -471,43 +552,18 @@ class HttpSupport {
 		}
 		frameDeleteBody(options, headers, data);
 
-		var responseHandler = function(response : IncomingMessage) {
-			response.setEncoding('utf8');
-
-			if (response.statusCode == 301) {
-				// We have to redirect to the correct Location url
-				httpCustomRequestNative(untyped response.headers.location, method, headers, params, data, responseEncoding, onResponseFn, async, request);
-
-				return;
-			}
-
+		var responseHandler = function(response : IncomingMessage, limit : Float) {
 			var responseHeaders : Array<Array<String>> = new Array();
 			for (key in response.headers.keys()) {
 				responseHeaders.push([key, response.headers[key]]);
 			}
 
-			var rawData = "";
-			response.on('error', function(error) {
-				onResponseFn(response.statusCode, error, responseHeaders);
-			}).on('data', function(data) {
-				rawData += data;
-			}).on('end', function(error) {
-				onResponseFn(response.statusCode, rawData, responseHeaders);
-			});
+			readNodeText(response, method, limit, null,
+				function(text) onResponseFn(response.statusCode, text, responseHeaders),
+				function(error) onResponseFn(0, error, responseHeaders));
 		};
 
-		if (options.protocol == "https:") {
-			request = Https.request(options, responseHandler);
-		} else {
-			request = Http.request(options, responseHandler);
-		}
-
-		request.on('error', function(error) {
-			onResponseFn(0, error.message, []);
-		});
-
-		request.write(data);
-		request.end();
+		sendNodeRequest(options, data, false, responseHandler, function(error) onResponseFn(0, error, []));
 		#else
 		var handled = false;	// Whether the request has already completed, failed or timed out
 
@@ -825,16 +881,16 @@ class HttpSupport {
 		// Node.js implementation
 		var options : HttpsRequestOptions = parseUrlToNodeOptions(url);
 		var isCompleted = false;
-		var req = null;
+		var cancelRequest : Void -> Void = null;
 
 		// Create reusable timeout handling functions
 		var timeoutId = null;
 
 		// Function to handle timeout expiration
 		var handleTimeout = function() {
-			if (!isCompleted && req != null) {
+			if (!isCompleted && cancelRequest != null) {
 				isCompleted = true;
-				req.abort();
+				cancelRequest();
 				onErrorFn("Request timed out after " + timeout + "ms");
 			}
 		};
@@ -886,37 +942,8 @@ class HttpSupport {
 		}
 		frameDeleteBody(options, headers, payload);
 
-		// Track accumulated response data
-		var responseData = "";
-
 		// Handle the response
-		var responseHandler = function(response : IncomingMessage) {
-			// Set text encoding
-			response.setEncoding('utf8');
-
-			// Handle redirects
-			if (response.statusCode == 301 || response.statusCode == 302) {
-				if (timeoutId != null) {
-					timeoutId.stop(); // Changed from haxe.Timer.clear(timeoutId)
-				}
-
-				var redirectUrl = null;
-				// Safely access location header
-				var headersObj = response.headers;
-				if (headersObj != null && Reflect.hasField(headersObj, "location")) {
-					redirectUrl = Reflect.field(headersObj, "location");
-				}
-
-				if (redirectUrl != null) {
-					// Follow redirect
-					httpStreamingRequestNative(
-						redirectUrl, method, headers, params, data, responseEncoding,
-						onChunkFn, onCompleteFn, onErrorFn, async, timeout
-					);
-					return; // Exit callback early for redirect
-				}
-			}
-
+		var responseHandler = function(response : IncomingMessage, limit : Float) {
 			// Extract headers
 			var responseHeaders : Array<Array<String>> = [];
 			var headersObj = response.headers;
@@ -929,32 +956,25 @@ class HttpSupport {
 			}
 
 			// Process data chunks as they arrive
-			response.on('data', function(chunk : String) {
+			readNodeText(response, method, limit, function(chunk, loaded) {
 				if (!isCompleted) {
 					// Reset the timeout timer since we received data
 					resetTimeout();
 
-					responseData += chunk;
 					// Call chunk handler with new data and response headers
-					onChunkFn(chunk, responseData.length,
+					onChunkFn(chunk, loaded,
 						(Reflect.hasField(headersObj, "content-length") && Reflect.field(headersObj, "content-length") != null) ?
 						Std.parseFloat(Reflect.field(headersObj, "content-length")) : 0,
 						responseHeaders);
 				}
-			});
-
-			// Handle completion
-			response.on('end', function(_) {
+			}, function(responseData) {
 				if (!isCompleted) {
 					isCompleted = true;
 					// Clear timeout on completion
 					clearTimeout();
 					onCompleteFn(response.statusCode, responseData, responseHeaders);
 				}
-			});
-
-			// Handle errors
-			response.on('error', function(err) {
+			}, function(err) {
 				if (!isCompleted) {
 					isCompleted = true;
 					// Clear timeout on error
@@ -964,41 +984,20 @@ class HttpSupport {
 			});
 		};
 
-		// Create the request
-		var req = null;
-		if (options.protocol == "https:") {
-			req = Https.request(options, responseHandler);
-		} else {
-			req = Http.request(options, responseHandler);
-		}
-
-		// Handle request errors
-		req.on('error', function(err) {
+		cancelRequest = sendNodeRequest(options, payload, true, responseHandler, function(err) {
 			if (!isCompleted) {
 				isCompleted = true;
-				if (timeoutId != null) {
-					timeoutId.stop(); // Changed from haxe.Timer.clear(timeoutId)
-				}
-				onErrorFn(Std.string(err));
+				clearTimeout();
+				onErrorFn(err);
 			}
 		});
 
-		// Send the payload if applicable
-		if (payload != "") {
-			req.write(payload);
-		}
-
-		// End the request
-		req.end();
-
 		// Return cancellation function
 		return function() {
-			if (!isCompleted && req != null) {
-				req.abort();
+			if (!isCompleted) {
 				isCompleted = true;
-				if (timeoutId != null) {
-					timeoutId.stop(); // Changed from haxe.Timer.clear(timeoutId)
-				}
+				clearTimeout();
+				cancelRequest();
 			}
 		};
 
@@ -1026,6 +1025,65 @@ class HttpSupport {
 	public static function preloadMediaUrl(url : String, onSuccessFn : Void -> Void, onErrorFn : String -> Void) : Void {
 		// STUB; native only used in the C++ target
 	}
+
+	#if (js && (flow_nodejs || nwjs))
+	private static function readNodeText(response : IncomingMessage, method : String, limit : Float,
+		onChunk : String -> Int -> Void, onComplete : String -> Void, onError : String -> Void) : Void {
+		final tooLarge = "HTTP response exceeds the configured byte limit";
+		var finished = false;
+		var text = "";
+		var received = 0.0;
+		function fail(message : String) {
+			if (finished) return;
+			finished = true;
+			text = "";
+			response.destroy();
+			onError(message);
+		}
+		response.on('error', function(error) fail(Std.string(error)));
+
+		// On HEAD and 304, Content-Length can describe a representation we won't receive.
+		if (limit > 0) {
+			var length : String = response.headers["content-length"];
+			var status = response.statusCode;
+			var verb = method.toUpperCase();
+			var allowsBody = verb != "HEAD" && status >= 200 && status != 204 && status != 205 &&
+				status != 304 && !(verb == "CONNECT" && status < 300);
+			if (allowsBody && length != null && response.headers["transfer-encoding"] == null &&
+				~/^[0-9]+$/.match(length) && Std.parseFloat(length) > limit) {
+				fail(tooLarge);
+				return;
+			}
+		}
+
+		var decoder = new StringDecoder("utf8");
+		function decode(bytes : Null<Buffer>) {
+			var chunk : String;
+			try {
+				chunk = bytes == null ? decoder.end() : decoder.write(bytes);
+				if (chunk == "") return;
+				text += chunk;
+			} catch (e : Dynamic) {
+				fail("Could not decode or store HTTP response text");
+				return;
+			}
+			if (onChunk != null) onChunk(chunk, text.length);
+		}
+		response.on('data', function(bytes : Buffer) {
+			if (finished) return;
+			received += bytes.length;
+			if (limit > 0 && received > limit) fail(tooLarge);
+			else decode(bytes);
+		}).on('end', function(_) {
+			if (finished) return;
+			decode(null);
+			if (!finished) {
+				finished = true;
+				onComplete(text);
+			}
+		});
+	}
+	#end
 
 	public static function downloadFile(url : String, onDataFn : String -> Void, onErrorFn : String -> Void, onProgressFn : Float -> Float -> Void) : Void {
 		#if flash

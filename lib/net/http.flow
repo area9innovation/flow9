@@ -5,6 +5,14 @@ import net/http_types;
 import ds/arrayutils;
 
 export {
+	// On Node, httpRequest, httpCustomRequest and httpStreamingRequest buffer the full
+	// response text. Set FLOW_HTTP_MAX_RESPONSE_BYTES in the process environment to cap
+	// each network response body before UTF-8 decoding. On NW.js the cap applies to
+	// httpRequest and httpCustomRequest via the custom transport, not to XHR streaming.
+	// Use decimal digits only. Unset, empty or zero means no cap; invalid values fail
+	// before dispatch. A declared body size over the cap fails before the first chunk.
+	// With an unknown size, a stream may deliver earlier chunks before the error.
+
 	// Example simple call disregarding errors:
 	// httpRequest("http://localhost:81/flow/myfile.txt", false, [], [], \c -> println(c), \e -> {}, \s -> {});
 
@@ -30,6 +38,8 @@ export {
 	// For JS the async parameter works.
 	// For Java it is never asynchronous (The onResponse is called before httpCustomRequest returns)
 	// For Cpp it is always asynchronous, except maybe on failures (httpCustomRequest will return before onResponse is called)
+	// Node/NW.js custom GETs also accept explicit file:// paths. HTTP redirects stay on HTTP(S);
+	// a redirect to another origin is followed only for a bodyless read, without caller headers.
 	httpCustomRequest(
 		url : string,
 		method : RequestMethod,
@@ -178,6 +188,8 @@ export {
 
 	// Makes an HTTP request with support for streaming responses
 	// Useful for server-sent events (SSE) and other streaming APIs
+	// Cancelling a pending browser XHR can call onComplete with status 0 during abort.
+	// Node cancellation does not produce a completion or error callback.
 	httpStreamingRequest(
 		url : string,
 		method : RequestMethod,
@@ -413,22 +425,33 @@ httpStreamingRequestWithTimeout(
 
 	// Use native implementation when available, otherwise fallback to emulation
 	if (js) {
-		// For JavaScript, we can use the native implementation
+		pending = ref true;
+		cancel = ref nop;
+		release = \ -> {
+			pending := false;
+			// A saved cancellation handle must not keep the completed response alive.
+			cancel := nop;
+			runningRealtimeHTTPrequests := ^runningRealtimeHTTPrequests - 1;
+		}
 		onChunkWrapper = \chunk, loaded, total, responseHeaders -> {
-			onChunk(chunk, loaded, total, strings2KeyValues(responseHeaders));
+			if (^pending) onChunk(chunk, loaded, total, strings2KeyValues(responseHeaders));
 		}
 
 		onCompleteWrapper = \responseStatus, responseData, responseHeaders -> {
-			runningRealtimeHTTPrequests := ^runningRealtimeHTTPrequests - 1;
-			onComplete(responseStatus, responseData, strings2KeyValues(responseHeaders));
+			if (^pending) {
+				release();
+				onComplete(responseStatus, responseData, strings2KeyValues(responseHeaders));
+			}
 		}
 
 		onErrorWrapper = \error -> {
-			runningRealtimeHTTPrequests := ^runningRealtimeHTTPrequests - 1;
-			onError(error);
+			if (^pending) {
+				release();
+				onError(error);
+			}
 		}
 
-		httpStreamingRequestNative(
+		nativeCancel = httpStreamingRequestNative(
 			fixedUrl,
 			methodName2,
 			keyValues2strings(headers2),
@@ -441,6 +464,15 @@ httpStreamingRequestWithTimeout(
 			async,
 			timeout
 		);
+		if (^pending) cancel := nativeCancel;
+		\ -> {
+			if (^pending) {
+				// XHR can deliver its terminal callback inside abort. Release here only if
+				// the transport cancelled silently, as on Node.
+				^cancel();
+				if (^pending) release();
+			}
+		}
 	} else {
 		// Fallback implementation for other platforms
 		// This simulates streaming by breaking the response into chunks
