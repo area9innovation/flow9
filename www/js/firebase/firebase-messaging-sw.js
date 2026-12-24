@@ -86,119 +86,37 @@ importScripts('../db-helper.js');
 firebase.initializeApp(firebaseConfig);
 const messaging = firebase.messaging();
 
-var sendMessageToClient = {
-  fn: function(data) { /* Do nothing */ }
-}
-
-// Helper function to check if object is empty or null
-function isEmpty(obj) {
-  return obj == null || obj == undefined;
-}
-
-// Enhanced logging specifically debugging
+// Worker diagnostics.
 function logMessage(message, data) {
   const logMessage = '[firebase-messaging-sw.js] ' + message;
   console.log(logMessage, data || '');
 }
 
-// Critical: Handle background messages - This is the main FCM handler
-messaging.onBackgroundMessage(function(payload) {
-  logMessage('FCM Background message received', payload);
-
-  // Send message to client for internal handling
-  sendMessageToClient.fn({ action: "notification", payload });
-
-  // Handle badge from payload using IndexedDB
-  if (payload.data && payload.data.badge) {
-    var badgeValue = payload.data.badge;
-
-    if (badgeValue === 'inc') {
-      return incrementBadgeCount()
-        .then(function() {
-          return getBadgeCount();
-        })
-        .catch(function(err) {
-          logMessage('Failed to increment badge', err);
-        });
-    } else {
-      var badgeNum = parseInt(badgeValue, 10);
-      if (!isNaN(badgeNum)) {
-        return setBadgeCount(badgeNum)
-          .catch(function(err) {
-            logMessage('Failed to set badge', err);
-          });
+// App windows are normally outside the worker's js/firebase/ control scope.
+// Firebase awaits this callback as part of the push event's lifetime.
+messaging.onBackgroundMessage(async function(payload) {
+  const windows = await clients.matchAll({type: 'window', includeUncontrolled: true});
+  for (const client of windows) {
+    try {
+      if (new URL('js/firebase/', client.url).href === self.registration.scope) {
+        client.postMessage({action: 'flow_background_notification', payload});
       }
+    } catch (err) {
+      logMessage('Failed to forward background message', err);
     }
   }
 });
 
-// Enhanced message handling specifically
-self.addEventListener('message', function(event) {
-  logMessage('Received message', event);
-  
-  var respond = function(data) {
-    try {
-      if (event.ports && event.ports.length > 0) {
-        event.ports[0].postMessage(data);
-      } else if (event.source) {
-        event.source.postMessage(data);
-      } else {
-        logMessage("No way to respond to message!");
-      }
-    } catch (e) {
-      logMessage("Failed to respond", e);
-    }
-  };
-
-  if (event.data && event.data.action == "subscribe_on_messages" && typeof event.data.delay !== "undefined" && event.data.delay !== null) {
-    var delay = event.data.delay;
-    if (delay < 10) delay = 10;
-    
-    if (event.ports && event.ports.length > 0) {
-      var port = event.ports[0];
-      sendMessageToClient.fn = function(data) {
-        // Post message with delay - important
-        setTimeout(function() {
-          try {
-            logMessage('Posting message', data);
-            port.postMessage(data);
-          } catch (e) {
-            logMessage('Failed to send message via port', e);
-          }
-        }, delay);
-      };
-
-      respond({ action: "subscribe_on_messages", status: "OK" });
-    } else if (event.source && event.source.id) {
-        var clientId = event.source ? event.source.id : null;
-      sendMessageToClient.fn = function(data) {
-        // Post message with delay - important
-        setTimeout(function() {
-          clients.get(clientId).then(function(client) {
-            if (!isEmpty(client)) {
-              try {
-                logMessage('Posting message', data);
-                client.postMessage(data);
-              } catch (e) {
-                logMessage('Failed to send message to client', e);
-              }
-            }
-          }).catch(function(e) {
-            logMessage('Failed to get client', e);
-          });
-        }, delay);
-      };
-
-      respond({ action: "subscribe_on_messages", status: "OK" });
-    } else {
-      sendMessageToClient.fn = function(data) { /* Do nothing */ };
-      respond({ action: "subscribe_on_messages", status: "Failed", error: "No client connection available" });
-    }
-  } else if (event.data && event.data.action == "unsubscribe_from_messages") {
-    sendMessageToClient.fn = function(data) { /* Do nothing */ };
-    respond({ action: "unsubscribe_from_messages", status: "OK" });
-  } else {
-    respond({ status: "Failed", error: "Unknown operation: " + (event.data ? event.data.action : 'undefined') });
+// A push event belongs to this worker once, even when Firebase delivers its
+// payload to several visible tabs. Only this receiver changes the shared badge.
+self.addEventListener('push', function(event) {
+  if (!event.data) return;
+  var payload;
+  try { payload = event.data.json(); } catch (err) { return; }
+  if (payload && payload.data && payload.data.badge != null) {
+    event.waitUntil(applyNotificationBadge(payload.data.badge).catch(function(err) {
+      logMessage('Failed to apply notification badge', err);
+    }));
   }
 });
 
