@@ -14,7 +14,6 @@ class WebClip extends NativeWidgetClip {
 	private var shrinkToFit : Dynamic = null;
 	private var noScroll : Bool = false;
 	private var passEvents : Bool = false;
-	private var acceptsFrameEvents : Bool = true;
 	private var onCrossDomainMessage : js.html.MessageEvent -> Void;
 
 	private static function isUrl(str) : Bool {
@@ -88,7 +87,7 @@ class WebClip extends NativeWidgetClip {
 
 		iframe.allowFullscreen = true;
 		iframe.frameBorder = "no";
-		iframe.callflow = function(args : Array<String>) { return acceptsFrameEvents ? cb(args) : ""; };
+		iframe.callflow = cb; // Store for crossdomain calls
 
 		iframe.id = nativeWidget.id + "_iframe";
 		nativeWidget.appendChild(iframe);
@@ -97,34 +96,13 @@ class WebClip extends NativeWidgetClip {
 			appendReloadBlock();
 		}
 
-		// A saved host call can outlive the iframe. Keep the current window and any
-		// pending work together under a weak key so neither pins a detached page.
-		var currentLoad : js.lib.WeakMap<Void -> Void> = null;
-		on("removed", function() {
-			acceptsFrameEvents = false;
-			removeCrossDomainListener();
-		});
+		on("removed", removeCrossDomainListener);
 		on("added", function() {
-			acceptsFrameEvents = true;
-			// Reparenting before the next draw can retain the document. A new browsing context gets its own load.
-			var win = iframe.contentWindow;
-			if (currentLoad != null && currentLoad.has(win)) {
-				var resume = currentLoad.get(win);
-				if (resume != null) {
-					currentLoad.set(win, null);
-					resume();
-				} else if (onCrossDomainMessage != null) Browser.window.addEventListener('message', onCrossDomainMessage);
-			}
+			if (onCrossDomainMessage != null) Browser.window.addEventListener('message', onCrossDomainMessage);
 		});
 		iframe.onload = function() {
 			removeCrossDomainListener();
 			onCrossDomainMessage = null;
-			var load = new js.lib.WeakMap<Void -> Void>();
-			currentLoad = load;
-			var win = iframe.contentWindow;
-			if (win == null) return;
-			load.set(win, acceptsFrameEvents ? null : iframe.onload);
-			if (!acceptsFrameEvents) return;
 			try {
 				var iframeDocument = iframe.contentWindow.document;
 				try {
@@ -188,17 +166,21 @@ class WebClip extends NativeWidgetClip {
 					}
 
 					ondone("OK");
-					if (acceptsFrameEvents) {
-						connectPage(url);
-					} else if (iframe.onload != null) {
-						// Temporary removal inside ondone: resume only the bridge, not the load notification or input setup.
-						load.set(win, function() {
-							try { connectPage(url); } catch (e : Dynamic) { Errors.report(e); }
-						});
+					if (iframe.onload == null) return; // ondone destroyed the clip
+
+					if (Platform.isIOS && (url.indexOf("flowjs") >= 0 || url.indexOf("lslti_provider") >= 0)) {
+						iframe.scrolling = "no";
 					}
-				} catch(e : Dynamic) { Errors.report(e); if (acceptsFrameEvents) ondone(e); }
+					iframe.contentWindow.callflow = cb;
+					iframe.contentWindow.is_callflow_defined = true;
+					if (iframe.contentWindow.pushCallflowBuffer) {
+						iframe.contentWindow.pushCallflowBuffer();
+					}
+					if (Platform.isIOS && iframe.contentWindow.setSplashScreen != null) {
+						iframe.scrolling = "no"; // Obviousely it is flow page.
+					}
+				} catch(e : Dynamic) { Errors.report(e); ondone(e);}
 			} catch(e : Dynamic) {
-				if (!acceptsFrameEvents) return;
 				// Keep working in case of CORS error
 				onCrossDomainMessage = function(e : js.html.MessageEvent) {
 					try {
@@ -228,24 +210,11 @@ class WebClip extends NativeWidgetClip {
 						}
 					} catch(e : Dynamic) { Errors.report(e); }
 				}
-				Browser.window.addEventListener('message', onCrossDomainMessage);
+				// The load can finish after removal but before the next draw.
+				if (parent != null) Browser.window.addEventListener('message', onCrossDomainMessage);
 				ondone("OK");
 			}
 		};
-	}
-
-	private function connectPage(url : String) : Void {
-		if (Platform.isIOS && (url.indexOf("flowjs") >= 0 || url.indexOf("lslti_provider") >= 0)) {
-			iframe.scrolling = "no";
-		}
-		iframe.contentWindow.callflow = iframe.callflow;
-		iframe.contentWindow.is_callflow_defined = true;
-		if (iframe.contentWindow.pushCallflowBuffer) {
-			iframe.contentWindow.pushCallflowBuffer();
-		}
-		if (Platform.isIOS && iframe.contentWindow.setSplashScreen != null) {
-			iframe.scrolling = "no";
-		}
 	}
 
 	private function removeCrossDomainListener() : Void {
@@ -253,7 +222,6 @@ class WebClip extends NativeWidgetClip {
 	}
 
 	public override function destroy(?options : EitherType<Bool, DestroyOptions>) : Void {
-		acceptsFrameEvents = false;
 		iframe.onload = null;
 		removeCrossDomainListener();
 		onCrossDomainMessage = null;
