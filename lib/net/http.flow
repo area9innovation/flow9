@@ -39,6 +39,8 @@ export {
 		async : bool
 	) -> void;
 	// RequestTimeout currently implemented only in java backend.
+	// Use asynchronous requests for byte responses in browsers. A document XHR that
+	// rejects synchronous ArrayBuffer setup completes immediately with status 0.
 	httpCustomRequestStyled(
 		url : string,
 		method : RequestMethod,
@@ -158,8 +160,7 @@ export {
 	// current running HTTP requests
 	runningRealtimeHTTPrequests: ref int;
 
-	// Priority of response encoding flags (hight to low):
-	//  Request style -> Global setter -> Url parameter -> Compiler parameter
+	// For browser custom requests, explicit utf8 and byte styles override this default.
 	setDefaultResponseEncoding : (encoding : ResponseEncoding) -> void;
 
 	// Set function that updates arguments before passing them to native functions
@@ -243,18 +244,18 @@ native makeHttpRequest : io (
 	onStatus : (int) -> void,
 ) -> void = HttpSupport.httpRequest;
 
-// responseEncoding parameter allows to set which encoding should be the response:
-//  'auto' - defined by target (js - 'utf8_js', cpp - 'utf8', but cropped by two bytes (it is bug));
-//  'utf8_js' -  UTF-8 encoding with surrogate pairs;
-//  'utf8' - original UTF-8 encoding with 1, 2, 3 bytes length;
-//  'byte' - 1 byte encoding (raw response).
+// Response encodings (support depends on the target):
+//  'auto' - use the configured default or the target's decoding (XHR charset in browsers);
+//  'utf8' - decode as UTF-8 (overrides the declared charset in browsers);
+//  'byte' - raw bytes (one character per byte in browsers);
+//  'wtf8' - legacy Java and C++ option, treated as 'auto' in browsers.
 native httpCustomRequestNative : io (
 	url : string,
 	method : string,
 	headers : [[string]],
 	parameters : [[string]],
 	data : string,
-	responseEncoding : string, // ['auto', 'utf8_js', 'utf8', 'byte']
+	responseEncoding : string,
 	onResponse : (responseStatus : int, responseData : string, responseHeaders : [[string]]) -> void,
 	async : bool
 ) -> void = HttpSupport.httpCustomRequestNative;
@@ -753,7 +754,8 @@ httpCustomRequestBase(
 					strings2KeyValues(responseHeaders)
 				);
 			}
-			if (timeout == 0) {
+			// Only Java implements the timeout native. Elsewhere its fallback would discard the encoding.
+			if (timeout == 0 || !java) {
 				httpCustomRequestNative(
 					argsUpdated.url,
 					method2string(argsUpdated.method),

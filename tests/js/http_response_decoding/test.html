@@ -1,0 +1,109 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Flow HTTP response decoding</title>
+<pre id="result">Running…</pre>
+<script src="client.js"></script>
+<script>
+async function run() {
+  // A MIME parameter with a colon also exercises the public header-pair callback.
+  const type = 'text/plain;charset=windows-1252;note="a:b"';
+  async function read(bytes, mode, timeout = 0) {
+    const url = URL.createObjectURL(new Blob([Uint8Array.from(bytes)], {type}));
+    try {
+      return await new Promise((resolve, reject) => httpFixture.readTextFixture(url, mode, timeout, (status, text, header) => {
+        if (status === 200 && header === type) resolve(text);
+        else reject(Error(`Unexpected status or content-type: ${status}, ${header}`));
+      }));
+    } finally { URL.revokeObjectURL(url); }
+  }
+  function equal(actual, expected) {
+    if (actual !== expected) throw Error(`Expected ${JSON.stringify(expected)}, received ${JSON.stringify(actual)}`);
+  }
+  const bytes = new TextEncoder().encode('é😀');
+  const declared = new TextDecoder('windows-1252').decode(bytes);
+  equal(await read(bytes, 'auto'), declared);
+  // The old page flag has no effect. Legacy requests follow auto, including defaults.
+  window.urlParameters = '?use_wtf8=1';
+  equal(await read(bytes, 'auto'), declared);
+  equal(await read(bytes, 'wtf8'), declared);
+  equal(await read(bytes, 'utf8', 10), 'é😀');
+  equal(await read([0x80, 0xff], 'byte', 10), '\x80\xff');
+  equal(await read([0xe2, 0x82, 65], 'utf8'), '\ufffdA');
+  httpFixture.setTextFixtureDefault('utf8');
+  equal(await read(bytes, 'auto'), 'é😀');
+  equal(await read(bytes, 'wtf8'), 'é😀');
+  equal(await read([0xc3, 0xa9], 'byte', 10), 'Ã©');
+  httpFixture.setTextFixtureDefault('wtf8');
+  equal(await read(bytes, 'auto'), declared);
+
+  // Keep the real XHR. Capture the watchdog so a late timeout cannot hide a missed callback.
+  const binary = URL.createObjectURL(new Blob([Uint8Array.of(0xc3, 0xa9)], {type: 'text/plain;charset=utf-8'}));
+  const set = window.setInterval, clear = window.clearInterval;
+  window.__flowPendingRequests = {};
+  window.__flowPendingRequestId = 0;
+  try {
+    for (const timeout of [1000, 0]) {
+      let alarm, cleared = false;
+      window.setInterval = fn => { alarm = fn; return 1; };
+      window.clearInterval = id => { if (id === 1) cleared = true; };
+      const calls = [];
+      const active = httpFixture.syncByteFixture(binary, timeout, (...args) => calls.push(args));
+      equal(calls.length, 1);
+      const [status, text, headers] = calls[0];
+      if (status === 200) equal(text, '\xc3\xa9');
+      else {
+        equal(status, 0);
+        equal(headers, 0);
+        equal(text.length > 0, true);
+      }
+      equal(active, 0);
+      equal(Object.keys(window.__flowPendingRequests).length, 0);
+      if (alarm) {
+        equal(cleared, true);
+        alarm(); // Even a queued timeout must not report a second result.
+      }
+      equal(calls.length, 1);
+    }
+  } finally {
+    window.setInterval = set;
+    window.clearInterval = clear;
+    delete window.__flowPendingRequests;
+    delete window.__flowPendingRequestId;
+    URL.revokeObjectURL(binary);
+  }
+
+  // Observe the label while pending, but send only local Blob requests.
+  const local = URL.createObjectURL(new Blob(['ok'], {type}));
+  const XHR = window.XMLHttpRequest;
+  window.__flowPendingRequests = {};
+  window.__flowPendingRequestId = 0;
+  let label;
+  window.XMLHttpRequest = class extends XHR {
+    open(method) {
+      label = window.__flowPendingRequests[window.__flowPendingRequestId].url;
+      super.open(method, local);
+    }
+  };
+  try {
+    for (const [url, expected] of [
+      ['/catalog/items', '/catalog/items'],
+      ['../items.json#top?q=1', '../items.json'],
+      ['https://example.test/items?q=1#top', 'https://example.test/items'],
+      ['https://user:pass@example.test/items?q=1', ''],
+      ['//user@example.test/items#top', ''],
+      ['data:text/plain,inline', ''],
+      [local, '']
+    ]) {
+      equal(await new Promise(resolve => httpFixture.readTextFixture(url, 'utf8', 0, (_, text) => resolve(text))), 'ok');
+      equal(label, expected);
+      equal(Object.keys(window.__flowPendingRequests).length, 0);
+    }
+  } finally {
+    window.XMLHttpRequest = XHR;
+    delete window.__flowPendingRequests;
+    delete window.__flowPendingRequestId;
+    URL.revokeObjectURL(local);
+  }
+}
+run().then(() => result.textContent = 'PASS', error => result.textContent = 'FAIL: ' + error);
+</script>

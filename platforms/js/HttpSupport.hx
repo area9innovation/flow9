@@ -114,6 +114,17 @@ class HttpSupport {
 		xhr.send(null);
 	}
 
+	public static function parseResponseHeaders(raw : String) : Array<Array<String>> {
+		var result = [];
+		if (raw != null) for (line in raw.split("\r\n")) {
+			var colon = line.indexOf(":");
+			if (colon <= 0) continue;
+			var name = StringTools.trim(line.substr(0, colon));
+			if (name != "") result.push([name, StringTools.trim(line.substr(colon + 1))]);
+		}
+		return result;
+	}
+
 	public static function enableCORSCredentials(enabled : Bool) : Void {
 		CORSCredentialsEnabled = enabled;
 	}
@@ -401,7 +412,8 @@ class HttpSupport {
 	public static function httpCustomRequestNative(url : String, method : String, headers : Array<Array<String>>,
 		params: Array<Array<String>>, data : String, responseEncoding : String, onResponseFn : Int -> String -> Array<Array<String>> -> Void, async : Bool, ?request : Dynamic = null) : Void {
 
-		if (defaultResponseEncoding != null && responseEncoding == "auto") {
+		// Legacy WTF-8 requests follow the same default as automatic decoding.
+		if (defaultResponseEncoding != null && (responseEncoding == "auto" || responseEncoding == "wtf8")) {
 			responseEncoding = defaultResponseEncoding;
 		}
 
@@ -739,30 +751,7 @@ class HttpSupport {
 				try {
 					// Extract response headers once available (readyState >= 2)
 					if (xhr.readyState >= 2 && responseHeaders.length == 0) {
-						var headerStr = xhr.getAllResponseHeaders();
-						if (headerStr != null) {
-							var headerLines = headerStr.split("\r\n");
-							// Safe iteration through headerLines (it's an Array<String>, so iteration is safe)
-							for (i in 0...headerLines.length) {
-								var line = headerLines[i];
-								if (line != null && line != "") {
-									var parts = line.split(":");
-									if (parts.length >= 2) {
-										var headerName = StringTools.trim(parts[0]);
-										// Instead of using parts.slice, manually extract the value portion
-										var valueIndex = line.indexOf(":");
-										var headerValue = "";
-										if (valueIndex >= 0 && valueIndex + 1 < line.length) {
-											headerValue = StringTools.trim(line.substr(valueIndex + 1));
-										}
-
-										if (headerName != "") {
-											responseHeaders.push([headerName, headerValue]);
-										}
-									}
-								}
-							}
-						}
+						responseHeaders = parseResponseHeaders(xhr.getAllResponseHeaders());
 					}
 
 					// Process data when available (readyState >= 3)
@@ -1386,21 +1375,8 @@ class HttpSupport {
 	#end
 
 	public static function setDefaultResponseEncoding (responseEncoding : String) : Void {
-		defaultResponseEncoding = responseEncoding;
-
-		var encodingName = "";
-		if (responseEncoding == "auto") {
-			encodingName = "auto";
-		} else if (responseEncoding == "utf8_js") {
-			encodingName = "utf8 with surrogate pairs";
-		} else if (responseEncoding == "utf8") {
-			encodingName = "utf8 without surrogate pairs";
-		} else if (responseEncoding == "byte") {
-			encodingName = "raw byte";
-		} else {
-			encodingName = "auto";
-		}
-
+		defaultResponseEncoding = responseEncoding == "utf8" || responseEncoding == "byte" ? responseEncoding : "auto";
+		var encodingName = defaultResponseEncoding == "byte" ? "raw byte" : defaultResponseEncoding;
 		Native.println("Default response encoding switched to '" + encodingName + "'");
 	}
 }
