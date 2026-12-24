@@ -1,0 +1,109 @@
+import formats/css/parse_css;
+import render;
+import tropic/css_style2style;
+
+// Run with the Qt GUI runner (without --batch). Compare the same rectangle in
+// the same framebuffer so antialiasing and gradient interpolation need no golden image.
+paragraph(css : string) -> CssStyle {
+	lookupTreeDef(parseCss(css).styles, "p", StyleWithSelectors(defCssStyle, makeTree())).style
+}
+
+main() {
+	if (!qt || cgi) {
+		println("This test requires the Qt GUI runner (without --batch)");
+		quit(1);
+	}
+	clip = makeClip();
+	addChild(getStage(), clip);
+	timer(100, \-> {
+		pixels = \border -> {
+			renderGraphics(clip, [GRect(10.0, 10.0, 80.0, 15.0)], border);
+			getSnapshotBox(0, 0, 110, 40);
+		};
+		clear = pixels([]);
+		lime7 = pixels([Stroke(0x00ff00), StrokeWidth(7.0)]);
+		purple5 = pixels([Stroke(0x800080), StrokeWidth(5.0)]);
+		lime1 = pixels([Stroke(0x00ff00)]);
+		points = [GradientPoint(0xff0000, 1.0, 0.0), GradientPoint(0x0000ff, 1.0, 1.0)];
+		gradient7 = pixels([StrokeLineGradient(360.0, points), StrokeWidth(7.0)]);
+		if (lime7 == clear || lime7 == lime1 || purple5 == lime7 || gradient7 == clear || gradient7 == lime7) {
+			println("Qt border pixel controls are indistinguishable");
+			quit(1);
+		}
+
+		gradient = "border:7px linear-gradient(90deg,red,blue)";
+		base = "p{border:5px solid purple}";
+		original = paragraph("p{" + gradient + "}");
+		green = paragraph("p{border-color:lime}");
+		failures = ref 0;
+		checkPixels = \label, border, expected -> {
+			if (pixels(border) != expected) {
+				println("Wrong Qt pixels: " + label);
+				failures := ^failures + 1;
+			}
+		};
+		check = \label, style : CssStyle, expected -> checkPixels(label, style.border, expected);
+		checkPixels("hidden width leaves independent stroke at 1px", getGraphicStyleFromCss(paragraph("p{stroke:red;border:5px solid transparent}")), pixels([Stroke(0xff0000)]));
+		checkPixels("hiding a painted border leaves the independent stroke", getGraphicStyleFromCss(paragraph("p{stroke:red;border:5px solid blue}p{border-color:transparent}")), pixels([Stroke(0xff0000)]));
+		checkPixels("revealed width matches an explicitly painted border", getGraphicStyleFromCss(paragraph("p{stroke:red;border:5px solid transparent}p{border-color:blue}")),
+			pixels(getGraphicStyleFromCss(paragraph("p{stroke:red;border:5px solid blue}"))));
+		check("valid gradient", original, gradient7);
+		check("same rule", paragraph("p{" + gradient + ";border-color:lime}"), lime7);
+		check("separate rules", paragraph("p{" + gradient + "}p{border-color:lime}"), lime7);
+		check("direct merge", mergeCssStyle(original, green), lime7);
+		blue5 = pixels([Stroke(255), StrokeWidth(5.0)]);
+		hide = paragraph("p{border-color:transparent}");
+		check("transparent over earlier paint", paragraph(base + "p{border:7px solid transparent}"), clear);
+		check("transparent color over gradient", mergeCssStyle(original, hide), clear);
+		check("reveal gradient width", mergeCssStyle(mergeCssStyle(original, hide), green), lime7);
+		check("grouped hide then reveal", mergeCssStyle(original, mergeCssStyle(hide, green)), lime7);
+		dimmed = CssStyle(original with border=arrayPush(original.border, StrokeOpacity(0.4)));
+		check("reveal independent opacity", mergeCssStyle(mergeCssStyle(dimmed, hide), green), pixels([Stroke(0x00ff00), StrokeWidth(7.0), StrokeOpacity(0.4)]));
+		faded = [points[0], GradientPoint(0, 0.0, 0.5), points[1]];
+		check("transparent middle stop", paragraph("p{border:7px linear-gradient(90deg,red,transparent,blue)}"), pixels([StrokeLineGradient(360.0, faded), StrokeWidth(7.0)]));
+		check("transparent then blue in one rule", paragraph("p{border:5px solid transparent;border-color:blue}"), blue5);
+		check("transparent then blue in two rules", paragraph("p{border:5px solid transparent}p{border-color:blue}"), blue5);
+		check("zero-width reveal", paragraph("p{border:0px solid transparent;border-color:blue}"), clear);
+		iter(["solid transparent 0", "solid 0 transparent", "transparent 0 solid", "transparent solid 0", "0 transparent solid", "0 solid transparent"], \value -> {
+			css = "p{border:" + value + "}";
+			check(value, paragraph(css), clear);
+			check(value + " recolored", paragraph(css + "p{border-color:blue}"), clear);
+		});
+		check("duplicate colors preserve fallback", paragraph(base + "p{border:9px solid red transparent}"), purple5);
+		threePoints = [points[0], GradientPoint(0x00ff00, 1.0, 0.5), points[1]];
+		gradient9 = pixels([StrokeLineGradient(360.0, threePoints), StrokeWidth(9.0)]);
+		iter(["lime", "RGB(0,255,0)", "rGb(0%,100%,0%)", "rgb(0 100% 0)", "rgb('0,255,-1')",
+			"RGB(0 +255.0 -.5)"], \middle -> {
+			check(middle, paragraph(base + "p{border:9px linear-gradient(90deg,red," + middle + ",blue)}"), gradient9);
+		});
+		iter(["red,bluue", "red,bluue,blue", "red,rgb(100%,0,2),blue", "0xffffffff,rgb(0,100%,0)",
+			"red,RGB(0%,100 %,0%),blue", "red,RGB (0,255,0),blue", "red,RGB(0,255,- 1),blue",
+			"red,RGB(0,255,0'),blue", "red,RGB(0 +255. 0),blue"], \stops -> {
+			bad = "border:9px linear-gradient(90deg," + stops + ")";
+			check(stops, paragraph(base + "p{" + bad + "}"), purple5);
+			check(stops + " in one rule", paragraph("p{border:5px solid purple;" + bad + "}"), purple5);
+		});
+		quotedStop = "p{border:5px solid purple;border:9px linear-gradient(45deg,red,RGB(\"))\"),blue)}q{border:3px solid gold}";
+		check("parentheses in quoted stop", paragraph(quotedStop), purple5);
+		neighbor = lookupTreeDef(parseCss(quotedStop).styles, "q", StyleWithSelectors(defCssStyle, makeTree())).style;
+		check("selector after quoted stop", neighbor, pixels([Stroke(0xffd700), StrokeWidth(3.0)]));
+		iter(["red,\"x);y\",blue", "90deg,red,RGB(\"0,/* \" */255,0\"),blue",
+			"90deg,red,RGB(0,255];0),blue"], \stops -> {
+			css = "p{border:5px solid purple;border:9px linear-gradient(" + stops + ")}q{border:3px solid gold}";
+			check(stops, paragraph(css), purple5);
+			q = lookupTreeDef(parseCss(css).styles, "q", StyleWithSelectors(defCssStyle, makeTree())).style;
+			check("following selector: " + stops, q, pixels([Stroke(0xffd700), StrokeWidth(3.0)]));
+		});
+		iter(["", "\n"], \newline -> {
+			css = "p{border:5px solid purple;border:9px linear-gradient(45deg,red,RGB(0,255,0\"" + newline + "),blue) /* \" */}q{border:3px solid gold}";
+			check("stray RGB quote before comment", paragraph(css), purple5);
+			q = lookupTreeDef(parseCss(css).styles, "q", StyleWithSelectors(defCssStyle, makeTree())).style;
+			check("rule after RGB and quoted comment", q, pixels([Stroke(0xffd700), StrokeWidth(3.0)]));
+		});
+		check("inherit", paragraph("p{" + gradient + "}p{border:inherit}"), clear);
+		check("full shorthand", paragraph("p{" + gradient + "}p{border:solid lime}"), lime1);
+		if (^failures == 0) println("CSS border gradient pixels: all checks passed")
+		else println(i2s(^failures) + " Qt border pixel checks failed");
+		quit(if (^failures == 0) 0 else 1);
+	});
+}

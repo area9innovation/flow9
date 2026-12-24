@@ -14,10 +14,7 @@ const worker = `
   let finish;
   const install = new Promise((resolve, reject) => { finish = ok => ok ? resolve() : reject('test install failure'); });
   self.addEventListener('install', event => event.waitUntil(install));
-  self.addEventListener('message', event => {
-    if (typeof event.data === 'boolean') finish(event.data);
-    if (event.data.action === 'subscribe_on_messages') event.ports[0].postMessage({action: event.data.action, status: 'OK'});
-  });`;
+  self.addEventListener('message', event => finish(event.data));`;
 
 let browser, server, origin, scratch;
 before(async () => {

@@ -2,7 +2,6 @@
 import js.Browser;
 import haxe.Timer;
 import NativeTime;
-import js.html.MessageChannel;
 
 // Notification class was removed somehow in the haxe 3.3
 // DesktopNotificationCenter was introduced instead
@@ -67,7 +66,11 @@ typedef NotificationOptions = {
 class NotificationsSupport {
     private static var messaging : Dynamic;
     private static var globalFBRegistration : Dynamic = null;
-    private static var subscribedOnBackgroundMessage : Bool = false;
+    #if (js && !flow_nodejs)
+    private static var backgroundSubscribers = 0;
+    private static var backgroundDelay : Int;
+    private static var backgroundTimers : Array<Int> = [];
+    #end
 
     private static var onNotificationFBListeners : Array<Dynamic> = [];
     private static var onTokenResreshFBListeners : Array<Dynamic> = [];
@@ -112,6 +115,20 @@ class NotificationsSupport {
     private static function executeNotificationCallbacks(notificationId : Int, notificationCallbackArgs : String) : Void {
         for (cb in FlowLocalNotificationCallbacks.slice(0, FlowLocalNotificationCallbacks.length)) cb(notificationId, notificationCallbackArgs);
     }
+
+    private static function waitForNotification(id : String, deadline : Float, show : Void -> Void) : Void {
+        // Browser timers accept a signed 32-bit delay in milliseconds.
+        var delay = Math.ceil(Math.max(0, Math.min(deadline - NativeTime.timestamp(), 0x7fffffff)));
+        var timer = Timer.delay(function() {
+            if (NativeTime.timestamp() < deadline) {
+                waitForNotification(id, deadline, show);
+            } else {
+                timersForScheduledNotifications.remove(id);
+                show();
+            }
+        }, delay);
+        timersForScheduledNotifications.set(id, timer);
+    }
     #end
 
     public static function addOnClickListenerLocalNotification(cb : Int -> String -> Void) : Void -> Void {
@@ -133,33 +150,26 @@ class NotificationsSupport {
         if (untyped __js__("typeof Notification === 'undefined'")) return;
 
         NotificationsSupport.cancelLocalNotification(notificationId);
-        var timer = haxe.Timer.delay(
-            function() {
-                var strNotificationId : String = Std.string(notificationId);
-                var notification : Notification = new Notification(
-                    notificationTitle,
-                    {
-                        body : notificationText,
-                        tag : strNotificationId,
-                        icon : notificationIconUrl != "" ? notificationIconUrl : null
-                    }
-                );
-                notification.onclick = function() {
-                    executeNotificationCallbacks(notificationId, notificationCallbackArgs);
-                };
-                notification.onclose = function() {
+        var strNotificationId = Std.string(notificationId);
+        waitForNotification(strNotificationId, time, function() {
+            var notification : Notification = new Notification(
+                notificationTitle,
+                {
+                    body : notificationText,
+                    tag : strNotificationId,
+                    icon : notificationIconUrl != "" ? notificationIconUrl : null
+                }
+            );
+            notification.onclick = function() {
+                executeNotificationCallbacks(notificationId, notificationCallbackArgs);
+            };
+            notification.onclose = function() {
+                if (createdNotifications.get(strNotificationId) == notification) {
                     createdNotifications.remove(strNotificationId);
-                };
-                notification.onshow = function() {
-                    if (timersForScheduledNotifications.exists(strNotificationId)) {
-                        timersForScheduledNotifications.remove(strNotificationId);
-                    }
-                };
-                createdNotifications.set(strNotificationId, notification);
-            },
-            Std.int(time - NativeTime.timestamp())
-        );
-        timersForScheduledNotifications.set(Std.string(notificationId), timer);
+                }
+            };
+            createdNotifications.set(strNotificationId, notification);
+        });
         #end
     }
 
@@ -177,21 +187,30 @@ class NotificationsSupport {
         #end
     }
 
-    private static var dbHelperLoaded : Bool = false;
+    #if (js && !flow_nodejs)
+    private static function firebaseWorkerContainer() : js.html.ServiceWorkerContainer {
+        try {
+            // Access itself can throw in a sandboxed frame. Local notifications
+            // do not require this capability and must not read it at startup.
+            return Browser.navigator.serviceWorker;
+        } catch (e:Dynamic) {
+            return null;
+        }
+    }
+
+    private static var dbHelperReady : Promise<Dynamic>;
+    #end
 
     private static function ensureDbHelper(onReady : Void->Void) : Void {
         #if (js && !flow_nodejs)
-        if (dbHelperLoaded) {
-            onReady();
-        } else {
-            Util.loadJS("js/db-helper.js").then(function(res) {
-                dbHelperLoaded = true;
-                onReady();
-            }, function(e) {
+        if (dbHelperReady == null) {
+            dbHelperReady = Util.loadJS("js/db-helper.js").catchError(function(e) {
+                dbHelperReady = null;
                 trace("Failed to load db-helper.js: " + e);
-                onReady();
+                return null;
             });
         }
+        dbHelperReady.then(function(_) { onReady(); });
         #else
         onReady();
         #end
@@ -257,25 +276,25 @@ class NotificationsSupport {
         #end
     }
 
+    #if (js && !flow_nodejs)
+    private static function onBackgroundMessage(event : Dynamic) : Void {
+        var msg = event.data;
+        if (msg == null || msg.action != 'flow_background_notification' || msg.payload == null ||
+            event.source == null || event.source != globalFBRegistration.active) return;
+
+        var timer : Int = 0;
+        timer = Browser.window.setTimeout(function() {
+            backgroundTimers.remove(timer);
+            callbackNotification(msg.payload);
+        }, backgroundDelay);
+        backgroundTimers.push(timer);
+    }
+    #end
+
     private static function callbackNotification(payload : Dynamic) : Void {
         var data : Array<Array<String>> = [];
         if (payload.data) {
             var payloadData : Dynamic = payload.data;
-
-            // Handle badge property if exists
-            if (Reflect.hasField(payloadData, "badge")) {
-                var badgeValue = Reflect.field(payloadData, "badge");
-                var badgeStr = Std.string(badgeValue);
-
-                if (badgeStr == "inc") {
-                    incrementBadgeCount();
-                } else {
-                    var badgeNum = Std.parseInt(badgeStr);
-                    if (badgeNum != null) {
-                        setBadgeCount(badgeNum);
-                    }
-                }
-            }
 
             // Use Reflect to iterate over JavaScript object properties
             for (key in Reflect.fields(payloadData)) {
@@ -288,7 +307,7 @@ class NotificationsSupport {
         var body = (payload.notification && payload.notification.body) ? payload.notification.body : (payload.data && payload.data.body ? payload.data.body : "Undefined");
 
         for(listener in onNotificationFBListeners) {
-            listener(payload.message_id,
+            listener(payload.messageId != null ? payload.messageId : payload.message_id,
                 title,
                 body,
                 payload.from,
@@ -323,6 +342,8 @@ class NotificationsSupport {
     }
 
     private static function loadFirebase() : Promise<Bool> {
+        var workers = firebaseWorkerContainer();
+        if (workers == null) return Promise.reject('Firebase messaging requires service worker access');
         var sdk = "https://www.gstatic.com/firebasejs/11.9.1/";
         var appReady = untyped window.firebase != null ? Promise.resolve(null) :
             Util.loadJS(sdk + "firebase-app-compat.js", "", "sha384-EbGxBIYjlLqfsDcOHvhArT+tBuarzhWdi0myiClKalObDWx9b4Ta1NAUKA3dRxqy");
@@ -339,7 +360,7 @@ class NotificationsSupport {
             }
             return Promise.resolve(null);
         }).then(function(_) {
-            return Browser.navigator.serviceWorker.register('js/firebase/firebase-messaging-sw.js');
+            return workers.register('js/firebase/firebase-messaging-sw.js');
         }).then(waitForActiveWorker).then(function(registration) {
             var instance = untyped firebase.messaging();
             instance.onMessage(callbackNotification);
@@ -412,14 +433,14 @@ class NotificationsSupport {
             if (token != "") {
                 HttpSupport.httpRequest("php/firebase/messaging.php", 
                     true,
-                    [[]],
+                    [],
                     [
                         ["doSubscribe", doSubscribe ? "true" : "false"],
                         ["topic", topic],
                         ["token", token]
                     ],
                     function(data) {},
-                    function(err) {},
+                    function(err) { trace("Firebase topic " + (doSubscribe ? "subscribe" : "unsubscribe") + " request failed"); },
                     function(status) {}
                 );
             }
@@ -444,56 +465,47 @@ class NotificationsSupport {
         onOK : Void -> Void,
         onError : String -> Void
     ) : (Void -> Void) {
-        #if flash
-        onError("Works only for JS target");
-        #elseif js
-        if (globalFBRegistration && !subscribedOnBackgroundMessage) {
-            var messageChannel = new MessageChannel();
-            var registerResultEnt = false;
-            
-            messageChannel.port1.onmessage = function(event) {
-                if (event.data.action != null) {
-                    if (event.data.action == "subscribe_on_messages" || event.data.action == "unsubscribe_from_messages") {
-                        if (registerResultEnt) {
-                            /*skip onOK/onError callbacks*/
-                        } else if (event.data.error || event.data.status == null) {
-                            onError("ServiceWorker can't subscribe on messages");
-                        } else if (event.data.status == "OK") {
-                            subscribedOnBackgroundMessage = true;
-                            onOK();
-                        } else {
-                            onError("ServiceWorker can't subscribe on messages");
-                        }
-                        registerResultEnt = true;
-                    } else if (event.data.action == "notification") {
-                        if (subscribedOnBackgroundMessage) {
-                            callbackNotification(event.data.payload);
-                        }
-                    } else {
-                        trace("Unsupported responce");
-                    }
-                }
-            };
-
-            globalFBRegistration.active.postMessage({
-                    "action" : "subscribe_on_messages",
-                    "delay" : delay
-                },
-                [messageChannel.port2]
-            );
-
-            return function() {
-                subscribedOnBackgroundMessage = false;
-                globalFBRegistration.active.postMessage({
-                        "action" : "unsubscribe_from_messages"
-                    },
-                    [messageChannel.port2]
-                );
-            };
-        } else {
+        #if (js && !flow_nodejs)
+        if (globalFBRegistration == null) {
             onError("ServiceWorker is not initialized");
-            return function() { /*nothing*/ };
+            return function() {};
         }
+        // WindowClient.url follows the document navigation, not pushState/replaceState.
+        var matchesScope = try {
+            var navigation = Browser.window.performance.getEntriesByType('navigation')[0];
+            navigation != null && new js.html.URL('js/firebase/', navigation.name).href == globalFBRegistration.scope;
+        } catch (e:Dynamic) {
+            // Navigation timing may be unavailable, or the URL may be about:srcdoc.
+            false;
+        };
+        if (!matchesScope) {
+            onError("Background messages require a document loaded from the Firebase app directory");
+            return function() {};
+        }
+        if (delay < 10) delay = 10;
+        if (backgroundSubscribers == 0) {
+            backgroundDelay = delay;
+            Browser.navigator.serviceWorker.addEventListener('message', onBackgroundMessage);
+        } else if (backgroundDelay != delay) {
+            onError("A background subscription with a different delay is already active");
+            return function() {};
+        }
+        backgroundSubscribers++;
+        var disposed = false;
+        // Return the disposer before calling user code, even for a local subscription.
+        Promise.resolve(null).then(function(_) { if (!disposed) onOK(); });
+        return function() {
+            if (disposed) return;
+            disposed = true;
+            if (--backgroundSubscribers == 0) {
+                Browser.navigator.serviceWorker.removeEventListener('message', onBackgroundMessage);
+                for (timer in backgroundTimers) Browser.window.clearTimeout(timer);
+                backgroundTimers = [];
+            }
+        };
+        #else
+        onError("Background messaging requires a browser service worker");
+        return function() {};
         #end
     }
 

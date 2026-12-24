@@ -1,0 +1,85 @@
+import formats/css/parse_css;
+
+checkColor(value : string, expected : int) -> void {
+	// An unrecognized second declaration should leave the first one in effect.
+	styles = parseCss("p{color:red;color:" + value + "}").styles;
+	got = lookupTreeDef(styles, "p", StyleWithSelectors(defCssStyle, makeTree())).style.color;
+	if (got != expected) {
+		println(value + ": expected " + i2s(expected) + ", got " + i2s(got));
+		quit(1);
+	}
+}
+
+checkBorder(value : string, expected : [GraphicsStyle]) -> void {
+	checkBorderDeclaration("border:" + value, expected);
+}
+
+checkBorderDeclaration(declaration : string, expected : [GraphicsStyle]) -> void {
+	styles = parseCss("p{border:1px solid red;" + declaration + "}").styles;
+	got = lookupTreeDef(styles, "p", StyleWithSelectors(defCssStyle, makeTree())).style.border;
+	if (got != expected) fail(declaration + ": expected " + toString(expected) + ", got " + toString(got));
+}
+
+main() {
+	// U+1E9A can uppercase to two characters starting with ASCII A. Neither RGB nor alpha accepts it.
+	iter(["12\u1e9a", "123\u1e9a", "1234567\u1e9a"], \digits -> {
+		if (hexColorDigits2rgb(digits, -7) != -7) fail("Expected invalid color digits: " + digits);
+	});
+	previous = [Stroke(0xff0000), StrokeWidth(1.0)];
+	checkBorder("2px solid #abz", previous);
+	checkBorder("#123z solid 2px", previous);
+	checkBorder("2px solid #abz blue", previous);
+	checkBorder("solid unknown-color 2px", previous);
+	checkBorder("2px solid", [Stroke(0), StrokeWidth(2.0)]);
+	checkBorder("2px solid #0000", [Stroke(0), StrokeWidth(2.0)]);
+	checkBorder("2px solid 0xffffffff", [Stroke(-1), StrokeWidth(2.0)]);
+	iter(["thin", "THIN", "ThIn", "medium", "MEDIUM", "MeDiUm", "thick", "THICK", "ThIcK"], \width -> {
+		blue = [Stroke(0x0099ff)];
+		checkBorder(width + " solid #09f8", blue);
+		checkBorder("#09f8 " + width + " solid", blue);
+		checkBorder("solid #09f8 " + width, blue);
+	});
+	checkBorder("THIN solid #abz", previous);
+	checkBorder("thinly solid #09f8", previous);
+	checkBorder("7px solid BLACK", [Stroke(0), StrokeWidth(7.0)]);
+	checkColor("OLIVE", 0x808000);
+	checkColor("OLIVEX", 0xff0000);
+	checkColor("\"OL\u0130VE\"", 0xff0000);
+	iter(["1rem", ".5ReM", "2vh", "3IN"], \width -> {
+		olive = [Stroke(0x808000)];
+		checkBorder(width + " solid OLIVE", olive);
+		checkBorder(width + " OLIVE solid", olive);
+		checkBorder("solid " + width + " OLIVE", olive);
+		checkBorder("solid OLIVE " + width, olive);
+		checkBorder("OLIVE " + width + " solid", olive);
+		checkBorder("OLIVE solid " + width, olive);
+	});
+	checkBorder("1rem solid #123456", [Stroke(0x123456)]);
+	checkBorder("solid 1rem", [Stroke(0)]);
+	checkBorder("OLIVE solid 2Em", [Stroke(0x808000), StrokeWidth(32.0)]);
+	iter(["1unknown solid blue", "rem solid blue", "#abc rem solid", "1rem solid #abz", "2px solid OLIVEX"], \s -> checkBorder(s, previous));
+	iter(["#000f", "#000000ff", "BLACK", "0", "-0", "0.0"], \s -> checkBorderDeclaration("border-color:" + s, arrayPush(previous, Stroke(0))));
+	checkBorderDeclaration("border-color:-1", arrayPush(previous, Stroke(-1)));
+	iter(["#123z", "OLIVEX", "THIN", "solid", "2px", "\"#ggz\""], \s -> checkBorderDeclaration("border-color:" + s, previous));
+	checkColor("#3aC", 0x33aacc);
+	checkColor("#3aC8", 0x33aacc);
+	checkColor("#12Ab34", 0x12ab34);
+	checkColor("#12Ab3400", 0x12ab34);
+	iter(["#0", "#12", "#12345", "#1234567", "#123456789", "#abz", "#123456fg", "#0xff"], \s -> checkColor(s, 0xff0000));
+
+	// Numeric colors are a separate extension, including the legacy three-digit shorthand.
+	checkColor("0xff", 255);
+	checkColor("0xabc", 0xaabbcc);
+	checkColor("0x1234", 0x1234);
+	checkColor("0x00001234", 0x1234);
+	checkColor("255", 255);
+	checkColor("rgb(18,52,86)", 0x123456);
+	styles = parseCss("p{border:1px solid #abc8;font-size:0x10px;line-height:#10}").styles;
+	style = lookupTreeDef(styles, "p", StyleWithSelectors(defCssStyle, makeTree())).style;
+	if (style.fontSize != 16.0 || style.lineHeight != 16.0 || !contains(style.border, Stroke(0xaabbcc))) {
+		println("Unexpected border or numeric size");
+		quit(1);
+	}
+	println("CSS hex colors: all checks passed");
+	quit(0);
+}

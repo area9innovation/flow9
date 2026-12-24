@@ -156,7 +156,8 @@ class Native {
 	public static function evaluateObjectSize(object : Dynamic) : Int {
 		var bytes = 0;
 		untyped __js__("
-			var objectList = [];
+			var seen = typeof Set === 'function' ? new Set() : null;
+			var objectList = seen ? null : [];
 			var stack = [object];
 
 			while (stack.length) {
@@ -174,10 +175,11 @@ class Native {
 				else if
 				(
 					typeof value === 'object'
-					&& objectList.indexOf( value ) === -1
+					&& (seen ? !seen.has(value) : objectList.indexOf(value) === -1)
 				)
 				{
-					objectList.push( value );
+					if (seen) seen.add(value);
+					else objectList.push(value);
 
 					if (Object.prototype.toString.call(value) != '[object Array]'){
 					   for(var key in value) bytes += 2 * key.length;
@@ -1705,11 +1707,21 @@ Native.memoryLeakReset();
 		// NOP
 	}
 
+	#if (flow_nodejs && flow_webmodule)
+	private static inline function isHeaderWhitespace(code : Int) : Bool {
+		return code == 32 || code == 9; // SP or HTAB
+	}
+	#end
+
 	public static inline function addHttpHeader(data: String) : Void {
 		#if (flow_nodejs && flow_webmodule)
-		var headerParts  = data.split(": ");
-		if (headerParts.length == 2) {
-			untyped response.set(headerParts[0], headerParts[1]);
+		var colon = data.indexOf(":");
+		if (colon >= 0) {
+			var start = colon + 1;
+			var end = data.length;
+			while (start < end && isHeaderWhitespace(data.charCodeAt(start))) start++;
+			while (end > start && isHeaderWhitespace(data.charCodeAt(end - 1))) end--;
+			untyped response.set(data.substring(0, colon), data.substring(start, end));
 		}
 		#end
 	}
@@ -1800,6 +1812,21 @@ Native.memoryLeakReset();
 		return s.length;
 	}
 
+	#if js
+	public static function lowercaseWidth(s : String, pos : Int, count : Int) : Int {
+		if (count == 1 && StringTools.fastCodeAt(s, pos) < 128) return 1;
+		var probe = s.substring(pos, pos + count);
+		var minScan = 64;
+		if (count >= minScan) {
+			// Search this probe once. Only the verified ASCII prefix can skip lowercasing.
+			var firstNonAscii : Int = untyped __js__("{0}.search(/[^\\x00-\\x7f]/)", probe);
+			if (firstNonAscii < 0) return probe.length;
+			if (firstNonAscii >= minScan) return firstNonAscii + probe.substring(firstNonAscii).toLowerCase().length;
+		}
+		return probe.toLowerCase().length;
+	}
+	#end
+
 	public static inline function strIndexOf(str : String, substr : String) : Int {
 		return str.indexOf(substr, 0);
 	}
@@ -1814,15 +1841,12 @@ Native.memoryLeakReset();
 		  we can select method depending on source string length and range width.
 		*/
 
-		if (str == "" || start < 0)
-			return -1;
-
 		var s = start;
 		var e = (end > str.length || end < 0) ? str.length : end;
 
 		if (substr.length == 0) {
-			return 0;
-		} else if (substr.length > e - s) {
+			return s >= 0 && s <= e ? s : -1;
+		} else if (str == "" || s < 0 || substr.length > e - s) {
 			return -1;
 		}
 		if (2*(e-s) < str.length - s) {
@@ -2691,12 +2715,13 @@ Native.memoryLeakReset();
 			var storage = session? untyped sessionStorage : untyped localStorage;
 			if (storage.length == 0) return;
 			if (useMask) {
-				var nextKey : String;
+				var matchingKeys = [];
 				for (i in 0...storage.length) {
-					nextKey = storage.key(i);
-					if (StringTools.startsWith(nextKey, mask))
-						storage.removeItem(nextKey);
+					var nextKey : String = storage.key(i);
+					if (nextKey != null && StringTools.startsWith(nextKey, mask))
+						matchingKeys.push(nextKey);
 				}
+				for (nextKey in matchingKeys) storage.removeItem(nextKey);
 			} else storage.removeItem(key);
 		} catch (e : Dynamic) {
 			Errors.report("Cannot remove key \"" + key + "\": " + e);
@@ -2910,10 +2935,26 @@ Native.memoryLeakReset();
 
 	public static function startProcess(command : String, args : Array<String>, cwd : String, stdIn : String, onExit : Int -> String -> String -> Void) : Bool {
 		#if (js && (flow_nodejs || nwjs))
-			// TODO: Handle stdIn
-			ChildProcess.exec(command + " " + args.join(" "), {cwd:cwd}, function(error, stdout:Dynamic, stderr:Dynamic) {
-				onExit(error.code, stdout, stderr);
-			});
+			var child = try {
+				ChildProcess.execFile(command, args, {cwd: cwd}, function(error, stdout:Dynamic, stderr:Dynamic) {
+					var code = 0;
+					if (error != null) {
+						// Match the Qt status for a signal or a failure without an exit code.
+						if (error.signal != null) code = -100;
+						else if (js.Syntax.typeof(error.code) == "number") code = error.code | 0;
+						else code = -200;
+					}
+					onExit(code, stdout, stderr);
+				});
+			} catch (e : Dynamic) {
+				onExit(-200, "", Std.string(e));
+				return false;
+			}
+			// A child may exit before consuming its input. execFile reports its final status.
+			if (child.stdin != null) {
+				child.stdin.on("error", function(_) {});
+				child.stdin.end(stdIn);
+			}
 		#else
 		// throw "Not implemented for this target: startProcess";
 		#end
@@ -2972,15 +3013,26 @@ Native.memoryLeakReset();
 		getUrlBasic(u, t, delay);
 	}
 
+	#if (js && !flow_nodejs)
+	// Window target keywords are ASCII case-insensitive; other names must retain their identity.
+	private static var blankTarget = ~/^_[Bb][Ll][Aa][Nn][Kk]$/;
+	private static function isNewTabTarget(target : String) : Bool {
+		return target == "" || blankTarget.match(target);
+	}
+	#end
+
 	public static function getUrlBasic(u : String, t : String, ?autoCloseDelay : Int = -1) : Void {
 		#if (js && !flow_nodejs)
 		try {
 			// Use noopener for _blank targets to prevent reverse tabnabbing.
 			// but only when we don't need a reference to the opened window (autoCloseDelay).
 			var needsRef = (autoCloseDelay >= 0);
-			var features = (t == "_blank" && !needsRef) ? "noopener" : "";
+			var newTab = isNewTabTarget(t);
+			var features = (newTab && !needsRef) ? "noopener" : "";
 			var openedWindow = Browser.window.open(u, t, features);
 			if (needsRef && openedWindow != null) {
+				// Keep our reference for close(), without giving the new tab one back.
+				if (newTab) openedWindow.opener = null;
 				openedWindow.addEventListener('pageshow', function() {
 					timer(autoCloseDelay, function() { openedWindow.close(); });
 				});
@@ -2997,7 +3049,7 @@ Native.memoryLeakReset();
 		try {
 			// noopener causes window.open to return null even on success,
 			// so for _blank targets we assume success if no exception is thrown.
-			if (t == "_blank") {
+			if (isNewTabTarget(t)) {
 				Browser.window.open(u, t, "noopener");
 				return true;
 			}
@@ -3034,6 +3086,7 @@ Native.memoryLeakReset();
 			// No "noopener": we must retain the reference to navigate it later.
 			var w = Browser.window.open("about:blank", "_blank");
 			if (w == null) return 0;
+			w.opener = null;
 			var id = openedWindowsNextId++;
 			openedWindows.set(id, w);
 			return id;
@@ -3202,8 +3255,9 @@ Native.memoryLeakReset();
 	}
 
 	private static inline function writeBinaryInt32( value : Int, buf : StringBuf) : Void {
+		// Both UTF-16 words must be unsigned, even for a negative int field.
 		buf.addChar(value & 0xFFFF);
-		buf.addChar(value >> 16);
+		buf.addChar(value >>> 16);
 	}
 
 	public static inline function writeInt(value : Int, buf : StringBuf) : Void {
@@ -3222,11 +3276,20 @@ Native.memoryLeakReset();
 		writeArrayLength(structDefs.length, buf);
 		for (struct_def in structDefs) {
 			buf.addChar(0xFFF8); buf.addChar(0x0002);
-			buf.addChar(struct_def[0]);
-			buf.addChar(0xFFFA);
-			buf.addChar(struct_def[1].length);
-			buf.addSub(struct_def[1], 0);
+			writeInt(struct_def[0], buf);
+			writeBinaryString(struct_def[1], buf);
 		}
+	}
+
+	private static function writeBinaryString(value : String, buf : StringBuf) : Void {
+		if (value.length > 65535) {
+			buf.addChar(0xFFFB);
+			writeBinaryInt32(value.length, buf);
+		} else {
+			buf.addChar(0xFFFA);
+			buf.addChar(value.length);
+		}
+		buf.addSub(value, 0);
 	}
 
 	private static function writeArrayLength(arr_len: Int, buf: StringBuf) : Void {
@@ -3260,15 +3323,7 @@ Native.memoryLeakReset();
 				buf.addSub(doubleToString(value), 0);
 				#end
 			case RTString:
-				var str_len : Int = value.length;
-				if (value.length > 65535) {
-					buf.addChar(0xFFFB);
-					writeBinaryInt32(str_len, buf);
-				} else {
-					buf.addChar(0xFFFA);
-					buf.addChar(str_len);
-				}
-				buf.addSub(value, 0);
+				writeBinaryString(value, buf);
 			case RTArray(t):
 				var arr_len = value.length;
 				writeArrayLength(arr_len, buf);
@@ -3292,6 +3347,7 @@ Native.memoryLeakReset();
 					struct_idx = structIdxs.get(struct_id);
 				} else {
 					struct_idx = structDefs.length;
+					if (struct_idx > 0xFFFF) throw "Too many distinct structs to serialize";
 					structIdxs.set(struct_id, struct_idx);
 					structDefs.push([fields_count, HaxeRuntime._structnames_.get(struct_id)]);
 				}

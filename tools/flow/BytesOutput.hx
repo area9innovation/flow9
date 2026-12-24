@@ -103,16 +103,10 @@ class BytesOutput {
 
 		var utf8_bytes = haxe.io.Bytes.ofString(str);
 		
-		#if sys
-		var size = haxe.Utf8.length(str);
-		#else
-		var size = str.length;
-		#end
-
-		var utf16_bytes = haxe.io.Bytes.alloc(size * 2);
+		// Let the decoder determine the length, including replacement characters.
+		var utf16 = new haxe.io.BytesOutput();
 		var codepoint = 0;
-		var state = UTF8_ACCEPT, prev = UTF8_ACCEPT;
-		var utf16_pos = 0;
+		var state = UTF8_ACCEPT;
 		var utf8_length = utf8_bytes.length;
 
 		var i = 0;
@@ -123,28 +117,27 @@ class BytesOutput {
 			codepoint = (state != UTF8_ACCEPT) ? (byte & 0x3f) | (codepoint << 6) :
 						(0xff >> type) & (byte);
 
+			var prev = state;
 			state = utf8d[256 + state + type];
 			
 			if (state == UTF8_ACCEPT) {
 				if (codepoint > 0xffff) {
-					utf16_bytes.set(utf16_pos++, 0xFD);
-					utf16_bytes.set(utf16_pos++, 0xFF);
-				} else {
-					utf16_bytes.set(utf16_pos++, codepoint & 0x00FF);
-					utf16_bytes.set(utf16_pos++, (codepoint & 0xFF00) >> 8);
+					codepoint -= 0x10000;
+					utf16.writeUInt16(0xd800 + (codepoint >> 10));
+					codepoint = 0xdc00 + (codepoint & 0x3ff);
 				}
+				utf16.writeUInt16(codepoint);
 			} else if (state == UTF8_REJECT) {
-				utf16_bytes.set(utf16_pos++, 0xFD);
-				utf16_bytes.set(utf16_pos++, 0xFF);
+				utf16.writeUInt16(0xfffd);
+				// Retry the byte that interrupted a partial character.
 				if (prev != UTF8_ACCEPT) --i;
 				state = UTF8_ACCEPT;
 			}
-			
-			prev = state;
 			++i;
 		}
-		
-		return utf16_bytes;
+		if (state != UTF8_ACCEPT) utf16.writeUInt16(0xfffd);
+
+		return utf16.getBytes();
 		#end
 	}
 

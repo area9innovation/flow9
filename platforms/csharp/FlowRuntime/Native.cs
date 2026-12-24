@@ -142,6 +142,10 @@ namespace Area9Innovation.Flow
 		}
 
 		public int strRangeIndexOf(String str, String substr, int start, int end) {
+			if (substr.Length == 0) {
+				int effectiveEnd = end < 0 ? str.Length : Math.Min(end, str.Length);
+				return start >= 0 && start <= effectiveEnd ? start : -1;
+			}
 			if (start < 0) start = 0;
 			if (end > str.Length) end = str.Length;
 			int count = end - start;

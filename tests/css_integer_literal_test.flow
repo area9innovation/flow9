@@ -1,0 +1,80 @@
+import formats/css/parse_css;
+
+failures : ref int = ref 0;
+
+reportFailure(message : string) -> void {
+	println(message);
+	failures := ^failures + 1;
+}
+
+checkParsedValue(text : string, actions : SemanticActions, checkValue : (CssTerm) -> void) -> void {
+	css = "p{x:" + text + "}";
+	r = parsic3(pegOps4Css, css, actions, CssStylesheet([]));
+	if (r.third != "" || length(r.first.rules) != 1) {
+		reportFailure("Could not parse " + css + ": " + r.third);
+	} else switch (r.first.rules[0]) {
+		CssRulesetSimple(__, ds): {
+			if (length(ds) == 1) checkValue(ds[0].expr)
+			else reportFailure("Expected one declaration for " + css);
+		}
+		default: reportFailure("Expected a simple rule for " + css);
+	}
+}
+
+check(label : string, actual : ?, expected : ?) -> void {
+	if (actual != expected) {
+		reportFailure(label + ": expected " + toString(expected) + ", got " + toString(actual));
+	}
+}
+
+checkLiteral(text : string, term : CssTerm, value : int) -> void {
+	checkParsedValue(text, defaultPegActions, \parsed -> {
+		check(text, parsed, term);
+		check(text, cssTerm2int(parsed, 37), value);
+	});
+}
+
+main() {
+	checkLiteral("-2147483648", CssNegate(CssDouble(2147483648.0)), intMin);
+	checkLiteral("-0002147483648px", CssNegate(CssPx(CssDouble(2147483648.0))), intMin);
+	checkLiteral("-2147483648.0pt", CssNegate(CssPt(CssDouble(2147483648.0))), intMin);
+	checkLiteral("2147483648", CssDouble(2147483648.0), 37);
+	checkLiteral("-2147483649", CssNegate(CssDouble(2147483649.0)), 37);
+	checkLiteral("0002147483647", CssInt(intMax), intMax);
+	checkLiteral("00010000000000", CssDouble(10000000000.0), 37);
+	checkLiteral(concatStrings(generate(0, 320, \__ -> "9")), CssDouble(1.0 / 0.0), 37);
+	// Exercise each first differing digit in a ten-digit magnitude above intMax.
+	iter(["3000000000", "2200000000", "2150000000", "2148000000", "2147500000",
+		"2147490000", "2147484000", "2147483700", "2147483650"], \s ->
+		checkLiteral(s, CssDouble(s2d(s)), 37));
+	checkLiteral("-134217728em", CssNegate(CssEm(CssInt(134217728))), intMin);
+	checkLiteral("0xffffffff", CssHexInt("ffffffff"), -1);
+	checkLiteral("-0x0f deg", CssNegate(CssDeg(CssHexInt("0f"))), -15);
+	checkLiteral("-.5%", CssNegate(CssPercentage(CssDouble(0.5))), -19);
+	checkLiteral("-\"right\"", CssNegate(CssString("right")), -37);
+	checkLiteral("1, 2, 3, 4", CssList([CssInt(1), CssInt(2), CssInt(3), CssInt(4)]), 0x010203);
+	checkLiteral("f(1, 2) 3", CssList([CssStruct("f", [CssList([CssInt(1), CssInt(2)])]), CssInt(3)]), 0x250300);
+	// The generic declaration grammar does not consume an exponent as part of a number.
+	checkParsedValue("1e3", defaultPegActions, \t ->
+		check("generic exponent spelling", t, CssList([CssInt(1), CssName("e3")])));
+
+	// In-range whole decimals still dispatch through both standard actions, with the original digits.
+	actions = pegActions([Pair("s2i", \args -> flow(strlen(flow2s(args[0])))),
+		Pair("CssInt", \args -> flow(CssInt(flow2i(args[0]) + 1)))]);
+	checkParsedValue("0002147483647px", actions, \t -> check("integer actions", t, CssPx(CssInt(14))));
+	checkParsedValue("0002147483648px", actions, \t -> check("wide actions", t, CssPx(CssDouble(2147483648.0))));
+
+	css = "p:hover,q{color:rgb(10, 20, 30);font-weight:700;width:1.75em}";
+	sheet = parseCss(css);
+	iter(["p:hover", "q"], \name -> {
+		style = lookupTreeDef(sheet.styles, name, StyleWithSelectors(defCssStyle, makeTree())).style;
+		check(name, Triple(style.color, style.bold, style.width), Triple(0x0a141e, true, CssLength(28.0, CssUnitPx())));
+	});
+	if (^failures == 0) {
+		println("CSS integer literal tests passed");
+		quit(0);
+	} else {
+		println(i2s(^failures) + " CSS integer literal check(s) failed");
+		quit(1);
+	}
+}

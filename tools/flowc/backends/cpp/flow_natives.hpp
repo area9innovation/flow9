@@ -289,35 +289,15 @@ int strIndexOf(const flow::string& str, const flow::string& substr) {
 }
 
 int strRangeIndexOf(const flow::string& str, const flow::string& substr, int start, int end) {
-	
-	// TODO: rewrite the whole function using std::search() later
-	if (start + substr.size() == end && start >= 0 && end <= str.size()) {
-		for (int i = start; i < end; i++) {
-			if (str[i] != substr[i-start])
-				return -1;
-		}
-		return start;
-	}
-	
-  if (start < 0)
-	start = 0;
+	const int len = static_cast<int>(str.size());
+	const int effectiveEnd = end < 0 || end > len ? len : end;
+	if (start < 0 || start > effectiveEnd || substr.size() > static_cast<size_t>(effectiveEnd - start))
+		return -1;
+	if (substr.size() == 0) return start;
 
-  if (end >= static_cast<int>(str.size())) {
-    size_t f1 = str.find(substr, start);
-    if (f1 == flow::string::npos) {
-      return -1;
-    } else {
-      return (int)f1;
-    }
-  }
-
-  end -= substr.size() - 1;
-
-  size_t fnd = str.find(substr, start);
-  if (fnd != flow::string::npos && static_cast<int>(fnd) <= end - 1)
-	return static_cast<int>(fnd);
-
-  return -1;
+	const auto limit = str.cbegin() + effectiveEnd;
+	const auto match = std::search(str.cbegin() + start, limit, substr.cbegin(), substr.cend());
+	return match == limit ? -1 : static_cast<int>(match - str.cbegin());
 }
 
 void dump_tsc_counters();

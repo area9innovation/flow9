@@ -26,16 +26,28 @@ class FlowFileSystem {
 	}
 
 	public static function makeFileByBlobUrl(url : String, name : String, onFile : FlowFile -> Void, onError : String -> Void) : Void {
-		var xhr = new js.html.XMLHttpRequest();
-		xhr.open('GET', url, true);
-		xhr.responseType = untyped 'blob';
-		xhr.addEventListener("load", function(e : Dynamic) {
-			if (xhr.status == 200) {
-				onFile(new js.html.File([xhr.response], name));
-			}
-		}, false);
-		xhr.addEventListener("error", function(e : Dynamic) { onError(xhr.responseText); }, false);
-		xhr.send("");
+		try {
+			var xhr = new js.html.XMLHttpRequest();
+			xhr.open("GET", url, true);
+			xhr.responseType = BLOB;
+			xhr.onloadend = function() {
+				if (xhr.status != 200) {
+					onError(xhr.status == 0 ? "File request did not complete" : "File request returned HTTP " + xhr.status);
+					return;
+				}
+				var file;
+				try {
+					file = new js.html.File([xhr.response], name);
+				} catch (e : Dynamic) {
+					onError(Std.string(e));
+					return;
+				}
+				onFile(file);
+			};
+			xhr.send();
+		} catch (e : Dynamic) {
+			onError(Std.string(e));
+		}
 	}
 
 	// to change Blob to File
@@ -212,6 +224,39 @@ class FlowFileSystem {
 		return d;
 	}
 
+	// An empty result means unrestricted, including when every entry was blank or a lone dot.
+	private static function normalizeFileTypes(fileTypes : Array<String>) : Array<String> {
+		var types = [];
+		for (fileType in fileTypes) {
+			// Native JS trim also removes nonbreaking spaces from pasted filters.
+			var type : String = untyped fileType.trim().toLowerCase();
+			switch (type) {
+				case "*", "*.*", ".*", "*.": return [];
+				case "", ".": continue;
+				default:
+					if (StringTools.startsWith(type, "*.")) type = type.substring(1);
+					else if (!StringTools.startsWith(type, ".") && type.indexOf("/") < 0) type = "." + type;
+					types.push(type);
+			}
+		}
+		return types;
+	}
+
+	private static function matchesFileType(file : js.html.File, types : Array<String>) : Bool {
+		var name = file.name.toLowerCase();
+		var mime = StringTools.trim(file.type.split(";")[0]).toLowerCase();
+		for (type in types) {
+			if (StringTools.startsWith(type, ".")) {
+				if (StringTools.endsWith(name, type)) return true;
+			} else if (StringTools.endsWith(type, "/*")) {
+				if (StringTools.startsWith(mime, type.substring(0, type.length - 1))) return true;
+			} else if (type == mime) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	public static function checkFilesReady(jsFileInput : Dynamic, maxFiles : Int, fileTypes : Array<String>, callback : Array<Dynamic> -> Void, nAttempt : Int) : Void {
 		var files : js.html.FileList = jsFileInput.files;
 		if (files.length == 0 && nAttempt <= 10) {
@@ -219,27 +264,15 @@ class FlowFileSystem {
 				checkFilesReady(jsFileInput, maxFiles, fileTypes, callback, nAttempt + 1);
 			}, 100);
 		} else {
-			fileTypes = fileTypes.map(function(fileType) {
-				var normalized = fileType;
-				if (StringTools.startsWith(normalized, "*.")) {
-					normalized = normalized.substring(2);
-				} else if (StringTools.startsWith(normalized, ".")) {
-					normalized = normalized.substring(1);
-				}
-				return normalized.toLowerCase();
-			});
+			var types = normalizeFileTypes(fileTypes);
 			var fls : Array<js.html.File> = [];
-			var allFilesAllowed : Bool = fileTypes.length == 0 || fileTypes.indexOf("*") != -1 || fileTypes.indexOf("") != -1;
 
 			for (idx in 0...Math.floor(Math.min(files.length, maxFiles))) {
 				var file = files[idx];
-				var fileName = file.name;
-				var fileExtension = fileName.split('.').pop().toLowerCase();
-
-				if (allFilesAllowed || fileTypes.indexOf(fileExtension) != -1) {
-					fls.push(files[idx]);
+				if (types.length == 0 || matchesFileType(file, types)) {
+					fls.push(file);
 				} else {
-					trace('Invalid file selected: "' + fileName + '" with type "' + fileExtension + '"');
+					trace('Invalid file selected: "' + file.name + '"');
 				}
 			}
 			callback(fls);
@@ -276,20 +309,7 @@ class FlowFileSystem {
 			jsFileInput.multiple = true;
 		}
 
-		var fTypes = "";
-		for (fType in fileTypes) {
-			// Accept property accepts only file extensions (not regular expression)
-			fType = StringTools.replace(fType, "*.*", "*");
-			fType = StringTools.replace(fType, "*.", ".");
-			fTypes += fType + ",";
-		}
-
-		// Remove trailing comma
-		if (fTypes.length > 0) {
-			fTypes = fTypes.substr(0, fTypes.length - 1);
-		}
-
-		jsFileInput.accept = fTypes;
+		jsFileInput.accept = normalizeFileTypes(fileTypes).join(",");
 		jsFileInput.value = ""; // force onchange event for the same path
 
 		jsFileInput.onchange = function(e : Dynamic) {
@@ -372,71 +392,74 @@ class FlowFileSystem {
 		readFileEnc(file, readAs, "UTF8", onData, onError);
 	}
 
-	public static function readFileEnc(file : FlowFile, readAs : String, encoding: String, onData : String -> Void, onError : String -> Void) : Void {
-		if (readAs=="text" && encoding=="auto") {
-			var ENCODINGS: Array<String> = ["UTF8", "CP1252"];
-			var INVALID_CHARACTER: String = "�";
-			var aggD: Array<Array<String>> = [];
-			var aggE: Array<Array<String>> = [];
-			for (enc in ENCODINGS) {
-				function checkFinish() {
-					if (aggD.length + aggE.length == ENCODINGS.length) {
-						for (d in aggD) {
-							if (d[1].indexOf(INVALID_CHARACTER)==-1) {
-								onData(d[1]);
-								return;
-							}
-						}
-						if (aggE.length > 0) {
-							onError(aggE[0][1]);
-							return;
-						}
-						if (aggD.length > 0) {
-							onData(aggD[0][1]);
-							return;
-						}
-						onError("Something strange happened: no data nor error callbacks triggered.");
-					}
-				}
-				function onD(d: String) {aggD.push([enc, d]); checkFinish();}
-				function onE(e: String) {aggE.push([enc, e]); checkFinish();}
-				readFileEnc(file, readAs, enc, onD, onE);
-			}
-		} else {
-			#if flash
-			file.load();
-
-			file.addEventListener(flash.events.Event.COMPLETE, function (e : flash.events.Event) {
-				switch (readAs : String) {
-					case "data": onData(file.data.toString());
-					case "uri":  onData(file.data.toString()); // Data URI building is not supported in flash
-
-					// TODO add support for other encodings for flash target if needed.
-					default: onData(file.data.readUTF());
-				}
-			});
-
-			#elseif (js && !flow_nodejs)
-			var reader : js.html.FileReader = new js.html.FileReader();
-
-			reader.onerror = function (e : js.html.ProgressEvent) {
-				if (e.type == "error")
-					onError("Cannot read given file: " + reader.error.name);
-			}
-
-			reader.onloadend = function () {
-				if (reader.result != null) {
-					onData(reader.result);
-				}
-			}
-
-			switch (readAs : String) {
-				case "data": reader.readAsBinaryString(file);
-				case "uri":  reader.readAsDataURL(file);
-				default:     reader.readAsText(file, encoding);
-			}
-			#end
+	#if (js && !flow_nodejs)
+	private static function decodeAutoText(buffer : js.lib.ArrayBuffer) : String {
+		// FileReader.readAsText gives a Unicode BOM precedence over the requested encoding.
+		var bytes = new js.lib.Uint8Array(buffer);
+		if (bytes.length >= 2) {
+			if (bytes[0] == 0xFF && bytes[1] == 0xFE) return new js.html.TextDecoder("utf-16le").decode(buffer);
+			if (bytes[0] == 0xFE && bytes[1] == 0xFF) return new js.html.TextDecoder("utf-16be").decode(buffer);
 		}
+		if (bytes.length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) {
+			return new js.html.TextDecoder("utf-8").decode(buffer);
+		}
+		try {
+			return new js.html.TextDecoder("utf-8", {fatal: true}).decode(buffer);
+		} catch (e : Dynamic) {
+			return new js.html.TextDecoder("windows-1252").decode(buffer);
+		}
+	}
+	#end
+
+	public static function readFileEnc(file : FlowFile, readAs : String, encoding: String, onData : String -> Void, onError : String -> Void) : Void {
+		#if flash
+		file.load();
+
+		file.addEventListener(flash.events.Event.COMPLETE, function (e : flash.events.Event) {
+			switch (readAs : String) {
+				case "data": onData(file.data.toString());
+				case "uri":  onData(file.data.toString()); // Data URI building is not supported in flash
+
+				// TODO add support for other encodings for flash target if needed.
+				default: onData(file.data.readUTF());
+			}
+		});
+
+		#elseif (js && !flow_nodejs)
+		var autoText = readAs == "text" && encoding == "auto";
+		if (autoText && js.Syntax.typeof(js.html.TextDecoder) == "undefined") {
+			// Older browsers can only select the decoder through FileReader. Retry sequentially.
+			readFileEnc(file, "text", "UTF8", function(text) {
+				if (text.indexOf("\uFFFD") == -1) onData(text);
+				else readFileEnc(file, "text", "CP1252", onData, onError);
+			}, onError);
+			return;
+		}
+
+		var reader = new js.html.FileReader();
+		reader.onerror = function() { onError("Cannot read given file: " + reader.error.name); };
+		reader.onabort = function() { onError("File read aborted"); };
+		reader.onload = function() {
+			if (autoText) {
+				var text;
+				try {
+					text = decodeAutoText(reader.result);
+				} catch (e : Dynamic) {
+					onError(Std.string(e));
+					return;
+				}
+				onData(text);
+			} else {
+				onData(reader.result);
+			}
+		};
+		switch (readAs) {
+			case "text" if (autoText): reader.readAsArrayBuffer(file);
+			case "data": reader.readAsBinaryString(file);
+			case "uri":  reader.readAsDataURL(file);
+			default:     reader.readAsText(file, encoding);
+		}
+		#end
 	}
 
 	public static function saveFileClient(filename : String, data : Dynamic, type : String) {

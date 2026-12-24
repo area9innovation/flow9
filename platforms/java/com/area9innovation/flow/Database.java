@@ -231,7 +231,7 @@ public class Database extends NativeHost {
 		if (database == null) return null;
 		DBObject dbObj = (DBObject) database;
 		try {
-			RSObject rso = dbObj.queryExecutor.runAndWait(query + "\n;Thread: " + Native.getThreadId(), () -> {
+			RSObject rso = dbObj.queryExecutor.runAndWait(FlowRuntime.SingleExecutor.shortenTaskDescription(query) + "\n;Thread: " + Native.getThreadId(), () -> {
 				try {
 					dbObj.clear();
 					if (queryParams.length == 0) {
@@ -436,9 +436,10 @@ public class Database extends NativeHost {
             for (int i = 0; i < queries.length; i++) {
                 q1[i] = (String) (queries[i]);
             }
-            String sql = String.join(";", q1);
+            // Do not copy a (possibly huge) single query
+            String sql = q1.length == 1 ? q1[0] : String.join(";", q1);
 
-			Pair<Boolean, Exception> pair = dbo.queryExecutor.runAndWait(sql + "\n;Thread: " + Native.getThreadId(), () -> {
+			Pair<Boolean, Exception> pair = dbo.queryExecutor.runAndWait(FlowRuntime.SingleExecutor.shortenTaskDescription(sql) + "\n;Thread: " + Native.getThreadId(), () -> {
 				try {
 					return new Pair<Boolean, Exception>(dbo.stmt.execute(sql), null);
 				}

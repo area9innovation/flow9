@@ -1,0 +1,107 @@
+import fs/filesystem;
+import math/uuid;
+import sys/system;
+import text/binary;
+
+failures = ref 0;
+
+check(ok : bool, name : string) -> void {
+	if (!ok) {
+		println("FAIL: " + name);
+		failures := ^failures + 1;
+	}
+}
+
+checkRead(path : string, bytes : string, expected : string, name : string) -> void {
+	check(setFileContentBytes(path, bytes) && getFileContent(path) == expected, name);
+}
+
+checkBytes(path : string, bytes : string, name : string) -> void {
+	// Binary reads pack two bytes per unit on the C++ runner. Compare two files
+	// on the same target and check the length as well (the last unit can be padded).
+	reference = path + ".expected";
+	check(setFileContentBytes(reference, bytes) && fileSize(path) == i2d(strlen(bytes)) &&
+		getFileContentBinary(path) == getFileContentBinary(reference), name);
+}
+
+utf16Bytes(text : string, littleEndian : bool) -> string {
+	concatStrings(map(s2a(text), \word -> {
+		low = fromCharCode(bitAnd(word, 255));
+		high = fromCharCode(word / 256);
+		if (littleEndian) low + high else high + low;
+	}));
+}
+
+testFileText(dir : string) -> void {
+	path = dir + "/text";
+	check(getFileContent(path) == "", "missing file");
+	check(getFileContent("\x00") == "", "invalid path");
+	check(getFileContent(dir) == "", "directory");
+	checkRead(path, "", "", "empty file");
+
+	sample = "café € 😀\x00!";
+	utf8 = "caf\xc3\xa9 \xe2\x82\xac \xf0\x9f\x98\x80\x00!";
+	check(setFileContent(path, sample), "write UTF-8");
+	checkBytes(path, utf8, "UTF-8 bytes");
+	check(getFileContent(path) == sample, "UTF-8 round trip");
+	checkRead(path, "\xef\xbb\xbf" + utf8, "\uFEFF" + sample, "UTF-8 BOM is content");
+	checkRead(path, "caf\xe9!", "caf\uFFFD!", "Latin-1 byte with ASCII suffix");
+	checkRead(path, "a\xe2\x82", "a\uFFFD", "truncated UTF-8 at EOF");
+
+	high = fromCharCode(0xd83d);
+	low = fromCharCode(0xde00);
+	isolated = "a" + high + "b" + low + "c";
+	checkRead(path, "a\xed\xa0\xbdb\xed\xb8\x80c", isolated, "read isolated surrogate units");
+	checkRead(path, "\xed\xa0\xbd\xed\xb8\x80\xc0\x80" + utf8, "😀\x00" + sample,
+		"legacy surrogate pair and modified NUL alongside standard UTF-8");
+	check(setFileContent(path, isolated), "write isolated surrogate units");
+	check(getFileContent(path) == (if (java) isolated else "a\uFFFDb\uFFFDc"), "UTF-8 writer with isolated units");
+
+	leBom = "\xff\xfe";
+	check(setFileContentUTF16(path, sample), "write UTF-16LE");
+	checkBytes(path, leBom + utf16Bytes(sample, true), "UTF-16LE bytes with BOM");
+	check(getFileContent(path) == sample, "UTF-16LE round trip");
+	checkRead(path, leBom, "", "UTF-16LE BOM only");
+	checkRead(path, leBom + "\xa9\x03!", if (java) "Ω\uFFFD" else "Ω", "UTF-16LE trailing byte");
+
+	beBom = "\xfe\xff";
+	// The C++ runner reads FE FF as UTF-8, not as a UTF-16BE marker.
+	checkRead(path, beBom, if (java) "" else "\uFFFD\uFFFD", "UTF-16BE BOM only");
+	checkRead(path, beBom + "\x00A", if (java) "A" else "\uFFFD\uFFFD\x00A", "UTF-16BE BOM and one word");
+	if (java) {
+		checkRead(path, beBom + utf16Bytes(sample, false), sample, "UTF-16BE text");
+		checkRead(path, beBom + "\x03\xa9\x00", "Ω\uFFFD", "UTF-16BE trailing byte");
+	}
+
+	// BOM + 4094 words put the two halves of 😀 on opposite sides of byte 8192.
+	longText = strRepeat("x", 4094) + "😀" + strRepeat(sample, 1024);
+	check(setFileContentUTF16(path, longText), "write multiple UTF-16LE chunks");
+	checkBytes(path, leBom + utf16Bytes(longText, true), "multi-chunk UTF-16LE bytes");
+
+	value = [sample, isolated];
+	binary = toBinary(value);
+	check(setFileContentUTF16(path, binary), "write serialized Flow words");
+	stored = getFileContent(path);
+	check(stored == binary, "preserve serialized Flow words");
+	check(deserializeBinary(stored, flow([])) == flow(value), "deserialize stored value");
+	check(!setFileContentUTF16(path + "/child", binary), "write error");
+
+	check(deleteFile(path + ".expected") == "", "remove reference file");
+	check(deleteFile(path) == "", "remove test file");
+}
+
+main() {
+	if (java || (cpp && !hasTargetName("cpp3"))) {
+		dir = "test_file_text_" + makeUuid();
+		if (createDirectory(dir) == "") {
+			testFileText(dir);
+			check(deleteDirectory(dir) == "", "remove test directory");
+		} else {
+			check(false, "create test directory");
+		}
+		if (^failures == 0) println("File text tests passed on " + getTargetName());
+	} else {
+		println("File text tests skipped on " + getTargetName());
+	}
+	quit(^failures);
+}

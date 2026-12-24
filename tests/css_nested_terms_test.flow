@@ -78,10 +78,52 @@ testNested() -> void {
 	);
 }
 
+// Recovery checks the following declaration before committing to a separator.
+// Count its semantic action so this check is independent of machine speed.
+testRecovery() -> void {
+	verify = \name, value -> {
+		css = "p{" + name + ":" + value + "; color:teal}q{width:2px}";
+		colors = ref 0;
+		actions = pegActions([Pair("CssDeclaration", \args : [flow] -> {
+			property = flow2s(args[0]);
+			if (property == "color") colors := ^colors + 1;
+			flow(CssDeclaration(property, args[1]));
+		})]);
+		discarded = CssDeclaration(name, CssList([]));
+		expected = CssStylesheet([
+			CssRulesetSimple([CssSelectorSequence([CssRuleName("p")])], [discarded, CssDeclaration("color", CssName("teal"))]),
+			CssRulesetSimple([CssSelectorSequence([CssRuleName("q")])], [CssDeclaration("width", CssPx(CssInt(2)))])
+		]);
+		check("recover after incomplete " + name, toString(parsic2(pegOps4Css, css, actions)), toString(expected));
+		check("reuse color after " + name, i2s(^colors), "1");
+	};
+	verify("fill", "rgb(12, 20, 30");
+	verify("border", "1px linear-gradient(45deg, red, rgb(10, 20, 30");
+}
+
+testMediaRecovery() -> void {
+	prefix = "@media screen and (width:20px){p{fill:rgb(12, 20, ";
+	parse = \css -> parsic3(pegOps4Css, css, defaultPegActions, CssStylesheet([]));
+	unfinished = parse(prefix + "30}");
+	check("unfinished media rule reports a syntax error", toString(strContains(unfinished.third, "SYNTAX ERROR")), "true");
+	check("unfinished media rule error position", i2s(unfinished.second), i2s(strlen(prefix)));
+	check("unfinished media rule has no complete rules", toString(unfinished.first), toString(CssStylesheet([])));
+
+	// Closing the media rule allows recovery to discard only the incomplete fill.
+	css = prefix + "30}}";
+	rule = CssRulesetSimple([CssSelectorSequence([CssRuleName("p")])], [CssDeclaration("fill", CssList([]))]);
+	expected = Triple(CssStylesheet([CssRulesetMedia([rule])]), strlen(css), "");
+	check("completed media rule", toString(parse(css)), toString(expected));
+}
+
 testUnchanged() -> void {
 	check("color",
 		parseTerms("a{color:red}"),
 		declaration("color", "CssName(\"red\")")
+	);
+	check("scalar RGB retains the alpha term",
+		parseTerms("a{fill:rgb(0,128,128,100%)}"),
+		declaration("fill", "CssStruct(\"rgb\", [CssList([CssInt(0), CssInt(128), CssInt(128), CssPercentage(CssInt(100))])])")
 	);
 	check("function with two arguments and an array",
 		parseTerms("a{b:f(g(1, 2), [3, 4])}"),
@@ -104,6 +146,8 @@ testUnchanged() -> void {
 main() {
 	testUnchanged();
 	testNested();
+	testRecovery();
+	testMediaRecovery();
 
 	if (^failures == 0) {
 		println("css nested terms tests: all passed in " + getTargetName());

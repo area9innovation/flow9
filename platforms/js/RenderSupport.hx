@@ -4549,6 +4549,10 @@ class RenderSupport {
 		return new WebClip(url, domain, useCache, reloadBlock, cb, ondone, shrinkToFit);
 	}
 
+	public static function makeSandboxedWebClip(url : String, domain : String, useCache : Bool, reloadBlock : Bool, cb : Array<String> -> String, ondone : String -> Void, shrinkToFit : Bool, sandbox : String) : WebClip {
+		return new WebClip(url, domain, useCache, reloadBlock, cb, ondone, shrinkToFit, sandbox);
+	}
+
 	public static function webClipHostCall(clip : WebClip, name : String, args : Array<String>) : String {
 		return clip.hostCall(name, args);
 	}
