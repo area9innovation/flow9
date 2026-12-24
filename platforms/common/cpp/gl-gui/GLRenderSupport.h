@@ -270,7 +270,6 @@ private:
 
     void updateGlobalScale(bool resized = false);
 
-    void dispatchEventCallbacks(FlowEvent event, int num_args, StackSlot *args);
     void dispatchEventCallbacks(const std::vector<GLClip*> &clips, FlowEvent event, int num_args, StackSlot *args);
 
     void setFullWindowTarget(GLClip *clip);
@@ -351,6 +350,7 @@ protected:
     FlowScreenRotation getScreenRotation() { return ScreenRotation; }
     void setScreenRotation(FlowScreenRotation newRotation);
 
+    void dispatchEventCallbacks(FlowEvent event, int num_args, StackSlot *args);
     void dispatchMouseEvent(FlowEvent, int x, int y);
     void dispatchKeyEvent(FlowEvent, unicode_string key, bool ctrl, bool shift, bool alt, bool meta, FlowKeyCode code);
     void dispatchFlowKeyEvent(FlowKeyEvent event);
