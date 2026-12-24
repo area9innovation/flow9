@@ -4604,6 +4604,15 @@ class RenderSupport {
 		return Browser.document.getElementById(selector);
 	}
 
+	public static function nextDataTableDomSuffix() : String {
+		var doc = Browser.document;
+		var key = js.lib.Symbol.for_("flow9.dataTableDomId");
+		var last : Null<Float> = untyped doc[key];
+		var next = last == null ? 1 : last + 1;
+		untyped doc[key] = next;
+		return "flow-datatable_" + next;
+	}
+
 	public static function getElementChildren(element : Dynamic) : Array<Element> {
 		if (element.isHTMLStage) {
 			return untyped Array.from(element.nativeWidget.childNodes);

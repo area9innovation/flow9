@@ -1,5 +1,6 @@
-// bin/flowc1 lib/material/tests/test_mdatatable_dom_ids.flow html=table.html
-// With Playwright and Chrome: TABLE_HTML=table.html node --test tests/js/datatable_dom_ids.test.cjs
+// Manual test; requires Playwright and Chrome. From the repository root:
+// bin/flowc1 server=0 lib/material/tests/test_mdatatable_dom_ids.flow html=table.html
+// TABLE_HTML=table.html node --test tests/js/datatable_dom_ids.test.cjs
 const { before, after, test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -12,19 +13,24 @@ before(async () => {
 });
 after(async () => { if (browser) await browser.close(); });
 
-for (const unavailable of [true, false]) {
-    test(`table and row styles stay independent ${unavailable ? 'without' : 'with'} UUIDs`, async t => {
+for (const [scenario, unavailable, reserved] of [
+    ['with UUIDs', false, 0], ['without UUIDs', true, 0], ['after another app reserved IDs', true, 6]
+]) {
+    test(`table and row styles stay independent ${scenario}`, async t => {
         const context = await browser.newContext({ serviceWorkers: 'block' });
         t.after(() => context.close());
-        await context.addInitScript(unavailable => {
+        await context.addInitScript(({ unavailable, reserved }) => {
+            // Model another app that allocated IDs but hasn't attached its elements yet.
+            if (reserved) document[Symbol.for('flow9.dataTableDomId')] = reserved;
             let n = 0;
+            // Even insecure pages normally have getRandomValues. Force both sources to fail.
             const fail = () => { throw new Error('Random source unavailable'); };
             Object.defineProperty(crypto, 'randomUUID', { value: unavailable ? fail :
                 () => '00000000-0000-4000-8000-' + String(++n).padStart(12, '0') });
             if (unavailable) Object.defineProperty(crypto, 'getRandomValues', { value: fail });
-        }, unavailable);
-        // A host page may already have used the first fallback ID.
-        const hostId = 'table-flow-datatable_1';
+        }, { unavailable, reserved });
+        // The host page already uses the next fallback ID.
+        const hostId = `table-flow-datatable_${reserved + 1}`;
         const documentHtml = html.replace('<body>', `<body><div hidden id="${hostId}"></div>`);
         await context.route('**/*', route => route.request().isNavigationRequest()
             ? route.fulfill({ contentType: 'text/html', body: documentHtml }) : route.abort());
@@ -45,6 +51,13 @@ for (const unavailable of [true, false]) {
         assert.equal(new Set(ids).size, ids.length);
         assert.equal(await page.locator('#' + hostId).count(), 1);
         assert.notEqual(selectedColors[0], selectedColors[1]);
-        if (!unavailable) for (const id of ids) assert.match(id, /^(table|row)-00000000-0000-4000-8000-\d{12}$/);
+        const counter = await page.evaluate(() => document[Symbol.for('flow9.dataTableDomId')]);
+        if (unavailable) {
+            assert.equal(counter, reserved + 1 + ids.length);
+            for (const id of ids) assert.ok(Number(id.split('_')[1]) > reserved);
+        } else {
+            assert.equal(counter, undefined);
+            for (const id of ids) assert.match(id, /^(table|row)-00000000-0000-4000-8000-\d{12}$/);
+        }
     });
 }
