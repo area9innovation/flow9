@@ -5,7 +5,6 @@ import pixi.core.math.shapes.Rectangle;
 import pixi.core.sprites.Sprite;
 import pixi.core.textures.Texture;
 import pixi.core.textures.BaseTexture;
-import pixi.core.utils.Utils;
 
 import StringTools;
 import js.html.Uint8Array;
@@ -313,54 +312,9 @@ class FlowSprite extends Sprite {
 		});
 	}
 
-	// Pixi 4 loads the image first, then reads SVG dimensions with an XHR.
-	// Keep its image (including any view) and rasterizer. Only replace the
-	// sizing request on our own BaseTexture, never on a page cache hit.
-	private static function pixiSvgTexture(source : String, crossOrigin : Bool) : Texture {
-		var include = FlowXhr.httpStarted && FlowXhr.credentialsEnabled;
-		var key = (include ? "\x00flow:include:" : "\x00flow:anonymous:") + source;
-		var cached : Texture = untyped Utils.TextureCache[key];
-		if (cached != null) return cached;
-
-		var image = Browser.document.createImageElement();
-		if (crossOrigin) image.crossOrigin = "anonymous";
-		var base : Dynamic = new BaseTexture(image);
-		base.imageUrl = key;
-		base.resolution = untyped Utils.getResolutionOfUrl(source);
-		base._loadSvgSourceUsingXhr = function() {
-			// The setting can change during the image load. Don't publish the
-			// result under the old credentials in that case.
-			if (include != (FlowXhr.httpStarted && FlowXhr.credentialsEnabled)) {
-				clearUrlTextureCache(key);
-				base.imageUrl = null;
-			}
-			var xhr = new js.html.XMLHttpRequest();
-			xhr.open("GET", source, true);
-			xhr.onerror = function() { if (base.source != null) base.emit("error", base); };
-			xhr.onload = function() {
-				if (base.source == null) return;
-				if (xhr.status != 200) base.emit("error", base);
-				else {
-					base._loadSvgSourceUsingString(xhr.response);
-					// Pixi also registers the generated canvas by ID. It belongs to this texture.
-					untyped BaseTexture.removeFromCache(base);
-				}
-			};
-			FlowXhr.applyCredentials(xhr);
-			xhr.send();
-		};
-		var texture = new Texture(base);
-		untyped Texture.addToCache(texture, key);
-		image.src = source;
-		return texture;
-	}
-
 	private function loadTexture() : Void {
 		retries++;
-		var crossOrigin = Util.determineCrossOrigin(url) != '';
-		texture = if (untyped Utils.getUrlFileExtension(url) == "svg" && Utils.decomposeDataUri(url) == null)
-			pixiSvgTexture(url, crossOrigin);
-		else Texture.fromImage(url, crossOrigin);
+		texture = Texture.fromImage(url, Util.determineCrossOrigin(url) != '');
 		pushTextureToCache(texture);
 
 		if (texture.baseTexture == null || texture.baseTexture == untyped __js__("undefined")) {
@@ -513,9 +467,7 @@ class FlowSprite extends Sprite {
 			});
 
 			// Downloads a file from/with a queue
-			// Release the entry for this request even if credentials change before delivery.
-			var key = RequestQueue.cacheKey(url);
-			var promise = requestQueue.request(url, headers, key);
+			var promise = requestQueue.request(url, headers);
 
 			// Handle the response
 			promise.then(function(blob) {
@@ -524,7 +476,7 @@ class FlowSprite extends Sprite {
 					nativeWidget.src = blob;
 
 					Native.defer(function() {
-						requestQueue.removeBlobUsage(key, keepInRequestCache);
+						requestQueue.removeBlobUsage(url, keepInRequestCache);
 					});
 
 					onLoaded();
