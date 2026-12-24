@@ -537,22 +537,17 @@ static void checkProperSubstringArguments(int *idx, int *len, int strLen) {
 	}
 
 	int ByteCodeRunner::strRangeIndexOf(const unicode_char *pstr, const unicode_char *psub, unsigned l1, unsigned l2, unsigned start, unsigned end) {
-		if (!pstr)
-			return -1;
-
-		if (start < 0)
-			start = 0;
-
 		if (end > l1)
 			end = l1;
 
-		if (l2 == 0) {
-			return 0;
-		}
-		else if (l2 > end - start) {
+		if (start > end || l2 > end - start)
 			return -1;
-		}
-		else if (l2 == 1) {
+		if (l2 == 0)
+			return static_cast<int>(start);
+		if (!pstr || !psub)
+			return -1;
+
+		if (l2 == 1) {
 			unicode_char key = *psub;
 
 			for (const unicode_char *p = pstr + start; p <= pstr + end - l2; ++p) {
@@ -582,7 +577,7 @@ static void checkProperSubstringArguments(int *idx, int *len, int strLen) {
 		const unicode_char *pstr = RUNNER->GetStringPtrSize(str, &l1);
 		const unicode_char *psub = RUNNER->GetStringPtrSize(sub, &l2);
 
-		return StackSlot::MakeInt(strRangeIndexOf(pstr, psub, l1, l2, 0, l1));
+		return StackSlot::MakeInt(pstr ? strRangeIndexOf(pstr, psub, l1, l2, 0, l1) : -1);
 	}
 
 	StackSlot ByteCodeRunner::strContainsAt(RUNNER_ARGS) {
@@ -616,14 +611,10 @@ static void checkProperSubstringArguments(int *idx, int *len, int strLen) {
 		const unicode_char *pstr = RUNNER->GetStringPtrSize(str, &l1);
 		const unicode_char *psub = RUNNER->GetStringPtrSize(sub, &l2);
 
-		if (l2 == 0) {
-			const int pos = start.GetInt();
-			const int limit = end.GetInt();
-			const int len = static_cast<int>(l1);
-			const int effectiveEnd = limit < 0 || limit > len ? len : limit;
-			return StackSlot::MakeInt(pos >= 0 && pos <= effectiveEnd ? pos : -1);
-		}
-		return StackSlot::MakeInt(strRangeIndexOf(pstr, psub, l1, l2, start.GetInt(), end.GetInt()));
+		const int pos = start.GetInt();
+		if (pos < 0) return StackSlot::MakeInt(-1);
+		const int limit = end.GetInt();
+		return StackSlot::MakeInt(strRangeIndexOf(pstr, psub, l1, l2, pos, limit < 0 ? l1 : unsigned(limit)));
 	}
 
 	StackSlot ByteCodeRunner::substring(RUNNER_ARGS) {

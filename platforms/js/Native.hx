@@ -2935,10 +2935,26 @@ Native.memoryLeakReset();
 
 	public static function startProcess(command : String, args : Array<String>, cwd : String, stdIn : String, onExit : Int -> String -> String -> Void) : Bool {
 		#if (js && (flow_nodejs || nwjs))
-			// TODO: Handle stdIn
-			ChildProcess.exec(command + " " + args.join(" "), {cwd:cwd}, function(error, stdout:Dynamic, stderr:Dynamic) {
-				onExit(error.code, stdout, stderr);
-			});
+			var child = try {
+				ChildProcess.execFile(command, args, {cwd: cwd}, function(error, stdout:Dynamic, stderr:Dynamic) {
+					var code = 0;
+					if (error != null) {
+						// Match the Qt status for a signal or a failure without an exit code.
+						if (error.signal != null) code = -100;
+						else if (js.Syntax.typeof(error.code) == "number") code = error.code | 0;
+						else code = -200;
+					}
+					onExit(code, stdout, stderr);
+				});
+			} catch (e : Dynamic) {
+				onExit(-200, "", Std.string(e));
+				return false;
+			}
+			// A child may exit before consuming its input. execFile reports its final status.
+			if (child.stdin != null) {
+				child.stdin.on("error", function(_) {});
+				child.stdin.end(stdIn);
+			}
 		#else
 		// throw "Not implemented for this target: startProcess";
 		#end
@@ -3239,8 +3255,9 @@ Native.memoryLeakReset();
 	}
 
 	private static inline function writeBinaryInt32( value : Int, buf : StringBuf) : Void {
+		// Both UTF-16 words must be unsigned, even for a negative int field.
 		buf.addChar(value & 0xFFFF);
-		buf.addChar(value >> 16);
+		buf.addChar(value >>> 16);
 	}
 
 	public static inline function writeInt(value : Int, buf : StringBuf) : Void {
@@ -3259,11 +3276,20 @@ Native.memoryLeakReset();
 		writeArrayLength(structDefs.length, buf);
 		for (struct_def in structDefs) {
 			buf.addChar(0xFFF8); buf.addChar(0x0002);
-			buf.addChar(struct_def[0]);
-			buf.addChar(0xFFFA);
-			buf.addChar(struct_def[1].length);
-			buf.addSub(struct_def[1], 0);
+			writeInt(struct_def[0], buf);
+			writeBinaryString(struct_def[1], buf);
 		}
+	}
+
+	private static function writeBinaryString(value : String, buf : StringBuf) : Void {
+		if (value.length > 65535) {
+			buf.addChar(0xFFFB);
+			writeBinaryInt32(value.length, buf);
+		} else {
+			buf.addChar(0xFFFA);
+			buf.addChar(value.length);
+		}
+		buf.addSub(value, 0);
 	}
 
 	private static function writeArrayLength(arr_len: Int, buf: StringBuf) : Void {
@@ -3297,15 +3323,7 @@ Native.memoryLeakReset();
 				buf.addSub(doubleToString(value), 0);
 				#end
 			case RTString:
-				var str_len : Int = value.length;
-				if (value.length > 65535) {
-					buf.addChar(0xFFFB);
-					writeBinaryInt32(str_len, buf);
-				} else {
-					buf.addChar(0xFFFA);
-					buf.addChar(str_len);
-				}
-				buf.addSub(value, 0);
+				writeBinaryString(value, buf);
 			case RTArray(t):
 				var arr_len = value.length;
 				writeArrayLength(arr_len, buf);
@@ -3329,6 +3347,7 @@ Native.memoryLeakReset();
 					struct_idx = structIdxs.get(struct_id);
 				} else {
 					struct_idx = structDefs.length;
+					if (struct_idx > 0xFFFF) throw "Too many distinct structs to serialize";
 					structIdxs.set(struct_id, struct_idx);
 					structDefs.push([fields_count, HaxeRuntime._structnames_.get(struct_id)]);
 				}

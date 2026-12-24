@@ -5,7 +5,6 @@ import js.node.Https;
 import js.node.http.IncomingMessage;
 
 import js.node.Url;
-import js.node.Querystring;
 
 import js.node.Fs;
 #else
@@ -24,6 +23,23 @@ class HttpSupport {
 
 	static var defaultResponseEncoding = null;
 
+	#if js
+	private static function hasHeader(headers : Array<Array<String>>, lowerName : String) : Bool {
+		return Lambda.exists(headers, function(h) return h[0].toLowerCase() == lowerName);
+	}
+
+	private static function encodeParameters(params : Array<Array<String>>) : String {
+		return [for (p in params) StringTools.urlEncode(p[0]) + "=" + StringTools.urlEncode(p[1])].join("&");
+	}
+
+	public static function appendQuery(url : String, query : String) : String {
+		if (query == "") return url;
+		var hash = url.indexOf("#");
+		var path = hash < 0 ? url : url.substring(0, hash);
+		return path + (path.indexOf("?") < 0 ? "?" : "&") + query + (hash < 0 ? "" : url.substr(hash));
+	}
+	#end
+
 	#if (js && !flow_nodejs)
 	private static function isBinflow(url : String) : Bool {
 		var binflow_pos  = url.indexOf(".binflow");
@@ -31,11 +47,27 @@ class HttpSupport {
 		return  binflow_pos > 0 && (q_pos > 0 ? binflow_pos < q_pos : true);
 	}
 
-	private static function doBinflowHttpRequest(url : String, onDataFn : String -> Void, onErrorFn : String -> Void, onProgressFn : Float -> Float -> Void, onStatusFn : Int -> Void) : Void {
-		var xhr = untyped __js__ ('new XMLHttpRequest();');
-		xhr.open("GET", url, true);
-		xhr.responseType = "arraybuffer";
+	private static function doBinflowHttpRequest(url : String, onDataFn : String -> Void, onErrorFn : String -> Void, onProgressFn : Float -> Float -> Void, onStatusFn : Int -> Void, ?headers : Array<Array<String>>) : Void {
+		var finished = false;
+		function setupError(e : Dynamic) {
+			if (finished) throw e;
+			finished = true;
+			if (onStatusFn != null) onStatusFn(0);
+			onErrorFn(Std.string(e));
+		}
+		var xhr : js.html.XMLHttpRequest;
+		try {
+			xhr = new js.html.XMLHttpRequest();
+			xhr.open("GET", url, true);
+			if (headers != null) for (h in headers) xhr.setRequestHeader(h[0], h[1]);
+			xhr.responseType = ARRAYBUFFER;
+		} catch (e : Dynamic) {
+			setupError(e);
+			return;
+		}
 		xhr.onload = function (oEvent) {
+			if (finished) return;
+			finished = true;
 			if (onStatusFn != null) onStatusFn(xhr.status);
 			if (xhr.status != 200)  { onErrorFn("HTTP error : " + xhr.status); return; }
 			var arr = new Uint8Array(xhr.response);
@@ -45,10 +77,16 @@ class HttpSupport {
 				onDataFn(untyped new JSBinflowBuffer(xhr.response, 0, 0, true));
 			}
 		};
-		xhr.addEventListener("error", function(e : Dynamic) { onErrorFn("IO error"); }, false);
+		xhr.addEventListener("error", function(e : Dynamic) {
+			if (finished) return;
+			finished = true;
+			onErrorFn("IO error");
+		}, false);
 		if (onProgressFn != null) xhr.addEventListener("progress", function(e : Dynamic) { if (e.lengthComputable) onProgressFn(e.loaded, e.total); }, false);
-		FlowXhr.applyCredentials(cast xhr);
-		xhr.send(null);
+		try {
+			FlowXhr.applyCredentials(xhr);
+			xhr.send(null);
+		} catch (e : Dynamic) setupError(e);
 	}
 
 	private static function doBinaryHttpRequest(url : String, onDataFn : String -> Void, onErrorFn : String -> Void, onProgressFn : Float -> Float -> Void, onStatusFn : Int -> Void) : Void {
@@ -83,10 +121,16 @@ class HttpSupport {
 	}
 
 	#if (js && (flow_nodejs || nwjs))
+	private static function frameDeleteBody(options : HttpsRequestOptions, headers : Array<Array<String>>, body : String) : Void {
+		if (options.method == "DELETE" && body != "" && !hasHeader(headers, "content-length") && !hasHeader(headers, "transfer-encoding")) {
+			options.headers["Content-Length"] = Std.string(js.node.Buffer.byteLength(body, "utf8"));
+		}
+	}
+
 	private static function parseUrlToNodeOptions(url : String, ?request : Dynamic = null) : HttpsRequestOptions {
 		var options = Url.parse(url);
 
-		var port 	 = Std.parseInt(options.port);
+		var port = options.port == null ? null : Std.parseInt(options.port);
 		var protocol = options.protocol;
 		var hostname = options.hostname;
 		if (port == null) {
@@ -115,6 +159,28 @@ class HttpSupport {
 	public static function httpRequest(url : String, post : Bool, headers : Array<Array<String>>,
 		params : Array<Array<String>>, onDataFn : String -> Void, onErrorFn : String -> Void,
 		onStatusFn : Int -> Void, ?request : Dynamic = null) : Void {
+		#if !flow_nodejs
+		function notifyError(err : String) {
+			try {
+				onErrorFn(err);
+			} catch (e : Dynamic) {
+				Native.println("FATAL ERROR: http.onError reported: " + e);
+				HttpSupport.printHttpRequestDetails(url, params);
+				Assert.printExnStack("Trace: :");
+				Native.callFlowCrashHandlers("[HTTP onError]: " + e);
+			}
+		}
+		#end
+		#if js
+		var query = try encodeParameters(params) catch (e : js.lib.Error.URIError) {
+			#if (flow_nodejs || nwjs)
+			onErrorFn(Std.string(e));
+			#else
+			notifyError(Std.string(e));
+			#end
+			return;
+		};
+		#end
 		#if flow_nodejs
 
 		var options : HttpsRequestOptions = parseUrlToNodeOptions(url, request);
@@ -126,19 +192,11 @@ class HttpSupport {
 			options.headers[pair[0]] = pair[1];
 		}
 
-		if (options.headers["Content-Type"] == null) {
+		if (!hasHeader(headers, "content-type")) {
 			options.headers["Content-Type"] = "application/x-www-form-urlencoded";
 		}
 
-		var queryString = "";
-		for (pair in params) {
-			var key = pair[0];
-			var val = pair[1];
-
-			queryString += key + "=" + Querystring.escape(val) + "&";
-		}
-
-		queryString = queryString.substr(0, queryString.length - 1);
+		if (!post) options.path = appendQuery(options.path, query);
 
 		var responseHandler = function(response : IncomingMessage) {
 			response.setEncoding('utf8');
@@ -175,21 +233,14 @@ class HttpSupport {
 			onErrorFn(error.message);
 		});
 
-		request.write(queryString);
+		if (post) request.write(query);
 		request.end();
 		#else
 		#if js
 		FlowXhr.httpStarted = true;
 
-		if (isBinflow(url) && Util.getParameter("arraybuffer") != "0") {
-			var query = Lambda.fold(params, function(kv, query) {
-				return query + "&" + kv[0] + "=" + kv[1];
-			}, "");
-
-			if (url.indexOf("?") < 0) query = "?" + query;
-			else query = "&" + query;
-
-			doBinflowHttpRequest(url + query, onDataFn, onErrorFn, null, onStatusFn);
+		if (!post && isBinflow(url) && Util.getParameter("arraybuffer") != "0") {
+			doBinflowHttpRequest(appendQuery(url, query), onDataFn, onErrorFn, null, onStatusFn, headers);
 			return;
 		}
 		#end
@@ -198,12 +249,20 @@ class HttpSupport {
 
 #if js
 		var http = new haxe.Http(url);
+		if (!post) http.url = appendQuery(url, query);
+		#if nwjs
+		var nodeRequest : js.node.http.ClientRequest = null;
+		#end
 		// Set up timeout
 		var checkTimeout = function() {
 			if (!handled) {
 				handled = true;
 				onErrorFn(url + ": request timed out");
+				#if nwjs
+				if (nodeRequest != null) nodeRequest.abort();
+				#else
 				http.cancel();
+				#end
 			}
 		}
 		var timeoutInspector = haxe.Timer.delay(checkTimeout, TimeoutInterval);
@@ -237,14 +296,7 @@ class HttpSupport {
 			if (!handled) {
 				handled = true;
 				stopTimer();
-				try {
-					onErrorFn(err);
-				} catch (e : Dynamic) {
-					Native.println("FATAL ERROR: http.onError reported: " + e);
-					HttpSupport.printHttpRequestDetails(url, params);
-					Assert.printExnStack("Trace: :");
-					Native.callFlowCrashHandlers("[HTTP onError]: " + e);
-				}
+				notifyError(err);
 			} else {
 				// Ignore error as the request most probably timed out and onError was called already
 			}
@@ -270,22 +322,71 @@ class HttpSupport {
 			}
 		}
 
-		// setting parameters
+		#if js
+		if (post && query != "") {
+			#if !nwjs
+			http.setPostData(query);
+			#end
+			if (!hasHeader(headers, "content-type"))
+				headers = headers.concat([["Content-Type", "application/x-www-form-urlencoded"]]);
+		}
+		#else
 		for (param in params) {
 			http.setParameter(param[0], param[1]);
 		}
+		#end
 
 		// and headers
+		#if !nwjs
 		for (header in headers) {
 			http.setHeader(header[0], header[1]);
 		}
+		#end
 
 		#if (js && !nwjs)
 		http.async = true;
 		http.withCredentials = FlowXhr.credentialsEnabled;
 		#end
 
+		#if nwjs
+		function receive(response : IncomingMessage) {
+			http.onStatus(response.statusCode);
+			var chunks = [];
+			response.setEncoding('utf8');
+			response.on('error', function(e) http.onError(Std.string(e)));
+			response.on('data', function(chunk : String) chunks.push(chunk));
+			response.on('end', function(_) {
+				if (response.statusCode >= 200 && response.statusCode < 400) http.onData(chunks.join(""));
+				else http.onError("Http Error #" + response.statusCode);
+			});
+		}
+		try {
+			// HttpNodeJs drops the query. Escape only raw Unicode in the parsed path
+			// and query, preserving existing escapes and literal dot segments.
+			var options = parseUrlToNodeOptions(http.url, request);
+			options.path = ~/[^\x00-\x7f]+/g.map(options.path, function(r) return StringTools.urlEncode(r.matched(0)));
+			options.method = post ? "POST" : "GET";
+			options.headers = {};
+			for (h in headers) options.headers[h[0]] = h[1];
+			nodeRequest = options.protocol == "https:" ? Https.request(options, receive) : Http.request(options, receive);
+			nodeRequest.on('error', function(e) http.onError(e.message));
+			if (post && query != "") nodeRequest.write(query);
+			nodeRequest.end();
+		} catch (e : Dynamic) {
+			if (handled) throw e;
+			if (nodeRequest != null) nodeRequest.destroy();
+			http.onError(Std.string(e));
+		}
+		#elseif js
+		try http.request(post) catch (e : Dynamic) {
+			// HttpJs handles open failures, but header setup and send can throw.
+			if (handled) throw e;
+			@:privateAccess http.req = null;
+			http.onError(Std.string(e));
+		}
+		#else
 		http.request(post);
+		#end
 		#end
 	}
 
@@ -296,9 +397,29 @@ class HttpSupport {
 			responseEncoding = defaultResponseEncoding;
 		}
 
-		if ((method == 'DELETE' || method == 'PATCH' || method == "PUT") && !Lambda.exists(headers, function(h) return h[0] == "If-Match")) {
-			headers.push(["If-Match", "*"]);
+		if ((method == 'DELETE' || method == 'PATCH' || method == "PUT") && !hasHeader(headers, "if-match")) {
+			headers = headers.concat([["If-Match", "*"]]);
 		}
+
+		#if js
+		#if (flow_nodejs || nwjs)
+		var respond = onResponseFn;
+		#else
+		function respond(status : Int, body : String, fields : Array<Array<String>>) {
+			try onResponseFn(status, body, fields) catch (e : Dynamic) {
+				Native.println("FATAL ERROR: http.onResponse reported: " + e);
+				HttpSupport.printHttpRequestDetails(url, params);
+				Assert.printExnStack("Trace: :");
+				Native.callFlowCrashHandlers("[HTTP onResponse]: " + e);
+			}
+		}
+		#end
+		// Reject malformed UTF-16 before starting a timer or opening a transport.
+		var query = try data == "" ? encodeParameters(params) : "" catch (e : js.lib.Error.URIError) {
+			respond(0, Std.string(e), []);
+			return;
+		};
+		#end
 
 		#if (flow_nodejs || nwjs)
 
@@ -320,23 +441,15 @@ class HttpSupport {
 			options.headers[pair[0]] = pair[1];
 		}
 
-		if (options.headers["Content-Type"] == null) {
+		if (!hasHeader(headers, "content-type")) {
 			options.headers["Content-Type"] = "application/x-www-form-urlencoded";
 		}
 
 		if (data == "") {
-			var queryString = "";
-			for (pair in params) {
-				var key = pair[0];
-				var val = pair[1];
-
-				queryString += key + "=" + Querystring.escape(val) + "&";
-			}
-
-			queryString = queryString.substr(0, queryString.length - 1);
-
-			data = queryString;
+			if (method == "GET") options.path = appendQuery(options.path, query);
+			else data = query;
 		}
+		frameDeleteBody(options, headers, data);
 
 		var responseHandler = function(response : IncomingMessage) {
 			response.setEncoding('utf8');
@@ -388,12 +501,10 @@ class HttpSupport {
 		var checkTimeout = function() {
 			if (!handled) {
 				handled = true;
-				onResponseFn(408, url + ": request timed out", []);
 				http.cancel();
+				onResponseFn(408, url + ": request timed out", []);
 			}
 		}
-		var timeoutInspector = haxe.Timer.delay(checkTimeout, TimeoutInterval);
-
 		if (data != "") {
 			http.setPostData(data);
 		}
@@ -402,14 +513,7 @@ class HttpSupport {
 
 		FlowXhr.httpStarted = true;
 
-		if (isBinflow(url) && Util.getParameter("arraybuffer") != "0") {
-			var query = Lambda.fold(params, function(kv, query) {
-				return query + "&" + kv[0] + "=" + kv[1];
-			}, "");
-
-			if (url.indexOf("?") < 0) query = "?" + query;
-			else query = "&" + query;
-
+		if (method == "GET" && data == "" && async && isBinflow(url) && Util.getParameter("arraybuffer") != "0") {
 			var responseStatus = 0;
 			var onStatusFn = function (status) {
 				responseStatus = status;
@@ -419,25 +523,19 @@ class HttpSupport {
 				onResponseFn(responseStatus, data, []);
 			}
 
-			doBinflowHttpRequest(url + query, onDataFn, onDataFn, null, onStatusFn);
+			doBinflowHttpRequest(appendQuery(url, query), onDataFn, onDataFn, null, onStatusFn, headers);
 			return;
 		}
 		#end
+		var timeoutInspector = haxe.Timer.delay(checkTimeout, TimeoutInterval);
 
 		#if (js && !nwjs)
 		http.onResponse = function (status: Int, data: String, headers: Array<Array<String>>) {
 			if (!handled) {
 				handled = true;
 
-				try {
-					timeoutInspector.stop();
-					onResponseFn(status, data, headers);
-				} catch (e : Dynamic) {
-					Native.println("FATAL ERROR: http.onResponse reported: " + e);
-					HttpSupport.printHttpRequestDetails(url, params);
-					Assert.printExnStack("Trace: :");
-					Native.callFlowCrashHandlers("[HTTP onResponse]: " + e);
-				}
+				timeoutInspector.stop();
+				respond(status, data, headers);
 
 				if (status < 200 || status >= 400) {
 					// There was probably an error with the request
@@ -498,10 +596,11 @@ class HttpSupport {
 		}
 		#end
 
-		// setting parameters
+		#if !js
 		for (param in params) {
 			http.setParameter(param[0], param[1]);
 		}
+		#end
 
 		// and headers
 		for (header in headers) {
@@ -510,7 +609,12 @@ class HttpSupport {
 
 		#if (js && !nwjs)
 		http.async = async;
-		http.requestExt(method == "POST", responseEncoding);
+		try http.requestExt(method == "POST", responseEncoding, query) catch (e : Dynamic) {
+			// Release monitoring and ignore late XHR events before reporting setup/send failures.
+			if (handled) throw e;
+			http.cancel();
+			http.onResponse(0, Std.string(e), []);
+		}
 		#else
 		http.request(method == "POST");
 		#end
@@ -531,6 +635,13 @@ class HttpSupport {
 		if (defaultResponseEncoding != null && responseEncoding == "auto") {
 			responseEncoding = defaultResponseEncoding;
 		}
+
+		#if js
+		var query = try data == "" ? encodeParameters(params) : "" catch (e : js.lib.Error.URIError) {
+			onErrorFn(Std.string(e));
+			return function() {};
+		};
+		#end
 
 		#if (js && !flow_nodejs)
 		// Browser JavaScript implementation
@@ -599,20 +710,7 @@ class HttpSupport {
 		setupTimeout();
 
 		// Prepare URL with query parameters for GET requests
-		var finalUrl = url;
-		if (method == "GET" && params.length > 0) {
-			var queryParts = [];
-			for (param in params) {
-				queryParts.push(param[0] + "=" + untyped encodeURIComponent(param[1]));
-			}
-
-			var queryString = queryParts.join("&");
-			if (finalUrl.indexOf("?") >= 0) {
-				finalUrl += "&" + queryString;
-			} else {
-				finalUrl += "?" + queryString;
-			}
-		}
+		var finalUrl = method == "GET" ? appendQuery(url, query) : url;
 
 		// Setup request
 		xhr.open(method, finalUrl, async);
@@ -712,16 +810,12 @@ class HttpSupport {
 		};
 
 		// Send the request with data if applicable
-		if (method == "POST" || method == "PUT" || method == "PATCH") {
+		if (method == "POST" || method == "PUT" || method == "PATCH" || method == "DELETE") {
 			if (data != "") {
 				xhr.send(data);
 			} else if (params.length > 0) {
-				// Build form data
-				var formData = [];
-				for (param in params) {
-					formData.push(param[0] + "=" + untyped encodeURIComponent(param[1]));
-				}
-				xhr.send(formData.join("&"));
+				if (!hasHeader(headers, "content-type")) xhr.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+				xhr.send(query);
 			} else {
 				xhr.send();
 			}
@@ -783,19 +877,18 @@ class HttpSupport {
 		}
 
 		// Set default content type if not provided
-		if (options.headers["Content-Type"] == null && (method == "POST" || method == "PUT" || method == "PATCH")) {
+		if (!hasHeader(headers, "content-type") && (method == "POST" || method == "PUT" || method == "PATCH" ||
+			(method == "DELETE" && data == "" && params.length > 0))) {
 			options.headers["Content-Type"] = "application/x-www-form-urlencoded";
 		}
 
 		// Prepare the payload
 		var payload = data;
 		if (data == "" && params.length > 0) {
-			var queryParts = [];
-			for (param in params) {
-				queryParts.push(param[0] + "=" + Querystring.escape(param[1]));
-			}
-			payload = queryParts.join("&");
+			if (method == "GET") options.path = appendQuery(options.path, query);
+			else payload = query;
 		}
+		frameDeleteBody(options, headers, payload);
 
 		// Track accumulated response data
 		var responseData = "";
@@ -1176,7 +1269,6 @@ class HttpSupport {
 
 		var form_data: Dynamic = untyped __js__ ("new FormData()");
 		
-		var payloadName = "Filedata";
 		for (p in params) {
 			form_data.append(p[0], p[1]);
 		};
@@ -1213,14 +1305,17 @@ class HttpSupport {
 
 	public static function sendHttpRequestWithAttachments(url : String, headers : Array<Array<String>>, params : Array<Array<String>>,
 			attachments : Array<Array<String>>, onDataFn : String -> Void, onErrorFn : String -> Void) : Void {
-		#if js
+		#if (js && !flow_nodejs)
+		#if !nwjs
+		if (attachments.length > 0) {
+			onErrorFn("A browser cannot upload files by local path; use uploadClientFile or uploadClientFiles with selected files");
+			return;
+		}
+		#end
 
-		var xhr: Dynamic = untyped __js__("new XMLHttpRequest()");
+		var xhr = new js.html.XMLHttpRequest();
 
 		xhr.open("POST", url, true);
-		#if !flow_nodejs
-		FlowXhr.applyCredentials(xhr);
-		#end
 
 		xhr.onload = function() {
 			if (xhr.status != 200) {
@@ -1234,17 +1329,11 @@ class HttpSupport {
 			onErrorFn("" + xhr.status);
 		};
 
-		var form_data: Dynamic = untyped __js__("new FormData()");
+		var form = new js.html.FormData();
 
 		// Adding parameters to the form_data
 		for (param in params) {
-			form_data.append(param[0], param[1]);
-		}
-
-		// Adding files to the form_data
-		for (attachment in attachments) {
-			var file = untyped __js__("new File([{}], '{}')", attachment[1], attachment[1]);
-			form_data.append(attachment[0], file);
+			form.append(param[0], param[1]);
 		}
 
 		// Set headers
@@ -1252,14 +1341,47 @@ class HttpSupport {
 			xhr.setRequestHeader(header[0], header[1]);
 		}
 
-		xhr.send(form_data);
-
+		#if nwjs
+		if (attachments.length > 0) {
+			appendAttachment(xhr, form, attachments, 0, onErrorFn);
+			return;
+		}
+		#end
+		FlowXhr.applyCredentials(xhr);
+		xhr.send(form);
 		#else
-
-		trace("sendHttpRequestWithAttachments not implemented for JavaScript.");
-
+		onErrorFn("Multipart path uploads are not supported on this target");
 		#end
 	}
+
+	#if (js && nwjs && !flow_nodejs)
+	private static function appendAttachment(xhr : js.html.XMLHttpRequest, form : js.html.FormData,
+			attachments : Array<Array<String>>, index : Int, onErrorFn : String -> Void) : Void {
+		var attachment = attachments[index];
+		var path = attachment[1];
+		try Fs.readFile(path, function(err, bytes) {
+			if (err != null) {
+				onErrorFn("Could not read attachment");
+				return;
+			}
+			// Snapshot directly into the named File that FormData needs.
+			try {
+				form.append(attachment[0], new js.html.File([bytes], js.node.Path.basename(path)));
+			} catch (e : Dynamic) {
+				onErrorFn("Could not read attachment");
+				return;
+			}
+			if (index + 1 == attachments.length) {
+				FlowXhr.applyCredentials(xhr);
+				xhr.send(form);
+			} else {
+				appendAttachment(xhr, form, attachments, index + 1, onErrorFn);
+			}
+		}) catch (e : Dynamic) {
+			onErrorFn("Could not read attachment");
+		}
+	}
+	#end
 
 	public static function setDefaultResponseEncoding (responseEncoding : String) : Void {
 		defaultResponseEncoding = responseEncoding;

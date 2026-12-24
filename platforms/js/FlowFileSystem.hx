@@ -225,6 +225,39 @@ class FlowFileSystem {
 		return d;
 	}
 
+	// An empty result means unrestricted, including when every entry was blank or a lone dot.
+	private static function normalizeFileTypes(fileTypes : Array<String>) : Array<String> {
+		var types = [];
+		for (fileType in fileTypes) {
+			// Native JS trim also removes nonbreaking spaces from pasted filters.
+			var type : String = untyped fileType.trim().toLowerCase();
+			switch (type) {
+				case "*", "*.*", ".*", "*.": return [];
+				case "", ".": continue;
+				default:
+					if (StringTools.startsWith(type, "*.")) type = type.substring(1);
+					else if (!StringTools.startsWith(type, ".") && type.indexOf("/") < 0) type = "." + type;
+					types.push(type);
+			}
+		}
+		return types;
+	}
+
+	private static function matchesFileType(file : js.html.File, types : Array<String>) : Bool {
+		var name = file.name.toLowerCase();
+		var mime = StringTools.trim(file.type.split(";")[0]).toLowerCase();
+		for (type in types) {
+			if (StringTools.startsWith(type, ".")) {
+				if (StringTools.endsWith(name, type)) return true;
+			} else if (StringTools.endsWith(type, "/*")) {
+				if (StringTools.startsWith(mime, type.substring(0, type.length - 1))) return true;
+			} else if (type == mime) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	public static function checkFilesReady(jsFileInput : Dynamic, maxFiles : Int, fileTypes : Array<String>, callback : Array<Dynamic> -> Void, nAttempt : Int) : Void {
 		var files : js.html.FileList = jsFileInput.files;
 		if (files.length == 0 && nAttempt <= 10) {
@@ -232,27 +265,15 @@ class FlowFileSystem {
 				checkFilesReady(jsFileInput, maxFiles, fileTypes, callback, nAttempt + 1);
 			}, 100);
 		} else {
-			fileTypes = fileTypes.map(function(fileType) {
-				var normalized = fileType;
-				if (StringTools.startsWith(normalized, "*.")) {
-					normalized = normalized.substring(2);
-				} else if (StringTools.startsWith(normalized, ".")) {
-					normalized = normalized.substring(1);
-				}
-				return normalized.toLowerCase();
-			});
+			var types = normalizeFileTypes(fileTypes);
 			var fls : Array<js.html.File> = [];
-			var allFilesAllowed : Bool = fileTypes.length == 0 || fileTypes.indexOf("*") != -1 || fileTypes.indexOf("") != -1;
 
 			for (idx in 0...Math.floor(Math.min(files.length, maxFiles))) {
 				var file = files[idx];
-				var fileName = file.name;
-				var fileExtension = fileName.split('.').pop().toLowerCase();
-
-				if (allFilesAllowed || fileTypes.indexOf(fileExtension) != -1) {
-					fls.push(files[idx]);
+				if (types.length == 0 || matchesFileType(file, types)) {
+					fls.push(file);
 				} else {
-					trace('Invalid file selected: "' + fileName + '" with type "' + fileExtension + '"');
+					trace('Invalid file selected: "' + file.name + '"');
 				}
 			}
 			callback(fls);
@@ -289,20 +310,7 @@ class FlowFileSystem {
 			jsFileInput.multiple = true;
 		}
 
-		var fTypes = "";
-		for (fType in fileTypes) {
-			// Accept property accepts only file extensions (not regular expression)
-			fType = StringTools.replace(fType, "*.*", "*");
-			fType = StringTools.replace(fType, "*.", ".");
-			fTypes += fType + ",";
-		}
-
-		// Remove trailing comma
-		if (fTypes.length > 0) {
-			fTypes = fTypes.substr(0, fTypes.length - 1);
-		}
-
-		jsFileInput.accept = fTypes;
+		jsFileInput.accept = normalizeFileTypes(fileTypes).join(",");
 		jsFileInput.value = ""; // force onchange event for the same path
 
 		jsFileInput.onchange = function(e : Dynamic) {

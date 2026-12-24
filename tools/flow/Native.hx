@@ -228,11 +228,11 @@ class Native {
 	public function strRangeHasUtf16Units(args : FlowArray<Flow>, pos : Position) : Flow {
 		var s = FlowUtil.getString(args[0]);
 		var units = FlowUtil.getInt(args[1]);
-		#if (neko || (cpp && !utf16))
+		#if (neko || (cpp && !hxcpp_smart_strings))
 		return ConstantBool(Util.hasUtf16Units(s.length, units, function(i) return StringTools.fastCodeAt(s, i),
 			function(pos, len) return s.substr(pos, len)), pos);
 		#else
-		return ConstantBool(units <= s.length, pos);
+		return ConstantBool(units <= Util.utf16Length(s), pos);
 		#end
 	}
 
