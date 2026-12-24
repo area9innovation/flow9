@@ -11,12 +11,6 @@ class NativeWidgetClip {
     }
     public function setWidth(width : Float) {}
     public function setHeight(height : Float) {}
-    public function once(name : String, fn : Void -> Void) {
-        nativeWidget.addEventListener(name, fn, {once: true});
-    }
-    public function off(name : String, fn : Void -> Void) {
-        if (nativeWidget != null) nativeWidget.removeEventListener(name, fn);
-    }
     public function destroy(?options : haxe.extern.EitherType<Bool, pixi.core.display.DisplayObject.DestroyOptions>) {
         destroyed = true;
         nativeWidget.remove();
