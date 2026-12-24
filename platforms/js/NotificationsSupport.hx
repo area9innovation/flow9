@@ -317,31 +317,74 @@ class NotificationsSupport {
         }
     }
 
+    #if (js && !flow_nodejs)
+    private static var firebaseReady : Promise<Bool>;
+
+    private static function waitForActiveWorker(registration : js.html.ServiceWorkerRegistration) : Promise<js.html.ServiceWorkerRegistration> {
+        var worker = registration.active;
+        if (worker == null) worker = registration.waiting;
+        if (worker == null) worker = registration.installing;
+        return new Promise(function(resolve, reject) {
+            if (worker == null) {
+                reject("Firebase worker is unavailable");
+                return;
+            }
+            function check(_) {
+                if (worker.state == ACTIVATED || worker.state == REDUNDANT) {
+                    worker.removeEventListener('statechange', check);
+                    if (worker.state == ACTIVATED && registration.active == worker) resolve(registration);
+                    else reject("Firebase worker did not activate");
+                }
+            }
+            worker.addEventListener('statechange', check);
+            check(null);
+        });
+    }
+
+    private static function loadFirebase() : Promise<Bool> {
+        var workers = firebaseWorkerContainer();
+        if (workers == null) return Promise.reject('Firebase messaging requires service worker access');
+        var sdk = "https://www.gstatic.com/firebasejs/11.9.1/";
+        var appReady = untyped window.firebase != null ? Promise.resolve(null) :
+            Util.loadJS(sdk + "firebase-app-compat.js", "", "sha384-EbGxBIYjlLqfsDcOHvhArT+tBuarzhWdi0myiClKalObDWx9b4Ta1NAUKA3dRxqy");
+        return appReady.then(function(_) {
+            // The config declares both firebaseConfig and vapidKey. Don't redeclare them on retry.
+            if (untyped __js__("typeof firebaseConfig !== 'undefined'")) return Promise.resolve(null);
+            return Util.loadJS("js/firebase/firebase-config.js");
+        }).then(function(_) {
+            if (untyped !firebase.apps.some(function(app) { return app.name == "[DEFAULT]"; })) {
+                untyped firebase.initializeApp(firebaseConfig);
+            }
+            if (untyped firebase.messaging == null) {
+                return Util.loadJS(sdk + "firebase-messaging-compat.js", "", "sha384-mliYZdOJ8sEHdJkqUHLFJuy4zl0Vm62wD/crsAwzAU/WjU3r1XBGdWUG9/C71AbP");
+            }
+            return Promise.resolve(null);
+        }).then(function(_) {
+            return workers.register('js/firebase/firebase-messaging-sw.js');
+        }).then(waitForActiveWorker).then(function(registration) {
+            var instance = untyped firebase.messaging();
+            instance.onMessage(callbackNotification);
+            globalFBRegistration = registration;
+            messaging = instance;
+            return true;
+        });
+    }
+    #end
+
     public static function initializeFBApp(onReady : Void->Void) : Void {
     #if (js && !flow_nodejs)
-        var workers = firebaseWorkerContainer();
-        if (workers == null) {
-            trace('Firebase messaging requires service worker access');
+        if (messaging != null) {
+            onReady();
             return;
         }
-        if (untyped window.firebase) {
-            onReady();
-        } else {
-            var appPromise = Util.loadJS("https://www.gstatic.com/firebasejs/11.9.1/firebase-app-compat.js");
-            var configPromise = Util.loadJS("js/firebase/firebase-config.js");
-            Promise.all([appPromise, configPromise]).then(function(res) {
-                untyped __js__("firebase.initializeApp(firebaseConfig)");
-                Util.loadJS("https://www.gstatic.com/firebasejs/11.9.1/firebase-messaging-compat.js").then(function(res) {
-                    workers.register('js/firebase/firebase-messaging-sw.js').then(function(registration) {
-                        globalFBRegistration = registration;
-                        messaging = untyped firebase.messaging();
-                        messaging.onMessage(callbackNotification);
-
-                        onReady();
-                    }, function(e) {});
-                }, function(e){});
-            }, function(e) {});
+        if (firebaseReady == null) {
+            firebaseReady = loadFirebase().catchError(function(error) {
+                firebaseReady = null;
+                trace("Firebase initialization failed: " + error);
+                return false;
+            });
         }
+        firebaseReady.then(function(ready) { if (ready) onReady(); });
     #end
     }
 
