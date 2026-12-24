@@ -107,7 +107,7 @@ class HttpCustom extends haxe.Http {
 		return this.requestExt(post, 'auto');
 	}
 
-	public function requestExt(post : Bool, responseEncoding : String) {
+	public function requestExt(post : Bool, responseEncoding : String, encodedParameters : String = "") {
 		var me = this;
 		#if (haxe_ver >= "4.0.0")
 			me.responseAsString = null;
@@ -138,12 +138,13 @@ class HttpCustom extends haxe.Http {
 		var encodedResponse = "";
 
 		var onprogress = function(event) {
+			if (me.req != r) return;
 			me.loadedLength = event.loaded;
 			me.trackProgress();
 		}
 
 		var onreadystatechange = function(v) {
-			if( r.readyState != 4 )
+			if (me.req != r || r.readyState != 4)
 				return;
 			var s = try r.status catch( e : Dynamic ) null;
 			if ( s != null && untyped __js__('"undefined" !== typeof window') ) {
@@ -158,11 +159,9 @@ class HttpCustom extends haxe.Http {
 			}
 			if( s == untyped __js__("undefined") )
 				s = null;
-			if( s != null )
-				me.onStatus(s);
-
 			me.trackEnd(false);
 			me.req = null;
+			if (s != null) me.onStatus(s);
 
 			if (responseEncoding == "wtf8") {
 				try {
@@ -216,7 +215,8 @@ class HttpCustom extends haxe.Http {
 		var uri = postData;
 		if( uri != null && method == 'GET' )
 			method = 'POST';
-		else for( p in params ) {
+		if (uri == null && encodedParameters != "") uri = encodedParameters;
+		if (uri == null) for( p in params ) {
 			if( uri == null )
 				uri = "";
 			else
@@ -231,15 +231,14 @@ class HttpCustom extends haxe.Http {
 			if( method != 'GET')
 				r.open(method, url, async);
 			else if( uri != null ) {
-				var question = url.split("?").length <= 1;
-				r.open("GET",url+(if( question ) "?" else "&")+uri,async);
+				r.open("GET", HttpSupport.appendQuery(url, uri), async);
 				uri = null;
 			} else
 				r.open("GET",url,async);
 		} catch( e : Dynamic ) {
 			me.trackEnd(true);
 			me.req = null;
-			me.onError(e.toString());
+			me.onResponse(0, Std.string(e), []);
 			return;
 		}
 
@@ -259,7 +258,7 @@ class HttpCustom extends haxe.Http {
 		// Handled by HttpSupport.hx
 
 		#if (haxe_ver >= "4.0.0")
-			if( !Lambda.exists(headers, function(h) return h.name == "Content-Type") && method != 'GET')
+			if( !Lambda.exists(headers, function(h) return h.name.toLowerCase() == "content-type") && method != 'GET')
 				r.setRequestHeader("Content-Type","application/x-www-form-urlencoded");
 
 			for( h in headers ) {
@@ -273,7 +272,7 @@ class HttpCustom extends haxe.Http {
 				}
 			}
 		#else
-			if( !Lambda.exists(headers, function(h) return h.header == "Content-Type") && method != 'GET')
+			if( !Lambda.exists(headers, function(h) return h.header.toLowerCase() == "content-type") && method != 'GET')
 				r.setRequestHeader("Content-Type","application/x-www-form-urlencoded");
 
 			for( h in headers ) {
@@ -295,9 +294,10 @@ class HttpCustom extends haxe.Http {
 
 	public override function cancel() {
 		if (this.req != null) {
+			var r = this.req;
 			this.trackEnd(true);
-			this.req.abort();
 			this.req = null;
+			r.abort();
 		}
 	}
 

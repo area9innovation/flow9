@@ -1290,6 +1290,10 @@ NativeHx.strIndexOf = function(str,substr) {
 	return str.indexOf(substr,0);
 };
 NativeHx.strRangeIndexOf = function(str,substr,start,end) {
+	if(substr.length == 0) {
+		var effectiveEnd = end < 0 ? str.length : Math.min(end,str.length);
+		return start >= 0 && start <= effectiveEnd ? start : -1;
+	}
 	if(end >= str.length) return str.indexOf(substr,start);
 	var rv = HxOverrides.substr(str,start,end - start).indexOf(substr,0);
 	if(rv < 0) return rv; else return start + rv;

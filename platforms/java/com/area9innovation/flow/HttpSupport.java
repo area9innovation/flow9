@@ -20,6 +20,8 @@ import java.lang.reflect.InvocationTargetException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 
 @SuppressWarnings("unchecked")
 public class HttpSupport extends NativeHost {
@@ -462,16 +464,36 @@ public class HttpSupport extends NativeHost {
 		callbackOnData.alternativeCallbackIds = new Integer[]{callbackOnError.id};
 		callbackOnError.alternativeCallbackIds = new Integer[]{callbackOnData.id};
 
+		if (!(file instanceof File)) {
+			callbackOnError.setReady("Temporary file is unavailable");
+			return no_op;
+		}
+		File upload = (File)file;
+		Path source;
+		try {
+			source = upload.toPath();
+		} catch (InvalidPathException e) {
+			callbackOnError.setReady("Temporary file is unavailable");
+			return no_op;
+		}
+		String fileName = upload.getName();
+		for (int i = 0; i < fileName.length(); i++) {
+			if (Character.isISOControl(fileName.charAt(i))) {
+				callbackOnError.setReady("Upload filename contains a control character");
+				return no_op;
+			}
+		}
+		// Match browser FormData filename escaping: encode quotes and leave backslashes literal.
+		String quotedFileName = fileName.replace("\"", "%22");
 		FlowRuntime.runParallel(() -> {
-			File _file = (File)file;
 			String contentType = null;
 			try {
-				contentType = Files.probeContentType(_file.toPath());
+				contentType = Files.probeContentType(source);
 			} catch (FileNotFoundException e) {
-				callbackOnError.setReady("File not found " + _file.toPath() + " " + e.getMessage());
+				callbackOnError.setReady("File not found " + source + " " + e.getMessage());
 				return;
 			} catch (IOException e) {
-				callbackOnError.setReady("IO exception while getting file info " + _file.toPath() + " " + e.getMessage());
+				callbackOnError.setReady("IO exception while getting file info " + source + " " + e.getMessage());
 				return;
 			}
 
@@ -486,7 +508,7 @@ public class HttpSupport extends NativeHost {
 				callbackOnError.setReady(e.getMessage());
 			}
 
-			String boundary = Long.toHexString(System.currentTimeMillis()); // Just generate some unique random value.
+			String boundary = UUID.randomUUID().toString();
 			String CRLF = "\r\n"; // Line separator required by multipart/form-data.
 
 			try {
@@ -518,11 +540,11 @@ public class HttpSupport extends NativeHost {
 
 					// Send binary file.
 					writer.append("--" + boundary).append(CRLF);
-					writer.append("Content-Disposition: form-data; name=\"binaryFile\"; filename=\"" + _file.getName() + "\"").append(CRLF);
+					writer.append("Content-Disposition: form-data; name=\"binaryFile\"; filename=\"" + quotedFileName + "\"").append(CRLF);
 					writer.append("Content-Type: " + contentType).append(CRLF);
 					writer.append("Content-Transfer-Encoding: binary").append(CRLF);
 					writer.append(CRLF).flush();
-					Files.copy(_file.toPath(), output);
+					Files.copy(source, output);
 					output.flush(); // Important before continuing with writer!
 					writer.append(CRLF).flush(); // CRLF is important! It indicates end of boundary.
 

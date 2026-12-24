@@ -13,6 +13,8 @@ export {
 	render : (form : Form) -> () -> void;
 
 	renderForm(rform : Form, available : Behaviour<WidthHeight>, zorder : [int], tabOrder: [int]) -> RenderResult;
+	makeRealHTMLClip(url : string, domain : string, useCache : bool, reloadBlock : bool, callback : ([string]) -> string,
+		onDone : (string) -> void, shrinkToFit : bool, sandbox : Maybe<SandBoxJS>) -> native;
 
 	preloadAndCachePicture(url : string, onError : (string) -> void) -> void; //To start picture download at moment of Form creation
 
@@ -64,6 +66,24 @@ export {
 // - Get rid of all explicit z-order code
 
 forceZorder : ref Maybe<int> = ref None();
+
+makeRealHTMLClip(url, domain, useCache, reloadBlock, callback, onDone, shrinkToFit, sandbox) {
+	switch (sandbox) {
+		None(): makeWebClip(url, domain, useCache, reloadBlock, callback, onDone, shrinkToFit);
+		Some(style): {
+			tokens = map(style.sandbox, \token -> switch (token : SandBoxJSStyle) {
+				AllowSameOrigin(): "allow-same-origin";
+				AllowTopNavigation(): "allow-top-navigation";
+				AllowForms(): "allow-forms";
+				AllowScripts(): "allow-scripts";
+				AllowDownloads(): "allow-downloads";
+				AllowModals(): "allow-modals";
+				AllowPopups(): "allow-popups";
+			});
+			makeSandboxedWebClip(url, domain, useCache, reloadBlock, callback, onDone, shrinkToFit, strGlue(tokens, " "))
+		}
+	}
+}
 
 setForceZorder(zorder : int) -> void {
 	forceZorder := Some(zorder);
@@ -1783,19 +1803,7 @@ renderForm(rform : Form, available : Behaviour<WidthHeight>, zorder : [int], tab
 				ZoomEnabled(zoom): zoom_enabled := zoom;
 				ReloadBlock(show) : reload_block := show;
 				MouseDisabled(disabled) : mouse_disabled := disabled;
-				SandBoxJS(sboxes) : sandbox := Some(
-					strGlue(map(sboxes, \s_ ->
-						switch (s_ : SandBoxJSStyle) {
-							AllowSameOrigin()    : "allow-same-origin";
-							AllowTopNavigation() : "allow-top-navigation";
-							AllowForms()         : "allow-forms";
-							AllowScripts()       : "allow-scripts";
-							AllowDownloads()     : "allow-downloads";
-							AllowModals()        : "allow-modals";
-							AllowPopups()        : "allow-popups";
-						}
-					), " ")
-				);
+				SandBoxJS(__) : sandbox := Some(s);
 				WhitelistDomains(domains) : whitelist_domains := domains;
 				RealHtmlShrink2Fit(): shrink2fit := true;
 				ViewBounds(bounds): viewBounds := Some(bounds);
@@ -1807,12 +1815,7 @@ renderForm(rform : Form, available : Behaviour<WidthHeight>, zorder : [int], tab
 		callback = \args : [string] -> ^flow_callback(args);
 		ondone = \s : string -> if (s == "OK") ^on_page_loaded() else ^on_error(s);
 
-		bridge_clip = makeWebClip(url, ^domain, !^update_cached_content, ^reload_block, callback, ondone, ^shrink2fit);
-
-		switch (^sandbox : Maybe) {
-			Some(sb) : setWebClipSandBox(bridge_clip, sb);
-			default: {};
-		}
+		bridge_clip = makeRealHTMLClip(url, ^domain, !^update_cached_content, ^reload_block, callback, ondone, ^shrink2fit, ^sandbox);
 
 		setWebClipDomains(bridge_clip, ^whitelist_domains);
 		if (^noScroll) setWebClipNoScroll(bridge_clip);

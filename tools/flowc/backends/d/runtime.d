@@ -443,6 +443,10 @@ FlowInteger strlenNative(FlowString str) {
   return str.length();
 }
 
+FlowBool strRangeHasUtf16UnitsNative(FlowString str, FlowInteger units) {
+  return new FlowBool(str.hasUtf16Units(units.value));
+}
+
 FlowString substringNative(FlowString s, FlowInteger start, FlowInteger len) {
   writeln("TODO: substringNative stub called");
   return new FlowString("");

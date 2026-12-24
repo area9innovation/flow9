@@ -31,7 +31,7 @@ class WebSocketSupport {
 	}
 
 	public static function send(webSocket : Dynamic, msg : String) : Bool {
-		var isReady = webSocket.readyState > 0;
+		var isReady = webSocket.readyState == WebSocket.OPEN;
 		if (isReady)
 			webSocket.send(msg);
 		return isReady;
