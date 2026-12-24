@@ -3619,66 +3619,28 @@ Native.memoryLeakReset();
 	static var jsonDoubleZero : Dynamic;
 	static var jsonStringEmpty : Dynamic;
 
-	// JSON.parse returns a tree. Native message data can also contain shared objects and cycles.
-	private static function object2JsonStructs(o : Dynamic, checkCycles : Bool) : Dynamic {
+	private static function object2JsonStructs(value : Dynamic) : Dynamic {
 		untyped __js__("
-		var frames = [];
-		var ancestors = null;
-		var shallowDepth = 8;
-		var IdentitySet = typeof Set === 'function' ? Set : typeof WeakSet === 'function' ? WeakSet : null;
-		function convert(value) {
-			switch (typeof value) {
-				case 'string': return Native.makeJsonString(value);
-				case 'number': return Native.makeJsonDouble(value);
-				case 'boolean': return value ? Native.jsonBoolTrue : Native.jsonBoolFalse;
-			}
-			return value == null ? Native.jsonNull : convertContainer(value);
+		if (value == null) return Native.jsonNull;
+		switch (typeof value) {
+			case 'string': return Native.makeJsonString(value);
+			case 'number': return Native.makeJsonDouble(value);
+			case 'boolean': return value ? Native.jsonBoolTrue : Native.jsonBoolFalse;
 		}
-		function convertContainer(value) {
-			var isArray = Array.isArray(value);
-			// Replace each key with its Pair as we go, keeping the original enumeration order.
-			var items = isArray ? new Array(value.length) : Object.keys(value);
-			if (items.length) {
-				if (checkCycles) {
-					var depth = frames.length;
-					if (!ancestors && depth < shallowDepth) {
-						for (var i = 0; i < depth; i++) {
-							if (frames[i].input === value) throw new Error('Cyclic JSON value');
-						}
-					} else if (IdentitySet) {
-						if (!ancestors) {
-							ancestors = new IdentitySet();
-							for (var i = 0; i < depth; i++) ancestors.add(frames[i].input);
-						}
-						if (ancestors.has(value)) throw new Error('Cyclic JSON value');
-						ancestors.add(value);
-					} else {
-						// Without a Set or WeakSet, use a checkpoint on this path at doubling depths.
-						// A cycle eventually revisits the checkpoint before the next doubling.
-						var checkpoint = shallowDepth;
-						while (checkpoint * 2 <= depth) checkpoint *= 2;
-						if (frames[checkpoint - 1].input === value) throw new Error('Cyclic JSON value');
-					}
-				}
-				frames.push({ input: value, isArray: isArray, items: items, next: 0 });
+		if (Array.isArray(value)) {
+			var items = new Array(value.length);
+			for (var i = 0; i < items.length; i++) {
+				items[i] = Native.object2JsonStructs(value[i]);
 			}
-			return isArray ? Native.makeJsonArray(items) : Native.makeJsonObject(items);
+			return Native.makeJsonArray(items);
 		}
-		var result = convert(o);
-		while (frames.length) {
-			var frame = frames[frames.length - 1];
-			var i = frame.next++;
-			if (i == frame.items.length) {
-				frames.pop();
-				if (ancestors) ancestors.delete(frame.input);
-			} else if (frame.isArray) {
-				frame.items[i] = convert(frame.input[i]);
-			} else {
-				var key = frame.items[i];
-				frame.items[i] = Native.makeJsonPair(key, convert(frame.input[key]));
-			}
+		// Replace each key with its Pair in the fresh array, preserving JS key order.
+		var fields = Object.keys(value);
+		for (var i = 0; i < fields.length; i++) {
+			var key = fields[i];
+			fields[i] = Native.makeJsonPair(key, Native.object2JsonStructs(value[key]));
 		}
-		return result;");
+		return Native.makeJsonObject(fields);");
 
 		return "";
 	}
@@ -3729,7 +3691,7 @@ Native.memoryLeakReset();
 					if (value === '') return Native.jsonStringEmpty;
 					if (value === 0) return Native.jsonDoubleZero;
 				}
-				return Native.object2JsonStructs(value, false);
+				return Native.object2JsonStructs(value);
 			} catch (e) {
 				return Native.jsonDoubleZero;
 			}
@@ -3744,7 +3706,7 @@ Native.memoryLeakReset();
 
 		untyped __js__("
 			try {
-				return Native.object2JsonStructs(obj, true);
+				return Native.object2JsonStructs(obj);
 			} catch (e) {
 				return Native.jsonNull;
 			}

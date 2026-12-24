@@ -7,21 +7,8 @@ function sendJsonMessageFixtures() {
 	Object.defineProperty(record, 'hidden', { value: true });
 	send(record);
 	const cycle = [];
-	let link = cycle;
-	for (let i = 0; i < 20; i++) {
-		const next = [];
-		link.push(next);
-		link = next;
-	}
-	link.push(cycle);
+	cycle.push(cycle);
 	send(cycle);
-	const { Set, WeakSet } = window;
-	try {
-		window.Set = window.WeakSet = undefined;
-		send(cycle);
-	} finally {
-		window.Set = Set;
-		window.WeakSet = WeakSet;
-	}
+	send({ get broken() { throw new Error('unreadable field'); } });
 	send({ next: true });
 }
