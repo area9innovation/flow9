@@ -4,8 +4,6 @@ class HttpCustom extends haxe.Http {
 	#if (js && !nwjs)
 	var method : String;
 	var availableMethods = ['GET', 'POST', 'DELETE', 'PATCH', 'PUT'];
-	var arrayBufferEncodings = ['wtf8', 'byte'];
-	var defaultEncodings = ['auto', 'utf8'];
 	var loadedLength = 0;
 	var trackId : Int = 0;
 
@@ -17,9 +15,8 @@ class HttpCustom extends haxe.Http {
 	// Zero overhead when disabled: all methods check window.__flowPendingRequests existence first.
 	// Flow enables tracking by initializing globals via hostCall("eval", ...) when monitoring starts.
 	//
-	// __flowPendingRequests: {id: {startTime, firstByteTime, url}} — currently in-flight requests.
-	//   Memory/performance safe: each entry ~80 bytes, deleted on completion/error/timeout.
-	//   Typical size 1-5 entries. O(1) operations.
+	// __flowPendingRequests: {id: {startTime, firstByteTime, url}} — timing and debug label.
+	//   Entries are deleted on completion/error/timeout.
 	//
 	// __flowBwSamples: [{kbps, ms}] — per-request bandwidth and delay samples, recorded once on
 	//   completion (readyState=4). kbps is measured over the TRANSFER PHASE only: from the first
@@ -38,7 +35,10 @@ class HttpCustom extends haxe.Http {
 			var p = window.__flowPendingRequests;
 			if (p) {
 				var id = ++window.__flowPendingRequestId;
-				p[id] = {startTime: performance.now(), firstByteTime: 0, url: {0}};
+				var label = {0}.split(/[?#]/, 1)[0];
+				// Omit possible userinfo and non-HTTP schemes (e.g. inline data).
+				if (label.indexOf('@') >= 0 || (/^[^/]*:/.test(label) && !/^https?:[/][/]/i.test(label))) label = '';
+				p[id] = {startTime: performance.now(), firstByteTime: 0, url: label};
 				{1} = id;
 			}
 		", url, trackId);
@@ -107,7 +107,7 @@ class HttpCustom extends haxe.Http {
 		return this.requestExt(post, 'auto');
 	}
 
-	public function requestExt(post : Bool, responseEncoding : String) {
+	public function requestExt(post : Bool, responseEncoding : String, encodedParameters : String = "") {
 		var me = this;
 		#if (haxe_ver >= "4.0.0")
 			me.responseAsString = null;
@@ -117,33 +117,18 @@ class HttpCustom extends haxe.Http {
 		var r = me.req = js.Browser.createXMLHttpRequest();
 		me.trackStart(url);
 
-		var wtf8Flag = Util.getParameter("use_wtf8");
-		// Url parameter takes precedence.
-		if (wtf8Flag != null && wtf8Flag != "0") {
-			responseEncoding = "wtf8";
-		} else if (responseEncoding == "utf8") {
-			responseEncoding = "auto";
-		} else if (this.arrayBufferEncodings.indexOf(responseEncoding) == -1 && this.defaultEncodings.indexOf(responseEncoding) == -1) {
-			responseEncoding = "auto";
-		}
-
-		if (!Platform.isIE) {
-			if (this.arrayBufferEncodings.indexOf(responseEncoding) != -1) {
-				r.responseType = ARRAYBUFFER;
-			} else {
-				r.responseType = NONE;
-			}
-		}
+		if (!Platform.isIE) r.responseType = responseEncoding == "byte" ? ARRAYBUFFER : NONE;
 
 		var encodedResponse = "";
 
 		var onprogress = function(event) {
+			if (me.req != r) return;
 			me.loadedLength = event.loaded;
 			me.trackProgress();
 		}
 
 		var onreadystatechange = function(v) {
-			if( r.readyState != 4 )
+			if (me.req != r || r.readyState != 4)
 				return;
 			var s = try r.status catch( e : Dynamic ) null;
 			if ( s != null && untyped __js__('"undefined" !== typeof window') ) {
@@ -158,23 +143,11 @@ class HttpCustom extends haxe.Http {
 			}
 			if( s == untyped __js__("undefined") )
 				s = null;
-			if( s != null )
-				me.onStatus(s);
-
 			me.trackEnd(false);
 			me.req = null;
+			if (s != null) me.onStatus(s);
 
-			if (responseEncoding == "wtf8") {
-				try {
-					encodedResponse = this.parseUtf8Real(
-						new Uint8Array(r.response),
-						r.response.byteLength
-					);
-				} catch (e : Dynamic) {
-					encodedResponse = null;
-					Native.println("ERROR: parseUtf8Full reported: " + e);
-				}
-			} else if (responseEncoding == "byte") {
+			if (responseEncoding == "byte") {
 				try {
 					encodedResponse = this.respone2bytesString(
 						new Uint8Array(r.response),
@@ -184,8 +157,6 @@ class HttpCustom extends haxe.Http {
 					encodedResponse = null;
 					Native.println("ERROR: parseBinary reported: " + e);
 				}
-			} else {
-				// Ignore, we need no to decode content
 			}
 
 			#if (haxe_ver >= "4.0.0")
@@ -199,13 +170,7 @@ class HttpCustom extends haxe.Http {
 			else me.responseData = r.responseText;
 			#end
 
-			me.responseHeaders2 =
-				r
-					.getAllResponseHeaders()
-					.split("\r\n")
-					.map(function(header) {
-						return header.split(":").map(StringTools.ltrim);
-					});
+			me.responseHeaders2 = HttpSupport.parseResponseHeaders(r.getAllResponseHeaders());
 
 			me.onResponse(s, me.responseData, me.responseHeaders2);
 		};
@@ -216,7 +181,8 @@ class HttpCustom extends haxe.Http {
 		var uri = postData;
 		if( uri != null && method == 'GET' )
 			method = 'POST';
-		else for( p in params ) {
+		if (uri == null && encodedParameters != "") uri = encodedParameters;
+		if (uri == null) for( p in params ) {
 			if( uri == null )
 				uri = "";
 			else
@@ -231,25 +197,21 @@ class HttpCustom extends haxe.Http {
 			if( method != 'GET')
 				r.open(method, url, async);
 			else if( uri != null ) {
-				var question = url.split("?").length <= 1;
-				r.open("GET",url+(if( question ) "?" else "&")+uri,async);
+				r.open("GET", HttpSupport.appendQuery(url, uri), async);
 				uri = null;
 			} else
 				r.open("GET",url,async);
+			if (responseEncoding == "utf8") r.overrideMimeType("text/plain;charset=UTF-8");
 		} catch( e : Dynamic ) {
 			me.trackEnd(true);
 			me.req = null;
-			me.onError(e.toString());
+			me.onResponse(0, Std.string(e), []);
 			return;
 		}
 
 		if (Platform.isIE) {
 			try {
-				if (this.arrayBufferEncodings.indexOf(responseEncoding) != -1) {
-					r.responseType = ARRAYBUFFER;
-				} else {
-					r.responseType = NONE;
-				}
+				r.responseType = responseEncoding == "byte" ? ARRAYBUFFER : NONE;
 			} catch (e : Dynamic) {
 				untyped console.log(e);
 			}
@@ -259,7 +221,7 @@ class HttpCustom extends haxe.Http {
 		// Handled by HttpSupport.hx
 
 		#if (haxe_ver >= "4.0.0")
-			if( !Lambda.exists(headers, function(h) return h.name == "Content-Type") && method != 'GET')
+			if( !Lambda.exists(headers, function(h) return h.name.toLowerCase() == "content-type") && method != 'GET')
 				r.setRequestHeader("Content-Type","application/x-www-form-urlencoded");
 
 			for( h in headers ) {
@@ -273,7 +235,7 @@ class HttpCustom extends haxe.Http {
 				}
 			}
 		#else
-			if( !Lambda.exists(headers, function(h) return h.header == "Content-Type") && method != 'GET')
+			if( !Lambda.exists(headers, function(h) return h.header.toLowerCase() == "content-type") && method != 'GET')
 				r.setRequestHeader("Content-Type","application/x-www-form-urlencoded");
 
 			for( h in headers ) {
@@ -295,85 +257,11 @@ class HttpCustom extends haxe.Http {
 
 	public override function cancel() {
 		if (this.req != null) {
+			var r = this.req;
 			this.trackEnd(true);
-			this.req.abort();
 			this.req = null;
+			r.abort();
 		}
-	}
-
-	private function parseUtf8Real(str : Uint8Array, size : Int) : String {
-		var out = "";
-		var bytes = 0;
-		var decode_error = String.fromCharCode(0xfffd);
-
-		//second/third/fourth bytes should starts with 10xxxxxx
-		var is_sequence_correct = function(i : Int, bytes : Int) : Bool {
-			var is_correct = true;
-			if (size - i >= bytes) {
-				var mask = 0xc0; // xx000000
-				var next_octet_mask = 0x80; // 10xxxxxx
-
-				for (j in 1...bytes) {
-					var c = str[i + j];
-					is_correct = is_correct && ((c&mask) == next_octet_mask);
-				}
-			}
-			else {
-				is_correct = false;
-			}
-
-			return is_correct;
-		};
-
-		var push_sequence = function(mask : Int, c : Int, i : Int, bytes : Int) {
-			if (is_sequence_correct(i, bytes)) {
-				var w = (c & mask);
-
-				//second/third/fourth bytes
-				for (j in 1...bytes) {
-					c = str[i + j];
-					w = ((w << 6)|(c & 0x3f)); // 0x3f = 0011 1111
-				}
-
-				out += String.fromCharCode(w);
-			}
-			else {
-				out += decode_error;
-			}
-
-			return;
-		};
-
-		var i = 0;
-		while (i < size) {
-			var c = str[i];
-
-			if (c <= 0x7f) { // 1 byte sequence, 0x7f = 0111 1111
-				out += String.fromCharCode(c);
-				i++;
-			}
-			else if (c <= 0xdf) { //2 bytes sequence, 0xdf = 1101 1111
-				bytes = 2;
-				push_sequence(0x1f, c, i, bytes); // 0x1f = 0001 1111
-				i += bytes;
-			}
-			else if (c <= 0xef) { // 3 bytes sequence, 0xef = 1110 1111
-				bytes = 3;
-				push_sequence(0x0f, c, i, bytes); // 0x0f = 0000 1111
-				i += bytes;
-			}
-			else if (c <= 0xf7) { // 4 bytes sequence, 0xf7 = 1111 0111
-				bytes = 4;
-				push_sequence(0x07, c, i, bytes); // 0x07 = 0000 0111
-				i += bytes;
-			}
-			else { //error, UTF-8 accept only max 4 octets
-				out += decode_error;
-				i++;
-			}
-		}
-
-		return out;
 	}
 
 	private function respone2bytesString (str : Uint8Array, size : Int) : String {

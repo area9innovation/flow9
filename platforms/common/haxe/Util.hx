@@ -159,7 +159,7 @@ class Util
 		return 0;
 	}
 
-	#if (neko || (cpp && !utf16))
+	#if (neko || (cpp && !hxcpp_smart_strings))
 	// Between one and four UTF-8 bytes per UTF-16 unit. Outside these bounds
 	// the byte length alone answers the question, without fetching any string.
 	public static inline function hasUtf16Units(byteLength : Int, units : Int, byteAt : Int -> Int, slice : Int -> Int -> String) : Bool {
@@ -179,12 +179,13 @@ class Util
 	#end
 
 	public static function utf16Length(s : String) : Int {
-		#if sys
+		// Haxe 4.3 can still define utf16 when hxcpp smart strings are disabled.
+		#if (utf16 && (!cpp || hxcpp_smart_strings))
+		return s.length;
+		#else
 		var units = 0;
 		haxe.Utf8.iter(s, function(c) { units += c > 0xffff ? 2 : 1; });
 		return units;
-		#else
-		return s.length;
 		#end
 	}
 

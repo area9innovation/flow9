@@ -2384,6 +2384,59 @@ Native.memoryLeakReset();
 		return result;
 	}
 
+	#if (js && !(flow_nodejs && flow_webmodule))
+	private static function decodeQueryComponent(text : String) : String {
+		if (text.indexOf("%") < 0 && text.indexOf("+") < 0) return text;
+		// A malformed escape in one field must not prevent the application from starting.
+		try { return StringTools.urlDecode(text); } catch (_ : Dynamic) { return text; }
+	}
+
+	private static inline function parameterKey(field : String, equals : Int, fromQuery : Bool) : String {
+		var key = equals < 0 ? field : field.substring(0, equals);
+		return fromQuery ? decodeQueryComponent(key) : key;
+	}
+
+	private static inline function parameterValue(field : String, equals : Int, fromQuery : Bool) : String {
+		var value = equals < 0 ? "" : field.substr(equals + 1);
+		return fromQuery ? decodeQueryComponent(value) : value;
+	}
+
+	private static function addParameters(parameters : Map<String, String>, fields : Array<String>, fromQuery : Bool) : Void {
+		for (field in fields) {
+			if (fromQuery && field == "") continue;
+			var equals = field.indexOf("=");
+			parameters.set(parameterKey(field, equals, fromQuery), parameterValue(field, equals, fromQuery));
+		}
+	}
+
+	// Scan in reverse to match the map's last write. Only absence permits fallback.
+	private static function findParameter(name : String, fields : Array<String>, fromQuery : Bool, start = 0) : Null<String> {
+		var i = fields.length;
+		while (i > start) {
+			var field = fields[--i];
+			if (fromQuery && field == "") continue;
+			var equals = field.indexOf("=");
+			if (parameterKey(field, equals, fromQuery) == name) return parameterValue(field, equals, fromQuery);
+		}
+		return null;
+	}
+	#end
+
+	#if (js && flow_nodejs && flow_webmodule)
+	private static inline function requestFields() : Dynamic {
+		return untyped request.method == "GET" ? untyped request.query : untyped request.body;
+	}
+	#end
+
+	#if (js && !flow_nodejs && !nwjs)
+	private static function browserHostQuery() : String {
+		var query : String = untyped js.Browser.window.urlParameters;
+		if (!Std.isOfType(query, String)) return "";
+		query = query.split("#")[0];
+		return StringTools.startsWith(query, "?") ? query.substring(1) : query;
+	}
+	#end
+
 	public static function getAllUrlParameters() : Array<Array<String>> {
 		var parameters : Map<String, String> = new Map();
 
@@ -2395,38 +2448,23 @@ Native.memoryLeakReset();
 		}
 		#elseif js
 			#if (flow_nodejs && flow_webmodule)
-			var params : Array<String> = [];
-			var parametersMap = {};
-			if (untyped request.method == "GET") {
-				parametersMap = untyped request.query;
-			} else {
-				parametersMap = untyped request.body;
+			// Express has already parsed the request. Do not encode and decode it again.
+			var fields = requestFields();
+			var keys : Array<String> = fields == null ? [] : untyped Object.keys(fields);
+			for (key in keys) {
+				parameters.set(key, untyped String(fields[key]));
 			}
-			untyped Object.keys(untyped parametersMap).map(function(key, index) {
-				params.push(key + "=" + untyped parametersMap[key]);
-			});
-			#elseif (flow_nodejs)
-			var params = process.argv.slice(2);
-			#elseif (nwjs)
-
-			// Command line parameters
-			var params1 = nw.Gui.app.argv;
-
-			// Query string parameters from url query string (e.g., from the app manifest file - package.json)
-			// (first character in search string is "?", so we skip it)
-			var paramString2 = js.Browser.window.location.search.substring(1);
-			var params2 : Array<String> = paramString2.split("#")[0].split("&");
-
-			var params = params1.concat(params2);
-
+			#elseif flow_nodejs
+			addParameters(parameters, process.argv.slice(2), false);
 			#else
-			var paramString = js.Browser.window.location.search.substring(1);
-			var params : Array<String> = paramString.split("&");
+			#if nwjs
+			addParameters(parameters, nw.Gui.app.argv, false);
+			#else
+			// Embedded browser hosts may supply a fallback query separately from location.
+			addParameters(parameters, browserHostQuery().split("&"), true);
 			#end
-			for (keyvalue in params) {
-				var pair = keyvalue.split("=");
-				parameters.set(pair[0], (pair.length > 1)? StringTools.urlDecode(pair[1]) : "");
-			}
+			addParameters(parameters, js.Browser.window.location.search.substring(1).split("&"), true);
+			#end
 		#end
 
 		var i = 0;
@@ -2446,19 +2484,37 @@ Native.memoryLeakReset();
 	}
 
 	public static function getUrlParameter(name : String) : String {
-		var value = "";
-
-	#if (js && flow_nodejs && flow_webmodule)
-		if (untyped request.method == "GET") {
-			value = untyped request.query[name];
-		} else if (untyped request.method == "POST") {
-			value = untyped request.body[name];
+	#if js
+		#if (flow_nodejs && flow_webmodule)
+		var fields = requestFields();
+		if (fields != null && untyped Object.prototype.propertyIsEnumerable.call(fields, name)) return untyped String(fields[name]);
+		#else
+		#if flow_nodejs
+		var value = findParameter(name, process.argv, false, 2);
+		#else
+		var value = findParameter(name, js.Browser.window.location.search.substring(1).split("&"), true);
+		#if nwjs
+		if (value == null) value = findParameter(name, nw.Gui.app.argv, false);
+		#else
+		if (value == null) value = findParameter(name, browserHostQuery().split("&"), true);
+		#end
+		#end
+		if (value != null) return value;
+		#end
+		// mergePredefinedParams prepends defaults to the bulk result.
+		if (untyped __js__("typeof predefinedBundleParams != 'undefined'")) {
+			var pairs : Array<Array<String>> = untyped predefinedBundleParams;
+			var i = pairs.length;
+			while (i > 0) {
+				var pair = pairs[--i];
+				if (pair[0] == name) return pair[1];
+			}
 		}
+		return "";
 	#else
-		value = Util.getParameter(name);
-	#end
-
+		var value = Util.getParameter(name);
 		return value != null ? value : "";
+	#end
 	}
 
 	#if js
@@ -2935,10 +2991,26 @@ Native.memoryLeakReset();
 
 	public static function startProcess(command : String, args : Array<String>, cwd : String, stdIn : String, onExit : Int -> String -> String -> Void) : Bool {
 		#if (js && (flow_nodejs || nwjs))
-			// TODO: Handle stdIn
-			ChildProcess.exec(command + " " + args.join(" "), {cwd:cwd}, function(error, stdout:Dynamic, stderr:Dynamic) {
-				onExit(error.code, stdout, stderr);
-			});
+			var child = try {
+				ChildProcess.execFile(command, args, {cwd: cwd}, function(error, stdout:Dynamic, stderr:Dynamic) {
+					var code = 0;
+					if (error != null) {
+						// Match the Qt status for a signal or a failure without an exit code.
+						if (error.signal != null) code = -100;
+						else if (js.Syntax.typeof(error.code) == "number") code = error.code | 0;
+						else code = -200;
+					}
+					onExit(code, stdout, stderr);
+				});
+			} catch (e : Dynamic) {
+				onExit(-200, "", Std.string(e));
+				return false;
+			}
+			// A child may exit before consuming its input. execFile reports its final status.
+			if (child.stdin != null) {
+				child.stdin.on("error", function(_) {});
+				child.stdin.end(stdIn);
+			}
 		#else
 		// throw "Not implemented for this target: startProcess";
 		#end
@@ -3239,8 +3311,9 @@ Native.memoryLeakReset();
 	}
 
 	private static inline function writeBinaryInt32( value : Int, buf : StringBuf) : Void {
+		// Both UTF-16 words must be unsigned, even for a negative int field.
 		buf.addChar(value & 0xFFFF);
-		buf.addChar(value >> 16);
+		buf.addChar(value >>> 16);
 	}
 
 	public static inline function writeInt(value : Int, buf : StringBuf) : Void {
@@ -3259,11 +3332,20 @@ Native.memoryLeakReset();
 		writeArrayLength(structDefs.length, buf);
 		for (struct_def in structDefs) {
 			buf.addChar(0xFFF8); buf.addChar(0x0002);
-			buf.addChar(struct_def[0]);
-			buf.addChar(0xFFFA);
-			buf.addChar(struct_def[1].length);
-			buf.addSub(struct_def[1], 0);
+			writeInt(struct_def[0], buf);
+			writeBinaryString(struct_def[1], buf);
 		}
+	}
+
+	private static function writeBinaryString(value : String, buf : StringBuf) : Void {
+		if (value.length > 65535) {
+			buf.addChar(0xFFFB);
+			writeBinaryInt32(value.length, buf);
+		} else {
+			buf.addChar(0xFFFA);
+			buf.addChar(value.length);
+		}
+		buf.addSub(value, 0);
 	}
 
 	private static function writeArrayLength(arr_len: Int, buf: StringBuf) : Void {
@@ -3297,15 +3379,7 @@ Native.memoryLeakReset();
 				buf.addSub(doubleToString(value), 0);
 				#end
 			case RTString:
-				var str_len : Int = value.length;
-				if (value.length > 65535) {
-					buf.addChar(0xFFFB);
-					writeBinaryInt32(str_len, buf);
-				} else {
-					buf.addChar(0xFFFA);
-					buf.addChar(str_len);
-				}
-				buf.addSub(value, 0);
+				writeBinaryString(value, buf);
 			case RTArray(t):
 				var arr_len = value.length;
 				writeArrayLength(arr_len, buf);
@@ -3329,6 +3403,7 @@ Native.memoryLeakReset();
 					struct_idx = structIdxs.get(struct_id);
 				} else {
 					struct_idx = structDefs.length;
+					if (struct_idx > 0xFFFF) throw "Too many distinct structs to serialize";
 					structIdxs.set(struct_id, struct_idx);
 					structDefs.push([fields_count, HaxeRuntime._structnames_.get(struct_id)]);
 				}

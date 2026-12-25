@@ -1,0 +1,53 @@
+// Run with the Nim backend both with and without nim-utf8=1.
+import string/range;
+
+// Bind the private probe directly without importing the higher-level string module.
+native lowercaseProbeStep : (string, int, int) -> int = Native.lowercaseProbeStep;
+native fromCharCode : (int) -> string = Native.fromCharCode;
+native getCharCodeAt : (string, int) -> int = Native.getCharCodeAt;
+native println2 : io (flow) -> void = Native.println;
+native quit : io (int) -> void = Native.quit;
+
+check(name : string, ok : bool) -> void {
+	if (!ok) {
+		println2(name);
+		quit(1);
+	}
+}
+
+checkPositions(text : string, units : int, i : int) -> void {
+	expected = if (i <= units) i else -1;
+	check("UTF-16 position " + cast(i : int -> string), strRangeIndexOf(text, "", i, -1) == expected);
+	if (i <= units) checkPositions(text, units, i + 1);
+}
+
+main() {
+	accent = fromCharCode(0xe9);
+	astral = fromCharCode(0x1f600);
+	text = accent + astral + "X";
+	bytes = strlen(accent) == 2;
+	x = if (bytes) 6 else 3;
+	check("storage length", strlen(text) == x + 1);
+	check("first storage unit", getCharCodeAt(text, 0) == (if (bytes) 0xc3 else 0xe9));
+	check("search offset", strIndexOf(text, "X") == x);
+	check("slice at search offset", substring(text, x, 1) == "X");
+
+	// These direct calls test Nim's defensive checks outside lowercaseBoundary's
+	// preconditions. The Flow fallback can return a negative step in such cases.
+	check("empty probe", lowercaseProbeStep("", 0, 1) == 0);
+	check("before start", lowercaseProbeStep(text, -1, 1) == 0);
+	check("at end", lowercaseProbeStep(text, x + 1, 1) == 0);
+	check("past end", lowercaseProbeStep(text, x + 2, 1) == 0);
+	check("zero count", lowercaseProbeStep(text, 0, 0) == 0);
+	check("negative count", lowercaseProbeStep(text, 0, -1) == 0);
+	check("last unit", lowercaseProbeStep(text, x, 99) == 1);
+
+	check("probe width", lowercaseProbeStep(text, strlen(accent), 1) == (if (bytes) 4 else 1));
+
+	// Cross the decoder's batch boundaries and check both sides of the end.
+	chunk = "aé中" + astral;
+	block = chunk + chunk + chunk + chunk;
+	checkPositions(block + block + block + block, 80, 0);
+	println2("Nim string unit tests passed");
+	quit(0);
+}

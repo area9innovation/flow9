@@ -27,13 +27,28 @@
 //
 // Texts can be huge, so only unique tokens are checked and short tokens found safe are cached:
 // usually a keystroke checks only the tag being edited. Long tokens are kept only for the next text.
-// The cache assumes the global DOMPurify config and hooks don't change after the first check.
+// Replacing DOMPurify starts a new cache. After an in-place config or hook change the host must clear the cache.
 // Tags which depend on the parser context (td, select, body, ...) are checked as <div>,
 // DOMPurify checks attributes the same way for any element.
 class TextInputSanitizer {
 	// tests/js/text_input_sanitizer runs this code in Node, so it must stay a self-contained expression
 	private static var sanitizeText : String -> String = untyped __js__("
-		(function() {
+		(function(createSanitizer) {
+			var currentPurifier;
+			var sanitize;
+			function check(text) {
+				var purifier = typeof DOMPurify === 'undefined' ? null : DOMPurify;
+				if (!sanitize || purifier !== currentPurifier) {
+					currentPurifier = purifier;
+					sanitize = createSanitizer(purifier);
+				}
+				return sanitize(text);
+			}
+			check.clearCache = function() {
+				currentPurifier = sanitize = null;
+			};
+			return check;
+		})(function(DOMPurify) {
 			var safeTokens = new Set();
 			var safeTokensLength = 0;
 			// Long tokens aren't cached as they change while edited, so only the long tokens of the last text are kept.
@@ -321,8 +336,12 @@ class TextInputSanitizer {
 			};
 
 			return sanitize;
-		})()
+		})
 	");
+
+	public static function clearCache() : Void {
+		untyped sanitizeText.clearCache();
+	}
 
 	public static function sanitize(text : String) : String {
 		return sanitizeText(text);

@@ -1,0 +1,55 @@
+import net/http;
+import sys/crash;
+
+watchCrashes(report : (string) -> void) -> () -> void { addCrashHandler(report) }
+
+sendFieldsFixture(url : string, method : string, streaming : bool, raw : bool, update : bool, payload : string) -> void {
+	params = [KeyValue("tag", "one"), KeyValue("tag", "two"), KeyValue("a b", "%+")];
+	headers = [KeyValue("iF-mAtCh", "sample")];
+	setHttpRequestArgsUpdater(\a -> Some(if (update) HttpRequestArgs(a with params = params) else a));
+	data = if (raw) RequestPayload(payload) else RequestParameters(params);
+	if (streaming) {
+		httpStreamingRequest(url, string2method(method), headers, data, \__, __, __, __ -> {}, \__, __, __ -> {}, nop1) |> ignore;
+	} else {
+		httpCustomRequest(url, string2method(method), headers, data, \__, __, __ -> {}, true);
+	}
+}
+
+// The simple native is also available directly to generated callers.
+native sendSimpleNative : io (string, bool, [[string]], [[string]], (string) -> void, (string) -> void, (int) -> void) -> void = HttpSupport.httpRequest;
+sendSimpleFixture(url : string, post : bool) -> void {
+	sendSimpleNative(url, post, [["X-Format", "text"]], [["tag", "one"], ["tag", "two"]], nop1, nop1, nop1);
+}
+
+sendPairsFixture(url : string, post : bool, pairs : [[string]], done : (string) -> void) -> void {
+	sendSimpleNative(url, post, [], pairs, done, done, nop1);
+}
+
+sendKeyFixture(url : string, method : string, streaming : bool, timeout : int, key : string, done : (int) -> void) -> void {
+	options = [RequestParameters([KeyValue(key, "x")]), RequestTimeout(timeout)];
+	if (streaming) {
+		httpStreamingRequestStyled(url, string2method(method), options, \__, __, __, __ -> {}, \s, __, __ -> done(s), \__ -> done(0)) |> ignore;
+	} else {
+		httpCustomRequestStyled(url, string2method(method), \s, __, __ -> done(s), options);
+	}
+}
+
+sendDeleteFixture(raw : bool, streaming : bool, fields : [[string]], done : (int) -> void) -> void {
+	url = "https://fixture.invalid/form";
+	headers = map(fields, \f -> KeyValue(f[0], f[1]));
+	data = if (raw) RequestPayload("note=é😀") else RequestParameters([KeyValue("leaf", "a b"), KeyValue("leaf", "%+")]);
+	if (streaming) {
+		httpStreamingRequest(url, DELETE(), headers, data, \__, __, __, __ -> {}, \s, __, __ -> done(s), \__ -> done(0)) |> ignore;
+	} else {
+		httpCustomRequest(url, DELETE(), headers, data, \s, __, __ -> done(s), true);
+	}
+}
+
+binflowHeaderFixture(done : (int) -> void) -> void {
+	httpCustomRequest("note.binflow", GET(), [KeyValue("X-Label", "🌱")], RequestParameters([]), \s, __, __ -> done(s), true);
+}
+fieldFixtureRunning() -> int { ^runningRealtimeHTTPrequests }
+
+syncRead(url : string, done : (int) -> void) -> void {
+	httpCustomRequest(url, GET(), [], RequestParameters([]), \status, __, __ -> done(status), false);
+}
