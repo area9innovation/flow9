@@ -50,6 +50,7 @@ class RequestQueue {
 			};
 
 			blobXhr.onerror = reject;
+			FlowXhr.applyCredentials(blobXhr);
 			blobXhr.send(null);
 		});
 
