@@ -173,8 +173,12 @@ function loadJSOverlay(name) {
 }
 
 var scriptName;
-if (scriptName == null) scriptName = getUrlParameter("name");
-if (scriptName == "") scriptName = getUrlParameter("name", window.urlParameters);
+if (scriptName == null || scriptName == "") {
+	// An explicit page name (even empty) wins over the host and the bundle default.
+	scriptName = /[?&]name=/.test(window.location.href)
+		? getUrlParameter("name")
+		: getUrlParameter("name", window.urlParameters);
+}
 
 var slave = getUrlParameter("slave");
 

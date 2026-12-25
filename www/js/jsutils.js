@@ -12,7 +12,7 @@ function getUrlParameter(n, s) {
 	if (typeof predefinedBundleParams != "undefined") {
 		for (var i = 0; i < predefinedBundleParams.length; i++) {
 			var item = predefinedBundleParams[i];
-			if (i.length == 2 && item[0] == n) {
+			if (item.length == 2 && item[0] == n) {
 				predefined = item[1];
 				break
 			}
