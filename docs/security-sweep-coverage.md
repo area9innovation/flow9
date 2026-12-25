@@ -285,20 +285,125 @@ worker read here), `platforms/js/RenderSupport3D.hx`,
 `platforms/js/FlowFontStyle.hx`, `platforms/js/GesturesDetector.hx`,
 `platforms/js/Mediabunny.hx`, `lib/math/crypto.flow`.
 
+### 2026-12-18 — slice 8: area 4, the server natives and the crypto, auth and HTTP libraries
+
+This slice opens area 4. It takes the Java natives a network peer or a database
+reaches — the crypto, password and JWT hosts, the MySQL/JDBC binding, the HTTP
+client and server, and the websocket client and server — together with the flow
+libraries layered on them: the server entry points, the crypto and password
+wrappers, the webauthn option types, the process helpers and the HTTP client
+library. The Java and the flow side of each path are read together, because the
+header, key and index handling is split across the two.
+
+- `lib/crypto_aes.flow`
+- `lib/jwt.flow`
+- `lib/math/crypto.flow`
+- `lib/net/http.flow`
+- `lib/net/url.flow`
+- `lib/password.flow`
+- `lib/server/fastcgi.flow`
+- `lib/server/http.flow`
+- `lib/server/secure_context.flow`
+- `lib/server/websocket.flow`
+- `lib/sys/process.flow`
+- `lib/webauthn/webauthn.flow`
+- `lib/webauthn/webauthn_types.flow`
+- `platforms/java/com/area9innovation/flow/Database.java`
+- `platforms/java/com/area9innovation/flow/DownloadPermissions.java`
+- `platforms/java/com/area9innovation/flow/FlowCrypto.java`
+- `platforms/java/com/area9innovation/flow/FlowJwt.java`
+- `platforms/java/com/area9innovation/flow/FlowPassword.java`
+- `platforms/java/com/area9innovation/flow/HttpServerSupport.java`
+- `platforms/java/com/area9innovation/flow/HttpSupport.java`
+- `platforms/java/com/area9innovation/flow/NamedTempFiles.java`
+- `platforms/java/com/area9innovation/flow/NativeHost.java`
+- `platforms/java/com/area9innovation/flow/ServiceWorkerCache.java`
+- `platforms/java/com/area9innovation/flow/WebSocketServerSupport.java`
+- `platforms/java/com/area9innovation/flow/WebSocketSupport.java`
+
+`ServiceWorkerCache.java` and `NativeHost.java` are stubs of a few lines and
+`lib/server/secure_context.flow` is a struct declaration; all three are read
+whole and counted.
+
+Read in part, only where the files above led into them, and so **not**
+counted as covered — a later slice takes them whole:
+`platforms/java/com/area9innovation/flow/FlowFileSystem.java` (covered in
+slice 5; its named-temp-file and download paths were read again here and it
+stays covered), `platforms/js/Native.hx` (covered in slice 6, same),
+`lib/net/http_types.flow`, `lib/net/url_parameter.flow`,
+`lib/fs/filesystem.flow`.
+
+### 2026-12-25 — slice 9: the rest of area 4 on the client side — `lib/net/**`, `lib/fs/**`, and the remaining server-reachable Java natives
+
+This slice closes `lib/net/**` and `lib/fs/**`. It takes what slice 8 left in
+`lib/net/`: the URL helpers that move tokens between a query and a request
+header, the URL-parameter store, the URL hash and app-URL helpers, the request
+record and replay helpers, the client websocket wrapper, the picture-path
+helpers and the OData query builder. It then takes the whole of `lib/fs/`: the
+filesystem and file-browser APIs, the local filesystem binding and the file
+browser dialog. It closes with the Java natives a server path still reaches
+that no earlier slice read: the per-thread callback and timer queues, the two
+hash-map natives, and the Windows directory-privacy verifier with its system
+directory lookup.
+
+- `lib/fs/api_filebrowser.flow`
+- `lib/fs/api_filesystem.flow`
+- `lib/fs/api_localfs.flow`
+- `lib/fs/filebrowser.flow`
+- `lib/fs/filesystem.flow`
+- `lib/net/appurl.flow`
+- `lib/net/http_request_callback.flow`
+- `lib/net/http_request_iscript.flow`
+- `lib/net/http_request_util.flow`
+- `lib/net/http_types.flow`
+- `lib/net/integration_url_parameter.flow`
+- `lib/net/odata.flow`
+- `lib/net/picutil.flow`
+- `lib/net/url.flow`
+- `lib/net/url_parameter.flow`
+- `lib/net/url_utils.flow`
+- `lib/net/urlhash.flow`
+- `lib/net/websocket.flow`
+- `platforms/java/com/area9innovation/flow/BluetoothSupport.java`
+- `platforms/java/com/area9innovation/flow/Callbacks.java`
+- `platforms/java/com/area9innovation/flow/ConcurHashMap.java`
+- `platforms/java/com/area9innovation/flow/LoadedClassesAgent.java`
+- `platforms/java/com/area9innovation/flow/NativeHashMap.java`
+- `platforms/java/com/area9innovation/flow/Timers.java`
+- `platforms/java/com/area9innovation/flow/WindowsDirectoryPrivacy.java`
+- `platforms/java/com/area9innovation/flow/WindowsSystemDirectory.java`
+
+`lib/net/url.flow` was covered in slice 8; it is listed again because this
+slice read it whole alongside `url_utils.flow` and `url_parameter.flow`, which
+share its parsing. It is counted once. `BluetoothSupport.java` and
+`LoadedClassesAgent.java` are stubs of a few lines, `lib/net/appurl.flow` and
+`lib/net/http_request_callback.flow` are small accessor modules, and
+`lib/fs/api_filesystem.flow` is an interface record; all are read whole and
+counted.
+
+Read in part, only where the files above led into them, and so **not**
+counted as covered — a later slice takes them whole:
+`lib/formats/html/html.flow` (covered in slice 2; its URL encoders were read
+again here and it stays covered), `lib/string.flow`,
+`platforms/java/com/area9innovation/flow/HttpSupport.java` and
+`platforms/js/HttpSupport.hx` (both covered in slices 8 and 6, same).
+
 ## Next
 
-166 of roughly 350 files in the listed surface are covered. Areas 1, 2 and 3 are
-done.
+216 of roughly 350 files in the listed surface are covered. Areas 1, 2 and 3 are
+done, and area 4 is covered except for the Node-side natives.
+
+Left of area 4: the Node-side natives in `platforms/js` and
+`platforms/common/haxe`, and the remaining Java hosts a renderer or media path
+reaches (`RenderSupport.java`, `RenderSupport3D.java`, `Mediabunny.java`,
+`SoundSupport.java`, `FieldType.java`, `RuntimeType.java`,
+`SingletonStruct.java`, `Reference.java`).
 
 Left over from area 3, to pick up with area 5 or in a filler slice: the 3D
 renderer (`RenderSupport3D.hx`, `ThreeJSStage.hx`, `Object3DHelper.hx`,
 `RenderSupport3DNodeJs.hx`, `Texture3DHelper.hx`), the media and gesture helpers
 (`Mediabunny.hx`, `GesturesDetector.hx`, `CameraHx.hx`, `PDF.hx`,
-`PrintingSupport.hx`, `FlowFontStyle.hx`), the small node-side natives, and the
-built service worker `www/sw.min.js`.
+`PrintingSupport.hx`, `FlowFontStyle.hx`), and the built service worker
+`www/sw.min.js`.
 
-Next is area 4, the server natives and libraries: `platforms/java` http,
-websocket, `Database.java`, `FlowJwt`, `FlowCrypto`, `FlowPassword`; the Node
-natives in `platforms/js`; and `lib/server/**`, `lib/net/**`, `lib/fs/**`,
-`lib/sys/process.flow`, `lib/jwt.flow`, `lib/math/crypto.flow`,
-`lib/crypto_aes.flow`, `lib/password.flow` and `lib/webauthn`. Area 5 last.
+Area 5 last: the PHP files under `www/`, the compile server and the LSP.
