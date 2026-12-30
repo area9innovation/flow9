@@ -94,10 +94,11 @@ async function site(t, initialUrl = '/', route) {
   const context = await browser.newContext();
   context.setDefaultTimeout(5000);
   t.after(async () => { await context.close(); await new Promise(resolve => server.close(resolve)); });
-  await context.route('https://www.gstatic.com/**', route => route.fulfill({contentType: 'application/javascript',
-    body: `window.firebase = {apps: [], initializeApp() {}, messaging: () => ({onMessage(fn) {
+  // Install the recording SDK before page startup; a mock response cannot pass the release integrity check.
+  await context.route('https://www.gstatic.com/**', route => route.abort());
+  await context.addInitScript(`window.firebase = {apps: [], initializeApp() {}, messaging: () => ({onMessage(fn) {
       navigator.serviceWorker.addEventListener('message', e => { if (e.data.fixtureForeground) fn(e.data.fixtureForeground); });
-    }})};` }));
+    }})};`);
   async function open(url = '/', replacement) {
     const page = await context.newPage();
     await page.goto(origin + url);
