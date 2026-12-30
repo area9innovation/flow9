@@ -1,6 +1,8 @@
 import js.html.WheelEvent;
 import haxe.Json;
+import haxe.extern.EitherType;
 import js.Browser;
+import pixi.core.display.DisplayObject;
 import pixi.core.math.Point;
 
 using DisplayObjectHelper;
@@ -12,6 +14,7 @@ class WebClip extends NativeWidgetClip {
 	private var shrinkToFit : Dynamic = null;
 	private var noScroll : Bool = false;
 	private var passEvents : Bool = false;
+	private var onCrossDomainMessage : js.html.MessageEvent -> Void;
 
 	private static function isUrl(str) : Bool {
 		return ~/^(\S+[.?][^\/\s]+(\/\S+|\/|))$/g.match(str);
@@ -96,7 +99,13 @@ class WebClip extends NativeWidgetClip {
 			appendReloadBlock();
 		}
 
+		on("removed", removeCrossDomainListener);
+		on("added", function() {
+			if (onCrossDomainMessage != null) Browser.window.addEventListener('message', onCrossDomainMessage);
+		});
 		iframe.onload = function() {
+			removeCrossDomainListener();
+			onCrossDomainMessage = null;
 			try {
 				var iframeDocument = iframe.contentWindow.document;
 				try {
@@ -160,6 +169,7 @@ class WebClip extends NativeWidgetClip {
 					}
 
 					ondone("OK");
+					if (iframe.onload == null) return; // ondone destroyed the clip
 
 					if (Platform.isIOS && (url.indexOf("flowjs") >= 0 || url.indexOf("lslti_provider") >= 0)) {
 						iframe.scrolling = "no";
@@ -175,15 +185,16 @@ class WebClip extends NativeWidgetClip {
 				} catch(e : Dynamic) { Errors.report(e); ondone(e);}
 			} catch(e : Dynamic) {
 				// Keep working in case of CORS error
-				function onCrossDomainMessage(e : Dynamic) {
+				onCrossDomainMessage = function(e : js.html.MessageEvent) {
 					try {
-						if (iframe.contentWindow == e.source) {
+						if (e.source != null && iframe.contentWindow == e.source) {
 							var message = Json.parse(e.data);
+							if (message == null || !Std.isOfType(message.args, Array)) return;
 							if (message.operation == "callflow") {
 								cb(message.args);
-							} else if (message.operation == "wheel" && message.args.length > 0) {
+							} else if (message.operation == "wheel" && (noScroll || passEvents) && message.args.length > 0) {
 								RenderSupport.provideEvent(new WheelEvent("wheel", Json.parse(message.args[0])));
-							} else if ((message.operation == "pointermove" || message.operation == "pointerdown" || message.operation == "pointerup") && message.args.length > 0) {
+							} else if (passEvents && (message.operation == "pointermove" || message.operation == "pointerdown" || message.operation == "pointerup") && message.args.length > 0) {
 								var pos0 = Util.getPointerEventPosition(Json.parse(message.args[0]));
 								var iframeBoundingRect = iframe.getBoundingClientRect();
 								var pos = new Point(
@@ -202,13 +213,22 @@ class WebClip extends NativeWidgetClip {
 						}
 					} catch(e : Dynamic) { Errors.report(e); }
 				}
-				Browser.window.addEventListener('message', onCrossDomainMessage);
-				once("removed", function() {
-					Browser.window.removeEventListener('message', onCrossDomainMessage);
-				});
+				// The load can finish after removal but before the next draw.
+				if (parent != null) Browser.window.addEventListener('message', onCrossDomainMessage);
 				ondone("OK");
 			}
 		};
+	}
+
+	private function removeCrossDomainListener() : Void {
+		if (onCrossDomainMessage != null) Browser.window.removeEventListener('message', onCrossDomainMessage);
+	}
+
+	public override function destroy(?options : EitherType<Bool, DestroyOptions>) : Void {
+		iframe.onload = null;
+		removeCrossDomainListener();
+		onCrossDomainMessage = null;
+		super.destroy(options);
 	}
 
 	private function applyShrinkToFit() {

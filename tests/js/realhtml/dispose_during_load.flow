@@ -1,0 +1,46 @@
+import form/renderform;
+
+// Run as a browser JS app with renderer=html. Closing from the reload's capture
+// listener exercises the interval before the renderer removes the iframe on draw.
+main() {
+	hostCall("eval", ["(() => {
+		const added = new Set();
+		const add = window.addEventListener, remove = window.removeEventListener;
+		window.addEventListener = function(type, fn, ...rest) {
+			if (type === 'message') added.add(fn);
+			return add.call(this, type, fn, ...rest);
+		};
+		window.removeEventListener = function(type, fn, ...rest) {
+			if (type === 'message') added.delete(fn);
+			return remove.call(this, type, fn, ...rest);
+		};
+		window.reloadNoteAndClose = function(close) {
+			const frame = document.querySelector('iframe[srcdoc]');
+			frame.addEventListener('load', close, {capture: true, once: true});
+			frame.srcdoc = frame.srcdoc;
+		};
+		window.finishNoteTest = function() {
+			window.addEventListener = add;
+			window.removeEventListener = remove;
+			delete window.reloadNoteAndClose;
+			delete window.finishNoteTest;
+			return added.size;
+		};
+	})()"]);
+	loads = ref 0;
+	close = ref nop;
+	close := render(RealHTML2("<p>Notes</p>", make(WidthHeight(100.0, 40.0)), [
+		SandBoxJS([]), OnPageLoaded(\ -> {
+			loads := ^loads + 1;
+			if (^loads == 1) hostCall("reloadNoteAndClose", [\ -> {
+				^close();
+				timer(0, \ -> {
+					listeners : int = hostCall("finishNoteTest", []);
+					assert(^loads == 1, "Unexpected OnPageLoaded after closing Notes");
+					assert(listeners == 0, "Notes retained a window message listener");
+					println("Notes disposal passed");
+				});
+			}]) |> ignore;
+		})
+	]));
+}
