@@ -45,19 +45,6 @@ class HttpSupport {
 	#end
 
 	#if (js && !flow_nodejs)
-	private static var XMLHttpRequestOverriden : Bool = false;
-	private static var CORSCredentialsEnabled = true;
-	private static function overrideXMLHttpRequest() {
-		XMLHttpRequestOverriden = true;
-
-		untyped __js__("
-			XMLHttpRequest.prototype.realSend = XMLHttpRequest.prototype.send;
-			var newSend = function(vData) { this.withCredentials = HttpSupport.CORSCredentialsEnabled; this.realSend(vData); };
-			XMLHttpRequest.prototype.send = newSend;
-		");
-	}
-
-
 	private static function isBinflow(url : String) : Bool {
 		var binflow_pos  = url.indexOf(".binflow");
 		var q_pos = url.indexOf("?");
@@ -100,13 +87,16 @@ class HttpSupport {
 			onErrorFn("IO error");
 		}, false);
 		if (onProgressFn != null) xhr.addEventListener("progress", function(e : Dynamic) { if (e.lengthComputable) onProgressFn(e.loaded, e.total); }, false);
-		try xhr.send(null) catch (e : Dynamic) setupError(e);
+		try {
+			FlowXhr.applyCredentials(xhr);
+			xhr.send(null);
+		} catch (e : Dynamic) setupError(e);
 	}
 
 	private static function doBinaryHttpRequest(url : String, onDataFn : String -> Void, onErrorFn : String -> Void, onProgressFn : Float -> Float -> Void, onStatusFn : Int -> Void) : Void {
-		var xhr = untyped __js__ ('new XMLHttpRequest();');
+		var xhr = new js.html.XMLHttpRequest();
 		xhr.open("GET", url, true);
-		xhr.responseType = "arraybuffer";
+		xhr.responseType = ARRAYBUFFER;
 		xhr.onload = function (oEvent) {
 			if (onStatusFn != null) onStatusFn(xhr.status);
 			if (xhr.status != 200)  { onErrorFn("HTTP error : " + xhr.status); return; }
@@ -115,6 +105,7 @@ class HttpSupport {
 		};
 		xhr.addEventListener("error", function(e : Dynamic) { onErrorFn("IO error"); }, false);
 		if (onProgressFn != null) xhr.addEventListener("progress", function(e : Dynamic) { if (e.lengthComputable) onProgressFn(e.loaded, e.total); }, false);
+		FlowXhr.applyCredentials(xhr);
 		xhr.send(null);
 	}
 
@@ -130,7 +121,7 @@ class HttpSupport {
 	}
 
 	public static function enableCORSCredentials(enabled : Bool) : Void {
-		CORSCredentialsEnabled = enabled;
+		FlowXhr.credentialsEnabled = enabled;
 	}
 	#end
 
@@ -338,7 +329,7 @@ class HttpSupport {
 		});
 		#else
 		#if js
-		if (!XMLHttpRequestOverriden) overrideXMLHttpRequest();
+		FlowXhr.httpStarted = true;
 
 		if (!post && isBinflow(url) && Util.getParameter("arraybuffer") != "0") {
 			doBinflowHttpRequest(appendQuery(url, query), onDataFn, onErrorFn, null, onStatusFn, headers);
@@ -446,6 +437,7 @@ class HttpSupport {
 
 		#if (js && !nwjs)
 		http.async = true;
+		http.withCredentials = FlowXhr.credentialsEnabled;
 		#end
 
 		#if nwjs
@@ -587,7 +579,7 @@ class HttpSupport {
 
 		#if js
 
-		if (!XMLHttpRequestOverriden) overrideXMLHttpRequest();
+		FlowXhr.httpStarted = true;
 
 		if (method == "GET" && data == "" && async && isBinflow(url) && Util.getParameter("arraybuffer") != "0") {
 			var responseStatus = 0;
@@ -721,7 +713,7 @@ class HttpSupport {
 
 		#if (js && !flow_nodejs)
 		// Browser JavaScript implementation
-		if (!XMLHttpRequestOverriden) overrideXMLHttpRequest();
+		FlowXhr.httpStarted = true;
 
 		// Add required headers for streaming
 		var hasAcceptHeader = false;
@@ -790,6 +782,7 @@ class HttpSupport {
 
 		// Setup request
 		xhr.open(method, finalUrl, async);
+		if (async) FlowXhr.applyCredentials(xhr);
 
 		// Add headers
 		for (header in headers) {
@@ -1125,6 +1118,7 @@ class HttpSupport {
 			loader.addEventListener("error", function(e : Dynamic) { onErrorFn("IO error"); }, false);
 			loader.addEventListener("progress", function(e : Dynamic) { if (e.lengthComputable) onProgressFn(e.loaded, e.total); }, false);
 			loader.open("GET", url, true);
+			FlowXhr.applyCredentials(loader);
 			loader.send("");
 		}
 		#end
@@ -1226,6 +1220,7 @@ class HttpSupport {
 			xhr.abort();
 		}
 
+		FlowXhr.applyCredentials(xhr);
 		xhr.send(form_data);
 		#end
 
@@ -1337,6 +1332,7 @@ class HttpSupport {
 			xhr.abort();
 		}
 
+		FlowXhr.applyCredentials(xhr);
 		xhr.send(form_data);
 
 		#end
@@ -1398,6 +1394,7 @@ class HttpSupport {
 			return;
 		}
 		#end
+		FlowXhr.applyCredentials(xhr);
 		xhr.send(form);
 		#else
 		onErrorFn("Multipart path uploads are not supported on this target");
@@ -1422,6 +1419,7 @@ class HttpSupport {
 				return;
 			}
 			if (index + 1 == attachments.length) {
+				FlowXhr.applyCredentials(xhr);
 				xhr.send(form);
 			} else {
 				appendAttachment(xhr, form, attachments, index + 1, onErrorFn);

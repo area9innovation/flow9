@@ -1,0 +1,69 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Flow XHR credentials</title>
+<pre id="result">Running…</pre>
+<script src="client.js"></script>
+<script>
+const calls = [];
+class RecordingXHR extends EventTarget {
+  upload = {};
+  open(method, url, async) { this.url = url; this.async = async; }
+  get withCredentials() { return this.flag ?? false; }
+  set withCredentials(value) {
+    if (!this.async) throw Error('Synchronous XHR credential assignment');
+    this.flag = value;
+  }
+  getAllResponseHeaders() { return ''; }
+  setRequestHeader() {}
+  send() {
+    calls.push({url: this.url, flag: this.flag, type: this.responseType});
+    this.response = new ArrayBuffer(0);
+    this.responseText = '';
+    this.status = 200;
+    this.readyState = 4;
+    this.onreadystatechange?.();
+  }
+}
+window.XMLHttpRequest = RecordingXHR;
+const originalSend = RecordingXHR.prototype.send;
+const f = credentialFixture;
+const noop = () => {};
+const file = new File(['test'], 'test.txt');
+function expect(url, flag, type) {
+  const call = calls.shift();
+  if (calls.length || call?.url !== url || call.flag !== flag || (type && call.type !== type))
+    throw Error(`Expected ${url} with flag ${flag}, got ${JSON.stringify(call)}`);
+}
+function transfers(flag) {
+  f.upload(file, '/single', [], [], noop, noop, noop, noop, noop); expect('/single', flag);
+  f.uploadMany([file, file], '/many', [], [], noop, noop, noop, noop, noop); expect('/many', flag);
+  f.multipart('/form', [], [['a','b']], [], noop, noop); expect('/form', flag);
+  f.download('/download', noop, noop, noop); expect('/download', flag);
+  f.download('/file.binflow', noop, noop, noop); expect('/file.binflow', flag, 'arraybuffer');
+  f.file('/blob', file.name, noop, noop); expect('/blob', flag, 'blob');
+}
+function run() {
+  transfers(undefined); // No assignment or activation before the first Flow HTTP request.
+  for (const enabled of [true, false, true]) {
+    f.ordinary('/http', false, [], [], noop, noop, noop); expect('/http', enabled);
+    f.ordinary('/data.binflow', false, [], [], noop, noop, noop); expect('/data.binflow', enabled, 'arraybuffer');
+    f.custom('/custom', 'GET', [], [], '', 'auto', noop, true); expect('/custom', enabled);
+    f.custom('/bytes', 'GET', [], [], '', 'byte', noop, true); expect('/bytes', enabled, 'arraybuffer');
+    f.stream('/stream', 'GET', [], [], '', 'auto', noop, noop, noop, true, 0); expect('/stream', enabled);
+    transfers(enabled);
+    for (const flag of [undefined, !enabled]) {
+      const page = new XMLHttpRequest();
+      page.open('GET', '/page', true);
+      if (flag !== undefined) page.withCredentials = flag;
+      page.send();
+      expect('/page', flag);
+    }
+    if (XMLHttpRequest.prototype.send !== originalSend) throw Error('XHR.send replaced');
+    f.custom('/sync', 'GET', [], [], '', 'auto', noop, false); expect('/sync', undefined);
+    f.stream('/sync', 'GET', [], [], '', 'auto', noop, noop, noop, false, 0); expect('/sync', undefined);
+    f.enable(!enabled);
+  }
+}
+try { run(); result.textContent = 'PASS'; }
+catch (error) { result.textContent = 'FAIL: '+error.stack; throw error; }
+</script>

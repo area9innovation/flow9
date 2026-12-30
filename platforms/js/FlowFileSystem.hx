@@ -44,6 +44,7 @@ class FlowFileSystem {
 				}
 				onFile(file);
 			};
+			FlowXhr.applyCredentials(xhr);
 			xhr.send();
 		} catch (e : Dynamic) {
 			onError(Std.string(e));
