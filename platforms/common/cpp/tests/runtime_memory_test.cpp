@@ -360,6 +360,28 @@ static StackSlot generateItem(ByteCodeRunner *runner, StackSlot *args, void *dat
     return args[0];
 }
 
+static void testConcatAcrossCollection() {
+    MIN_HEAP_SIZE = MAX_HEAP_SIZE = 4 * 1024 * 1024;
+    EPHEMERAL_HEAP_SIZE = 1024 * 1024;
+    ByteCodeRunner runner("valid.flowbc");
+    StackSlot slots[4] = {};
+    LocalRootDefinition frame(&runner, 4, slots);
+    unicode_string a(1024, 'a'), b(1024, 'b'), c(1024, 'c');
+    slots[0] = runner.AllocateString(a);
+    slots[1] = runner.AllocateString(b);
+    slots[2] = runner.AllocateString(c);
+    FlowPtr original = runner.GetStringAddr(slots[2]);
+    // Only the join allocates in the loop. Its very next copy must use the
+    // relocated operands when the result allocation triggers collection.
+    for (int i = 0; i < 256 && runner.GetStringAddr(slots[2]) == original; ++i) {
+        slots[3] = slots[0];
+        ByteCodeRunner::DoPlusString3(&runner, slots[3], slots[1], slots[2]);
+        require(!runner.IsErrorReported(), "allocate concatenated string");
+    }
+    require(runner.GetStringAddr(slots[2]) != original && runner.GetString(slots[3]) == a + b + c,
+            "three-string concatenation retains all operands across moving GC");
+}
+
 static void testYoungAllocation() {
     MIN_HEAP_SIZE = MAX_HEAP_SIZE = 4 * 1024 * 1024;
     EPHEMERAL_HEAP_SIZE = 1024 * 1024;
@@ -541,6 +563,7 @@ int main() {
     testGrowth(256, 384, 128, 262144);
     testGrowth(8, 40, 2, 2 * 1024 * 1024);
     testYoungAllocation();
+    testConcatAcrossCollection();
     testAllocationResults();
     testGenerate();
     puts("Runtime memory tests passed");

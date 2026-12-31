@@ -285,7 +285,7 @@ class FlowJitProgram : protected asmjit::ErrorHandler {
     LabelAddr thunk_type_error, thunk_func_error, thunk_field_error, thunk_arridx_error;
     LabelAddr thunk_stack_full;
     LabelAddr thunk_register_slot_write, thunk_register_ref_write;
-    LabelAddr thunk_compare, thunk_plus_string, thunk_uncaught_switch, thunk_freeze_globals;
+    LabelAddr thunk_compare, thunk_plus_string, thunk_plus_string3, thunk_uncaught_switch, thunk_freeze_globals;
 
     static void callback_type_error(ByteCodeRunner *runner, StackSlot value, DataTag tag);
     static void callback_func_error(ByteCodeRunner *runner, StackSlot value);
@@ -312,7 +312,7 @@ class FlowJitProgram : protected asmjit::ErrorHandler {
     void asm_cpp_call(void *callable);
     void assemble_cpp_call_thunk(void *callable, asmjit::X86Gp arg1, asmjit::X86Gp arg2, asmjit::X86Gp arg3, bool unwind = false);
     void assemble_compare_thunk();
-    void assemble_plus_string_thunk();
+    void assemble_plus_string_thunk(bool with_third);
     void assemble_native_call_thunk(int index, int nargs);
     void assemble_generic_native_thunk();
     bool assemble_native_substitute(const std::string &name);
@@ -380,6 +380,7 @@ class FlowJitProgram : protected asmjit::ErrorHandler {
     private:
         bool can_peephole_to(size_t i);
         bool can_peephole_next_op(size_t i, OpCode op);
+        void asm_plus_string(CurPos *cpos);
         FlowInstruction::Pair *next_insn(CurPos *cpos, bool peephole = false);
         void copy_tailcall_args(int nargs);
     };

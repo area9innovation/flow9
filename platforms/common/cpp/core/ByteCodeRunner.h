@@ -567,6 +567,7 @@ private:
 public:
     void DoPlus(StackSlot &inout, const StackSlot &in2);
     static void DoPlusString(ByteCodeRunner *self, StackSlot &inout, const StackSlot &in2);
+    static void DoPlusString3(ByteCodeRunner *self, StackSlot &first, const StackSlot &second, const StackSlot &third);
     void DoPlusString(StackSlot &inout, const StackSlot &in2) { DoPlusString(this, inout, in2); }
     void DoMinus(StackSlot &inout, const StackSlot &in2);
     void DoMultiply(StackSlot &inout, const StackSlot &in2);
@@ -710,6 +711,7 @@ private:
 
     unicode_char *AllocateStringBuffer(StackSlot *out, unsigned length);
     FlowPtr *AllocateStringRef(StackSlot *out, unsigned length);
+    void ConcatNonEmptyStrings(StackSlot &first, const StackSlot &second, const StackSlot *third);
 
     StackSlot AllocateUninitializedArray(uint64_t length);
     StackSlot AllocateUninitializedClosure(unsigned short length, FlowPtr code);

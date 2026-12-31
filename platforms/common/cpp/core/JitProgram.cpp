@@ -1465,6 +1465,7 @@ void FlowJitProgram::assemble_utilities()
     new_label_addr(&thunk_register_ref_write, "$thunk_register_ref_write");
     new_label_addr(&thunk_compare, "$compare");
     new_label_addr(&thunk_plus_string, "$plus_string");
+    new_label_addr(&thunk_plus_string3, "$plus_string3");
     new_label_addr(&thunk_uncaught_switch, "$uncaught_switch");
     new_label_addr(&thunk_freeze_globals, "$freeze_globals");
 
@@ -1908,7 +1909,11 @@ void FlowJitProgram::assemble_math_ops()
         as.align(kAlignCode, 16);
         thunk_plus_string.bind(as);
 
-        assemble_plus_string_thunk();
+        assemble_plus_string_thunk(false);
+
+        as.align(kAlignCode, 16);
+        thunk_plus_string3.bind(as);
+        assemble_plus_string_thunk(true);
     }
 
     // SUB
@@ -2289,9 +2294,10 @@ void FlowJitProgram::assemble_compare_thunk()
 }
 
 /*
- * Generate a call thunk for ByteCodeRunner::DoPlusString
+ * The fused form receives the address of a rooted local or a constant in
+ * rArg3. Both forms consume just two slots on the Flow stack.
  */
-void FlowJitProgram::assemble_plus_string_thunk()
+void FlowJitProgram::assemble_plus_string_thunk(bool with_third)
 {
     asm_enter_frame();
     asm_leave_flow();
@@ -2300,8 +2306,12 @@ void FlowJitProgram::assemble_plus_string_thunk()
     as.lea(rArg1, ptr(rDStack, -2*QWORD));
     as.lea(rArg2, ptr(rDStack, -QWORD));
 
-    void (*pf)(ByteCodeRunner*,StackSlot&,const StackSlot&) = ByteCodeRunner::DoPlusString;
-    asm_cpp_call((void*)pf);
+    if (with_third) {
+        asm_cpp_call((void*)ByteCodeRunner::DoPlusString3);
+    } else {
+        void (*pf)(ByteCodeRunner*,StackSlot&,const StackSlot&) = ByteCodeRunner::DoPlusString;
+        asm_cpp_call((void*)pf);
+    }
 
     asm_enter_flow();
     as.sub(rDStack, QWORD);
@@ -3270,6 +3280,28 @@ bool FlowJitProgram::FunctionAssembler::can_peephole_next_op(size_t i, OpCode op
     return can_peephole_to(i) && code[i]->second.op == op;
 }
 
+// Fuse (a + b) + c only when fetching c has no side effects and neither
+// consumed instruction can be reached independently by a branch.
+void FlowJitProgram::FunctionAssembler::asm_plus_string(CurPos *cpos)
+{
+    if (can_peephole_to(cpos->iidx) && can_peephole_next_op(cpos->iidx + 1, CPlusString)) {
+        const FlowInstruction &arg = code[cpos->iidx]->second;
+        if (arg.op == CGetLocal || arg.op == CString || arg.op == CWString) {
+            next_insn(cpos, true);
+            next_insn(cpos, true);
+            if (arg.op == CGetLocal) {
+                as.lea(rArg3, ptr(rDFrame, arg.IntValue * QWORD));
+            } else {
+                StackSlot literal = owner->alloc_string_constant(parseUtf8(arg.StrValue));
+                as.lea(rArg3, owner->const_qword(literal.slot_private.QWordVal));
+            }
+            owner->thunk_plus_string3.call(as);
+            return;
+        }
+    }
+    owner->thunk_plus_string.call(as);
+}
+
 /*
  * Copy tail call arguments to the appropriate place of the stack.
  */
@@ -3696,7 +3728,7 @@ void FlowJitProgram::FunctionAssembler::generate()
             break;
 
         case CPlusString:
-            owner->thunk_plus_string.call(as);
+            asm_plus_string(&cpos);
             break;
 
         case CPlusInt:

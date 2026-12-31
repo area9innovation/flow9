@@ -450,13 +450,58 @@ getJsonMaybeValue(value : Json, getJsonValueFn : (Json, ?) -> ?, def : ?) -> May
 }
 
 json2string(j : Json) -> string {
+	frames = ref makeList();
+	first = jsonPrintValue(j, frames);
+	if (isEmptyList(^frames)) first else jsonPrintContents(frames, makeList(), first);
+}
+
+JsonPrintFrame ::= JsonPrintArray, JsonPrintObject;
+JsonPrintArray(items : [Json], mutable index : int);
+JsonPrintObject(members : [Pair<string, Json>], mutable index : int);
+
+// Emit the first token and remember where to resume each open container.
+jsonPrintValue(j : Json, frames : ref List<JsonPrintFrame>) -> string {
 	switch (j : Json) {
 		JsonNull(): "null";
 		JsonBool(v): b2s(v);
 		JsonDouble(d): d2s(d);
 		JsonString(s): toStringForJson(s);
-		JsonArray(arr): "[" + strGlue(map(arr, json2string), ",") + "]";
-		JsonObject(m): "{" + strGlue(map(m, \p : Pair<string, Json> -> toStringForJson(p.first) + ":" + json2string(p.second)), ",") + "}";
+		JsonArray(items): if (length(items) == 0) "[]" else {
+			frames := Cons(JsonPrintArray(items, 0), ^frames);
+			"[";
+		}
+		JsonObject(members): if (length(members) == 0) "{}" else {
+			frames := Cons(JsonPrintObject(members, 0), ^frames);
+			"{";
+		}
+	}
+}
+
+// Group small tokens so they need neither a list cell each nor repeated copies of a growing string.
+jsonPrintContents(frames : ref List<JsonPrintFrame>, parts : List<string>, chunk : string) -> string {
+	if (strlen(chunk) >= 128) jsonPrintContents(frames, Cons(chunk, parts), "")
+	else switch (^frames) {
+		EmptyList(): if (isEmptyList(parts)) chunk else list2string(Cons(chunk, parts));
+		Cons(frame, rest): switch (frame) {
+			JsonPrintArray(items, index): if (index == length(items)) {
+				frames := rest;
+				jsonPrintContents(frames, parts, chunk + "]");
+			} else {
+				frame.index ::= index + 1;
+				token = jsonPrintValue(items[index], frames);
+				jsonPrintContents(frames, parts, chunk + (if (index == 0) "" else ",") + token);
+			}
+			JsonPrintObject(members, index): if (index == length(members)) {
+				frames := rest;
+				jsonPrintContents(frames, parts, chunk + "}");
+			} else {
+				member = members[index];
+				frame.index ::= index + 1;
+				prefix = (if (index == 0) "" else ",") + toStringForJson(member.first) + ":";
+				token = jsonPrintValue(member.second, frames);
+				jsonPrintContents(frames, parts, chunk + prefix + token);
+			}
+		}
 	}
 }
 
