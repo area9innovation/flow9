@@ -388,16 +388,66 @@ again here and it stays covered), `lib/string.flow`,
 `platforms/java/com/area9innovation/flow/HttpSupport.java` and
 `platforms/js/HttpSupport.hx` (both covered in slices 8 and 6, same).
 
+### 2027-01-01 — slice 10: the rest of area 4 — the Haxe-side natives and the remaining Java hosts — and the core headers added since slice 3
+
+This slice closes the Node-side and Java parts of area 4. It takes the host
+classes the server natives bind to on the JavaScript targets, the shared Haxe
+runtime under `platforms/common/haxe/`, and the Java hosts no earlier slice
+read: the media natives, the renderer and sound stubs, and the field-type,
+struct and reference classes. It closes with the three headers that were added
+to `platforms/common/cpp/core/` after slice 3 read that folder.
+
+- `platforms/common/cpp/core/JitMetadata.h`
+- `platforms/common/cpp/core/ReplaceFile.h`
+- `platforms/common/cpp/core/ScopedFd.h`
+- `platforms/common/haxe/Errors.hx`
+- `platforms/common/haxe/FlowArray.hx`
+- `platforms/common/haxe/FlowUtil.hx`
+- `platforms/common/haxe/HaxeRuntime.hx`
+- `platforms/common/haxe/Md5.hx`
+- `platforms/common/haxe/NativeTime.hx`
+- `platforms/java/com/area9innovation/flow/FieldType.java`
+- `platforms/java/com/area9innovation/flow/Mediabunny.java`
+- `platforms/java/com/area9innovation/flow/Reference.java`
+- `platforms/java/com/area9innovation/flow/RenderSupport.java`
+- `platforms/java/com/area9innovation/flow/RenderSupport3D.java`
+- `platforms/java/com/area9innovation/flow/RuntimeType.java`
+- `platforms/java/com/area9innovation/flow/SingletonStruct.java`
+- `platforms/java/com/area9innovation/flow/SoundSupport.java`
+- `platforms/js/DatabaseSValue.hx`
+- `platforms/js/FastCgi.hx`
+- `platforms/js/FlowCrypto.hx`
+- `platforms/js/FlowHash.hx`
+- `platforms/js/FlowJwt.hx`
+- `platforms/js/FlowPassword.hx`
+- `platforms/js/Memcached.hx`
+- `platforms/js/Redis.hx`
+
+`RenderSupport.java`, `RenderSupport3D.java` and `SoundSupport.java` are stubs
+throughout, and of the eight files under `platforms/js/` all but
+`FlowCrypto.hx` are empty or stub classes; all are read whole and counted.
+`FlowUtil.hx` holds the syntax-tree helpers of the old Haxe compiler.
+
+Read in part, only where the files above led into them, and so **not**
+counted as covered — a later slice takes them whole:
+`platforms/common/cpp/utils/AbstractHttpSupport.cpp`,
+`lib/math/sha256.flow`, `lib/mediabunny/mediabunny.flow`, `lib/date.flow`,
+`lib/utctime.flow`. Covered earlier and read again in part here:
+`platforms/common/cpp/core/JitProgram.cpp` (slice 3), `lib/password.flow`
+(slice 8), `platforms/java/com/area9innovation/flow/Callbacks.java` (slice 9).
+
 ## Next
 
-216 of roughly 350 files in the listed surface are covered. Areas 1, 2 and 3 are
-done, and area 4 is covered except for the Node-side natives.
+241 of roughly 350 files in the listed surface are covered. Area 2 is done, and
+so are the JavaScript and Java parts of area 4.
 
-Left of area 4: the Node-side natives in `platforms/js` and
-`platforms/common/haxe`, and the remaining Java hosts a renderer or media path
-reaches (`RenderSupport.java`, `RenderSupport3D.java`, `Mediabunny.java`,
-`SoundSupport.java`, `FieldType.java`, `RuntimeType.java`,
-`SingletonStruct.java`, `Reference.java`).
+Left of areas 1 and 4 on the C++ side: `platforms/common/cpp/utils/`
+(`AbstractHttpSupport.cpp`, `FileSystemInterface.cpp`, `FileLocalStore.cpp`,
+`AbstractWebSocketSupport.cpp`, `flowfilestruct.cpp` and the digest helpers),
+`platforms/common/cpp/gl-gui/` beyond the image loader (`GLRenderer.cpp`,
+`GLFont.cpp`), and the Qt server hosts in `platforms/qt/qt-backend/`
+(`CgiSupport.cpp`, `DatabaseSupport.cpp`, `HttpSupport.cpp`,
+`StartProcess.cpp`, `RunParallel.cpp`).
 
 Left over from area 3, to pick up with area 5 or in a filler slice: the 3D
 renderer (`RenderSupport3D.hx`, `ThreeJSStage.hx`, `Object3DHelper.hx`,
