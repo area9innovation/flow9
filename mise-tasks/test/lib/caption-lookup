@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+#MISE description="Run tests/player_caption_lookup_test.flow on bytecode and Java, with an HTTP server for tests/fixtures"
+#
+# The test loads WebVTT, TTML and transcript files over HTTP. This task serves
+# tests/fixtures with `python3 -m http.server` on a free port of 127.0.0.1 and gives
+# the address to the test as base=. flowc1 compiles the test to bytecode and to a
+# jar; flowcpp --batch and java run them. Each step must end within $TEST_TIMEOUT
+# seconds (default 180).
+
+set -euo pipefail
+
+TASK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source-path=SCRIPTDIR source=../_helpers.sh
+source "$TASK_DIR/../_helpers.sh"
+TEST_TIMEOUT="${TEST_TIMEOUT:-180}"
+
+cd "$FLOW"
+print_flowc1
+print_flowcpp
+work="$(mktemp -d)"
+server=""
+cleanup() {
+  if [[ -n "$server" ]]; then kill "$server" 2>/dev/null || true; fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+# Port 0 makes the server take a free port. It prints the port on its first line;
+# -u writes that line to the log at once.
+python3 -u -m http.server --bind 127.0.0.1 --directory tests/fixtures 0 >"$work/server.log" 2>&1 &
+server=$!
+port=""
+for _ in {1..100}; do
+  port="$(sed -n 's/^Serving HTTP on .* port \([0-9]*\) .*/\1/p' "$work/server.log")"
+  if [[ -n "$port" ]]; then break; fi
+  sleep 0.1
+done
+if [[ -z "$port" ]]; then
+  echo "The HTTP server for tests/fixtures did not start:" >&2
+  cat "$work/server.log" >&2
+  exit 1
+fi
+base="http://127.0.0.1:$port/"
+
+test=player_caption_lookup_test
+timeout "$TEST_TIMEOUT" flowc1 server=0 incremental=0 "bytecode=$work/$test.bytecode" "tests/$test.flow"
+(cd "$work" && timeout "$TEST_TIMEOUT" flowcpp --batch "$test.bytecode" -- "base=$base" </dev/null)
+timeout "$TEST_TIMEOUT" flowc1 server=0 incremental=0 "java=$work/gen" "jar=$work/$test.jar" "tests/$test.flow"
+(cd "$work" && timeout "$TEST_TIMEOUT" java -jar "$test.jar" "base=$base" </dev/null)
