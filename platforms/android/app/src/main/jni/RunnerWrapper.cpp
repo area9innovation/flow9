@@ -439,6 +439,12 @@ NATIVE(void) Java_dk_area9_flowrunner_FlowRunnerWrapper_nSetDensity
     WRAPPER(getRenderer()->setDensity(density));
 }
 
+NATIVE(void) Java_dk_area9_flowrunner_FlowRunnerWrapper_nSetNavigationInsetBottom
+  (JNIEnv *env, jobject obj, jlong ptr, jint pixels)
+{
+    WRAPPER(getRenderer()->setNavigationInsetBottom(pixels));
+}
+
 NATIVE(void) Java_dk_area9_flowrunner_FlowRunnerWrapper_nSetScreenWidthHeight
   (JNIEnv *env, jobject obj, jlong ptr, jint width, jint height)
 {
@@ -1126,6 +1132,17 @@ void AndroidRenderSupport::setDensity(float v)
     density = v;
 }
 
+void AndroidRenderSupport::setNavigationInsetBottom(int pixels)
+{
+    if (navigationInsetBottom == pixels)
+        return;
+
+    WITH_RUNNER_LOCK_DEFERRED(getFlowRunner());
+    navigationInsetBottom = pixels;
+    dispatchEventCallbacks(FlowSceneResize, 0, NULL);
+    getFlowRunner()->NotifyHostEvent(HostEventUserAction);
+}
+
 void AndroidRenderSupport::setScreenWidthHeight(int w, int h) {
 	RealWidth = w; RealHeight = h;
 	if (isScreenRotated()) {
@@ -1211,7 +1228,17 @@ NativeFunction *AndroidRenderSupport::MakeNativeFunction(const char *name, int n
     TRY_USE_NATIVE_METHOD(AndroidRenderSupport, showSoftKeyboard, 0);
     TRY_USE_NATIVE_METHOD(AndroidRenderSupport, hideSoftKeyboard, 0);
 
+#undef NATIVE_NAME_PREFIX
+#define NATIVE_NAME_PREFIX "RenderSupport."
+    TRY_USE_NATIVE_METHOD(AndroidRenderSupport, getAndroidNavigationInsetBottom, 0);
+
     return GLRenderSupport::MakeNativeFunction(name, num_args);
+}
+
+StackSlot AndroidRenderSupport::getAndroidNavigationInsetBottom(RUNNER_ARGS)
+{
+    IGNORE_RUNNER_ARGS;
+    return StackSlot::MakeDouble(navigationInsetBottom / double(density));
 }
 
 void AndroidRenderSupport::OnRunnerReset(bool inDestructor)

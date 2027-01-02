@@ -174,6 +174,14 @@ public final class FlowRunnerWrapper implements GLSurfaceView.Renderer {
     public synchronized void setDensity(float density) {
         nSetDensity(cPtr(), density);
     }
+
+    private native void nSetNavigationInsetBottom(long ptr, int pixels);
+
+    synchronized void setNavigationInsetBottom(int pixels) {
+        if (isValid()) {
+            nSetNavigationInsetBottom(cPtr(), pixels);
+        }
+    }
     
     public int getDPI() {
         return dpi;

@@ -11,6 +11,7 @@ import javax.microedition.khronos.opengles.GL10;
 
 import android.graphics.PixelFormat;
 import android.opengl.GLSurfaceView;
+import android.os.Build;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import android.util.Log;
@@ -20,6 +21,8 @@ import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.ScaleGestureDetector.OnScaleGestureListener;
 import android.view.SurfaceHolder;
+import android.view.View;
+import android.view.WindowInsets;
 
 
 /**
@@ -59,6 +62,39 @@ class FlowRunnerView extends GLSurfaceView {
         this.gestureDetector = new GestureDetector(group.getContext(), gestureListener);
 
         init(false, 0, 8);
+    }
+
+    @Override
+    public WindowInsets onApplyWindowInsets(WindowInsets insets) {
+        updateNavigationInset();
+        return super.onApplyWindowInsets(insets);
+    }
+
+    @Override
+    protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        super.onLayout(changed, left, top, right, bottom);
+        updateNavigationInset();
+    }
+
+    private void updateNavigationInset() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return;
+        }
+
+        WindowInsets insets = getRootWindowInsets();
+        int navigationBottom = insets == null ? 0 : insets.getInsets(WindowInsets.Type.navigationBars()).bottom;
+        int overlap = 0;
+        if (navigationBottom > 0) {
+            int[] position = new int[2];
+            getLocationInWindow(position);
+            int surfaceBottom = position[1] + getHeight();
+            View root = getRootView();
+            root.getLocationInWindow(position);
+            int navigationTop = position[1] + root.getHeight() - navigationBottom;
+            // A surface already fitted inside the system bars needs no additional inset.
+            overlap = Math.min(navigationBottom, Math.max(0, surfaceBottom - navigationTop));
+        }
+        wrapper.setNavigationInsetBottom(overlap);
     }
 
     @Override

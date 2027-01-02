@@ -37,7 +37,8 @@ class AndroidRenderSupport : public GLRenderSupport {
     AndroidRunnerWrapper *owner;
 
     int dpi;
-    float density;
+    float density = 1.0f;
+    int navigationInsetBottom = 0;
 
     int next_timer_id;
     STL_HASH_MAP<int, StackSlot> timers; // ROOT
@@ -83,6 +84,7 @@ public:
 
     void setDPI(int v);
     void setDensity(float v);
+    void setNavigationInsetBottom(int pixels);
     void setScreenWidthHeight(int w, int h);
     void adjustScale(jfloat dx, jfloat dy, jfloat cx, jfloat cy, jfloat df);
 
@@ -153,6 +155,7 @@ protected:
 
     int ScreenWidth, ScreenHeight;
 private:
+    DECLARE_NATIVE_METHOD(getAndroidNavigationInsetBottom);
     DECLARE_NATIVE_METHOD(timer);
     DECLARE_NATIVE_METHOD(showSoftKeyboard);
     DECLARE_NATIVE_METHOD(hideSoftKeyboard);
