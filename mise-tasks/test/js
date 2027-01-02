@@ -1,12 +1,43 @@
 #!/usr/bin/env bash
-#MISE description="Run the node tests of the JS runtime: tests/js/binflow_buffer and tests/js/vimeo_player"
+#MISE description="Run the node tests of the JS runtime in tests/js; needs the Haxe libraries from `mise run haxelib-setup`"
 #
 # binflow_buffer compiles platforms/js/JSBinflowBuffer.hx with haxe.
 # vimeo_player's test:all includes test:flow, which compiles a flow file with flowc1 and runs it with flowcpp.
-# tests/js/text_input_sanitizer is not here: it needs jsdom from npm.
+# The *.test.js files run in node's test runner. Most compile a part of platforms/js
+# with haxe; webmodule_headers/test.js compiles a flow file with flowc1.
+# md5, uuid and websocket are Haxe programs that throw when a check fails. uuid
+# compiles twice: once with the browser natives, and once with the Node natives and
+# the hxnodejs library.
+#
+# Not here:
+#   tests/js/text_input_sanitizer needs jsdom from npm.
+#   file_auto_text, file_url, svg_picture and window_targets need Playwright and Chrome.
 
 set -euo pipefail
 
 cd "$FLOW"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
 npm test --prefix tests/js/binflow_buffer
 npm run test:all --prefix tests/js/vimeo_player
+
+node --test \
+  tests/js/firebase_topics/client.test.js \
+  tests/js/local_notification_deadlines.test.js \
+  tests/js/object_size.test.js \
+  tests/js/sw_filter_miss.test.js \
+  tests/js/webmodule_headers/test.js
+
+haxe -cp platforms/js -cp tests/js/md5 -main Md5Test -js "$work/md5-test.js"
+node "$work/md5-test.js"
+flowc1 server=0 incremental=0 lib/math/md5.flow "es6=$work/md5-lib.js" nodejs=1 jslibrary=md5BlockCount,md5Block,md5binary
+node tests/js/md5/flow-padding.cjs "$work/md5-lib.js"
+
+haxe -cp platforms/js -cp tests/js/uuid -main UuidTest -js "$work/uuid-test.js"
+node "$work/uuid-test.js"
+haxe -cp platforms/js -cp tests/js/uuid -main UuidTest -D flow_nodejs -lib hxnodejs -js "$work/uuid-node.js"
+node "$work/uuid-node.js"
+
+haxe -cp platforms/js -cp tests/js/websocket -main BrowserWebSocketSendTest -js "$work/websocket-test.js"
+node "$work/websocket-test.js"
